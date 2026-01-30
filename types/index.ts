@@ -1,0 +1,142 @@
+import { ObjectId } from "mongodb";
+
+// Profile
+export interface ProfileInfo {
+  name: string;
+  title: string;
+  location: string;
+  email: string;
+  phone: string;
+  linkedin: string;
+}
+
+export interface SkillCategory {
+  category: string;
+  skills: string[];
+}
+
+export interface EducationItem {
+  degree: string;
+  school: string;
+  startDate: string;
+  endDate: string;
+  summary: string;
+}
+
+export interface ExperienceItem {
+  title: string;
+  company: string;
+  location: string;
+  startDate: string;
+  endDate: string;
+  description: string;
+}
+
+export interface CertificationItem {
+  name: string;
+  issuer: string;
+  date: string;
+  summary: string;
+}
+
+export interface ProfileData {
+  info: ProfileInfo;
+  summary: string;
+  skills: SkillCategory[];
+  education: EducationItem[];
+  experience: ExperienceItem[];
+  certifications: CertificationItem[];
+}
+
+export interface Profile {
+  _id: ObjectId;
+  profile: ProfileData;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// Resume (used in applications - education has optional major)
+export interface ResumeEducationItem extends EducationItem {
+  major?: string;
+}
+
+export interface ResumeData {
+  info: ProfileInfo;
+  summary: string;
+  skills: SkillCategory[];
+  education: ResumeEducationItem[];
+  experience: ExperienceItem[];
+  certifications: CertificationItem[];
+}
+
+// Prompt
+export interface PromptDoc {
+  _id?: ObjectId;
+  name: string;
+  prompt: string;
+  createdAt: Date;
+  updatedAt: Date;
+  default?: boolean;
+}
+
+// Template
+export interface TemplateDoc {
+  _id?: ObjectId;
+  name: string;
+  template: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// User
+export interface UserDoc {
+  _id?: ObjectId;
+  email: string;
+  password: string;
+  accessibleProfiles: ObjectId[];
+  accessibleTemplates: ObjectId[];
+  banned: boolean;
+  isAdmin: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// Application status
+export type ApplicationStatus =
+  | "applied"
+  | "not_applied"
+  | "intro_interview"
+  | "tech_interview"
+  | "background_check"
+  | "offer";
+
+// Application
+export interface AssociatedJob {
+  company: string;
+  aboutCompany: string;
+  title: string;
+  description: string;
+  link: string;
+}
+
+export interface ApplicationDoc {
+  _id: ObjectId;
+  associatedProfile: ObjectId;
+  associatedJob: AssociatedJob;
+  resume: ResumeData;
+  coverLetter: string;
+  interestStatement: string;
+  createdAt: Date;
+  updatedAt: Date;
+  status: ApplicationStatus;
+}
+
+// For Handlebars - flattened resume for template (optional sections)
+export interface ResumeTemplateData {
+  info: ProfileInfo;
+  summary?: string;
+  skills?: SkillCategory[];
+  education?: ResumeEducationItem[];
+  experience?: ExperienceItem[];
+  certifications?: CertificationItem[];
+}

@@ -1,0 +1,18 @@
+import Handlebars from "handlebars";
+import type { ResumeTemplateData } from "@/types";
+
+export function compileResumeTemplate(template: string, data: ResumeTemplateData): string {
+  const compiled = Handlebars.compile(template);
+  return compiled(data);
+}
+
+// Build data for template - omit empty sections
+export function buildResumeTemplateData(resume: ResumeTemplateData): ResumeTemplateData {
+  const out: ResumeTemplateData = { info: resume.info };
+  if (resume.summary?.trim()) out.summary = resume.summary;
+  if (resume.skills?.length) out.skills = resume.skills;
+  if (resume.education?.length) out.education = resume.education;
+  if (resume.experience?.length) out.experience = resume.experience;
+  if (resume.certifications?.length) out.certifications = resume.certifications;
+  return out;
+}

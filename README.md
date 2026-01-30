@@ -1,36 +1,65 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Resume Generator
 
-## Getting Started
+A Next.js app for generating tailored resumes and cover letters using OpenAI. Built with Next.js 15+, Tailwind CSS, NextAuth (credentials), MongoDB (native driver), and Handlebars for resume templates.
 
-First, run the development server:
+## Features
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+- **User portal**: Auth (login/register), dashboard with stats and charts, applications list and detail, generate resume from job description
+- **Admin portal**: User management (assign profiles, ban/admin), profile management (JSON editor), prompt management, resume template management (HTML + Handlebars)
+- Resume preview in iframe (template isolation), PDF and DOCX download
+- GPT-4o-mini for resume, cover letter, and interest statement generation
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Setup
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+1. **Environment variables**
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+   Copy `.env.example` to `.env.local` and set:
 
-## Learn More
+   - `MONGODB_URI` – MongoDB connection string
+   - `NEXTAUTH_SECRET` – e.g. `openssl rand -base64 32`
+   - `NEXTAUTH_URL` – e.g. `http://localhost:3000`
+   - `OPENAI_API_KEY` – OpenAI API key
 
-To learn more about Next.js, take a look at the following resources:
+2. **Install and run**
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+   ```bash
+   npm install
+   npm run dev
+   ```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+3. **Seed database**
 
-## Deploy on Vercel
+   ```bash
+   npm run seed
+   ```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+   Creates:
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+   - Super user: `admin@example.com` / `admin123` (isAdmin, not banned)
+   - One profile (Jane Doe)
+   - One default resume template (Handlebars HTML)
+   - One default prompt for generation
+
+4. **Use the app**
+
+   - User: register at `/auth`, then have an admin unban and assign profiles/templates. Login and use Dashboard, Applications, Generate Resume.
+   - Admin: login at `/admin/auth` with the seed super user. Manage users, profiles, prompts, and templates at `/admin/*`.
+
+## Scripts
+
+- `npm run dev` – development server
+- `npm run build` – production build
+- `npm run start` – production server
+- `npm run seed` – seed DB with initial data
+
+## Tech stack
+
+- Next.js 16 (App Router)
+- Tailwind CSS 4
+- NextAuth (credentials, JWT)
+- MongoDB (native driver, no Prisma)
+- OpenAI (gpt-4o-mini)
+- Handlebars (resume templates)
+- Monaco Editor (JSON/HTML editing in admin)
+- Recharts (dashboard)
+- jsPDF + html2canvas (PDF), docx (DOCX)
