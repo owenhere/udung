@@ -15,20 +15,16 @@ export async function generateResumeContent(
   profile: ProfileData,
   job: AssociatedJob,
   systemPrompt: string
-): Promise<{ resume: ResumeData; coverLetter: string; interestStatement: string }> {
+): Promise<{
+  resume: ResumeData;
+  coverLetter: string;
+  interestStatement: string;
+  fullPrompt: string;
+  rawResponse: string;
+}> {
   const userContent = `
-Profile (JSON-like):
-- Name: ${profile.info.name}
-- Title: ${profile.info.title}
-- Location: ${profile.info.location}
-- Email: ${profile.info.email}
-- Phone: ${profile.info.phone}
-- LinkedIn: ${profile.info.linkedin}
-- Summary: ${profile.summary}
-- Skills: ${JSON.stringify(profile.skills)}
-- Education: ${JSON.stringify(profile.education)}
-- Experience: ${JSON.stringify(profile.experience)}
-- Certifications: ${JSON.stringify(profile.certifications)}
+Profile data:
+${JSON.stringify(profile, null, 2)}
 
 Job:
 - Company: ${job.company}
@@ -38,15 +34,14 @@ Job:
 - Link: ${job.link}
 `;
 
+  const fullPrompt = `[System]\n${systemPrompt}\n\n[User]\n${userContent}`;
+
   const openai = getOpenAI();
   const response = await openai.chat.completions.create({
     model: MODEL,
     messages: [
       { role: "system", content: systemPrompt },
-      {
-        role: "user",
-        content: userContent + "\n\nGenerate a tailored resume (as JSON matching the ResumeData structure with info, summary, skills, education, experience, certifications), a cover letter (plain text), and an interest statement (plain text). Respond with valid JSON only: { \"resume\": ResumeData, \"coverLetter\": string, \"interestStatement\": string }",
-      },
+      { role: "user", content: userContent },
     ],
     response_format: { type: "json_object" },
     temperature: 0.7,
@@ -63,5 +58,7 @@ Job:
     resume: parsed.resume,
     coverLetter: parsed.coverLetter ?? "",
     interestStatement: parsed.interestStatement ?? "",
+    fullPrompt,
+    rawResponse: raw,
   };
 }

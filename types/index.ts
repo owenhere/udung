@@ -29,7 +29,7 @@ export interface ExperienceItem {
   location: string;
   startDate: string;
   endDate: string;
-  description: string;
+  descriptionLines: string[];
 }
 
 export interface CertificationItem {
@@ -129,6 +129,10 @@ export interface ApplicationDoc {
   createdAt: Date;
   updatedAt: Date;
   status: ApplicationStatus;
+  /** Final prompt sent to AI (system + user) when generating this application */
+  generationPrompt?: string;
+  /** Raw AI response (JSON string) when generating this application */
+  generationResponse?: string;
 }
 
 // For Handlebars - flattened resume for template (optional sections)

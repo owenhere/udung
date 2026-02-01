@@ -62,7 +62,7 @@ export async function POST(request: Request) {
       description: description.trim(),
       link: (link ?? "").trim(),
     };
-    const { resume, coverLetter, interestStatement } = await generateResumeContent(
+    const { resume, coverLetter, interestStatement, fullPrompt, rawResponse } = await generateResumeContent(
       profileDoc.profile,
       job,
       systemPrompt
@@ -74,6 +74,8 @@ export async function POST(request: Request) {
       resume,
       coverLetter,
       interestStatement,
+      generationPrompt: fullPrompt,
+      generationResponse: rawResponse,
       createdAt: now,
       updatedAt: now,
       status: "applied" as const,

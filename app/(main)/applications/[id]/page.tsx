@@ -5,7 +5,6 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { format } from "date-fns";
 import { ResumePreview } from "@/components/ResumePreview";
-import { captureIframeAsPdf } from "@/lib/pdf";
 import { downloadTextAsPdf } from "@/lib/pdf";
 import { downloadResumeAsDocx } from "@/lib/docx";
 import type { ApplicationStatus, ResumeData, ResumeTemplateData } from "@/types";
@@ -35,6 +34,8 @@ interface Application {
   status: ApplicationStatus;
   createdAt: string;
   updatedAt: string;
+  generationPrompt?: string;
+  generationResponse?: string;
 }
 
 interface Template {
@@ -56,7 +57,7 @@ export default function ApplicationDetailPage() {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
-  const [activeTab, setActiveTab] = useState<"resume" | "coverLetter" | "interest">("resume");
+  const [activeTab, setActiveTab] = useState<"resume" | "coverLetter" | "interest" | "prompt" | "response">("resume");
   const [loading, setLoading] = useState(true);
   const [savingStatus, setSavingStatus] = useState(false);
   const [downloadError, setDownloadError] = useState("");
@@ -117,9 +118,23 @@ export default function ApplicationDetailPage() {
   };
 
   const handleDownloadResumePdf = async () => {
+    if (!application) return;
     setDownloadError("");
     try {
-      await captureIframeAsPdf("resume-preview-iframe", `resume-${application?.associatedJob?.company ?? "resume"}.pdf`);
+      const res = await fetch(
+        `/api/applications/${id}/resume-pdf?templateId=${encodeURIComponent(selectedTemplateId || "")}`
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error((err as { error?: string }).error || "PDF download failed");
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `resume-${application?.associatedJob?.company ?? "resume"}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
     } catch (e) {
       setDownloadError(e instanceof Error ? e.message : "PDF download failed");
     }
@@ -246,7 +261,7 @@ export default function ApplicationDetailPage() {
 
         <div className="rounded-lg border border-zinc-200 bg-white shadow dark:border-zinc-800 dark:bg-zinc-900">
           <div className="flex border-b border-zinc-200 dark:border-zinc-700">
-            {(["resume", "coverLetter", "interest"] as const).map((tab) => (
+            {(["resume", "coverLetter", "interest", "prompt", "response"] as const).map((tab) => (
               <button
                 key={tab}
                 type="button"
@@ -261,7 +276,11 @@ export default function ApplicationDetailPage() {
                   ? "Resume"
                   : tab === "coverLetter"
                     ? "Cover Letter"
-                    : "Interest Statement"}
+                    : tab === "interest"
+                      ? "Interest Statement"
+                      : tab === "prompt"
+                        ? "Prompt"
+                        : "Response"}
               </button>
             ))}
           </div>
@@ -334,6 +353,34 @@ export default function ApplicationDetailPage() {
             {activeTab === "interest" && (
               <div className="whitespace-pre-wrap rounded border border-zinc-200 bg-zinc-50 p-4 font-sans text-sm dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100">
                 {application.interestStatement || "No interest statement."}
+              </div>
+            )}
+            {activeTab === "prompt" && (
+              <div className="rounded border border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800">
+                <p className="border-b border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
+                  Final prompt passed to the AI (system + user)
+                </p>
+                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap p-4 font-mono text-xs text-zinc-800 dark:text-zinc-200">
+                  {application.generationPrompt ?? "Not available (application was created before this feature)."}
+                </pre>
+              </div>
+            )}
+            {activeTab === "response" && (
+              <div className="rounded border border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800">
+                <p className="border-b border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
+                  Raw AI response (JSON)
+                </p>
+                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap p-4 font-mono text-xs text-zinc-800 dark:text-zinc-200">
+                  {application.generationResponse
+                    ? (() => {
+                        try {
+                          return JSON.stringify(JSON.parse(application.generationResponse), null, 2);
+                        } catch {
+                          return application.generationResponse;
+                        }
+                      })()
+                    : "Not available (application was created before this feature)."}
+                </pre>
               </div>
             )}
           </div>

@@ -98,7 +98,7 @@ export async function downloadResumeAsDocx(resume: ResumeData, filename: string)
           spacing: { after: 40 },
         }),
         new Paragraph({
-          text: exp.description || "",
+          text: (exp.descriptionLines ?? []).join("\n") || "",
           spacing: { after: 120 },
         })
       );
