@@ -18,6 +18,12 @@ interface LastResult {
   templateId: string;
 }
 
+interface CheckResult {
+  companyExists: boolean;
+  linkExists: boolean;
+  profileUsedForCompany: boolean;
+}
+
 export default function App() {
   const [baseUrl, setBaseUrlState] = useState("");
   const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
@@ -33,6 +39,9 @@ export default function App() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [lastResult, setLastResult] = useState<LastResult | null>(null);
+  const [companyExists, setCompanyExists] = useState(false);
+  const [linkExists, setLinkExists] = useState(false);
+  const [profileUsedForCompany, setProfileUsedForCompany] = useState(false);
 
   const loadBaseUrl = useCallback(() => {
     getBaseUrl().then(setBaseUrlState);
@@ -107,6 +116,45 @@ export default function App() {
       }
     );
   }, [loggedIn]);
+
+  const runCheck = useCallback(async () => {
+    const companyTrim = company.trim();
+    const linkTrim = link.trim();
+    if (!companyTrim && !linkTrim && !profileId) {
+      setCompanyExists(false);
+      setLinkExists(false);
+      setProfileUsedForCompany(false);
+      return;
+    }
+    try {
+      const params = new URLSearchParams();
+      if (companyTrim) params.set("company", companyTrim);
+      if (linkTrim) params.set("link", linkTrim);
+      if (profileId) params.set("profileId", profileId);
+      const res = await fetchWithAuth(`/api/applications/check?${params.toString()}`);
+      if (res.ok) {
+        const data = (await res.json()) as CheckResult;
+        setCompanyExists(data.companyExists ?? false);
+        setLinkExists(data.linkExists ?? false);
+        setProfileUsedForCompany(data.profileUsedForCompany ?? false);
+      } else {
+        setCompanyExists(false);
+        setLinkExists(false);
+        setProfileUsedForCompany(false);
+      }
+    } catch {
+      setCompanyExists(false);
+      setLinkExists(false);
+      setProfileUsedForCompany(false);
+    } finally {
+    }
+  }, [company, link, profileId]);
+
+  useEffect(() => {
+    if (!loggedIn) return;
+    const t = setTimeout(runCheck, 400);
+    return () => clearTimeout(t);
+  }, [loggedIn, company, link, profileId, runCheck]);
 
   const handleSaveBaseUrl = async () => {
     const url = baseUrl.trim().replace(/\/$/, "") || "http://localhost:3000";
@@ -269,7 +317,14 @@ export default function App() {
       <form onSubmit={handleGenerate}>
         <div style={{ marginBottom: "10px" }}>
           <label>Profile</label>
-          <select value={profileId} onChange={(e) => setProfileId(e.target.value)}>
+          <select
+            value={profileId}
+            onChange={(e) => setProfileId(e.target.value)}
+            style={{
+              borderColor: profileUsedForCompany ? "#dc2626" : undefined,
+              borderWidth: profileUsedForCompany ? 2 : undefined,
+            }}
+          >
             <option value="">Select profile</option>
             {profiles.map((p) => (
               <option key={p._id} value={p._id}>
@@ -297,6 +352,10 @@ export default function App() {
             onChange={(e) => setCompany(e.target.value)}
             required
             placeholder="Company name"
+            style={{
+              borderColor: companyExists ? "#dc2626" : undefined,
+              borderWidth: companyExists ? 2 : undefined,
+            }}
           />
         </div>
         <div style={{ marginBottom: "10px" }}>
@@ -335,6 +394,10 @@ export default function App() {
             value={link}
             onChange={(e) => setLink(e.target.value)}
             placeholder="Job link"
+            style={{
+              borderColor: linkExists ? "#dc2626" : undefined,
+              borderWidth: linkExists ? 2 : undefined,
+            }}
           />
         </div>
         {error && <p className="error">{error}</p>}
