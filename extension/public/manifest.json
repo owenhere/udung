@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "Resume Generate",
+  "version": "1.0.0",
+  "description": "Generate resumes from the resume app",
+  "permissions": ["storage", "cookies", "tabs", "scripting", "activeTab", "sidePanel", "contextMenus"],
+  "host_permissions": ["<all_urls>"],
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "Open Resume Generate"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "set-company": {
+      "suggested_key": { "default": "Alt+Z" },
+      "description": "Set selected text as company"
+    },
+    "set-title": {
+      "suggested_key": { "default": "Alt+X" },
+      "description": "Set selected text as title"
+    },
+    "set-description": {
+      "suggested_key": { "default": "Alt+C" },
+      "description": "Set selected text as description"
+    },
+    "set-link": {
+      "suggested_key": { "default": "Alt+V" },
+      "description": "Set current tab URL as link"
+    }
+  }
+}

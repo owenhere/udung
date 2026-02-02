@@ -1,0 +1,368 @@
+import { useEffect, useState, useCallback } from "react";
+import { getBaseUrl, setBaseUrl, fetchWithAuth, checkAuth } from "../api";
+import { downloadCoverLetterPdf } from "../coverLetterPdf";
+
+interface Profile {
+  _id: string;
+  profile?: { info?: { name?: string } };
+}
+
+interface Template {
+  _id: string;
+  name?: string;
+}
+
+interface LastResult {
+  applicationId: string;
+  company: string;
+  templateId: string;
+}
+
+export default function App() {
+  const [baseUrl, setBaseUrlState] = useState("");
+  const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [profileId, setProfileId] = useState("");
+  const [templateId, setTemplateId] = useState("");
+  const [company, setCompany] = useState("");
+  const [about, setAbout] = useState("");
+  const [title, setTitle] = useState("");
+  const [jd, setJd] = useState("");
+  const [link, setLink] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [lastResult, setLastResult] = useState<LastResult | null>(null);
+
+  const loadBaseUrl = useCallback(() => {
+    getBaseUrl().then(setBaseUrlState);
+  }, []);
+
+  const verifyAuth = useCallback(async () => {
+    const ok = await checkAuth();
+    setLoggedIn(ok);
+    if (ok) {
+      const [profRes, tplRes] = await Promise.all([
+        fetchWithAuth("/api/profiles"),
+        fetchWithAuth("/api/templates"),
+      ]);
+      if (profRes.ok) {
+        const data = await profRes.json();
+        setProfiles(data);
+        if (data.length && !profileId) setProfileId(data[0]._id);
+      }
+      if (tplRes.ok) {
+        const data = await tplRes.json();
+        setTemplates(data);
+        if (data.length && !templateId) setTemplateId(data[0]._id);
+      }
+    }
+  }, [profileId, templateId]);
+
+  useEffect(() => {
+    loadBaseUrl();
+  }, [loadBaseUrl]);
+
+  useEffect(() => {
+    if (baseUrl) verifyAuth();
+    else setLoggedIn(false);
+  }, [baseUrl, verifyAuth]);
+
+  useEffect(() => {
+    const listener = (
+      msg: { type: string; field?: string; value?: string },
+      _sender: chrome.runtime.MessageSender
+    ) => {
+      if (msg.type === "PENDING_FIELD" && msg.field != null && msg.value != null) {
+        if (msg.field === "company") setCompany(msg.value);
+        else if (msg.field === "title") setTitle(msg.value);
+        else if (msg.field === "description") setJd(msg.value);
+        else if (msg.field === "link") setLink(msg.value);
+      }
+    };
+    chrome.runtime.onMessage.addListener(listener);
+    return () => chrome.runtime.onMessage.removeListener(listener);
+  }, []);
+
+  useEffect(() => {
+    chrome.storage.local.get(
+      ["pendingCompany", "pendingTitle", "pendingDescription", "pendingLink"],
+      (data) => {
+        if (data.pendingCompany) {
+          setCompany((c) => data.pendingCompany || c);
+          chrome.storage.local.remove("pendingCompany");
+        }
+        if (data.pendingTitle) {
+          setTitle((t) => data.pendingTitle || t);
+          chrome.storage.local.remove("pendingTitle");
+        }
+        if (data.pendingDescription) {
+          setJd((j) => data.pendingDescription || j);
+          chrome.storage.local.remove("pendingDescription");
+        }
+        if (data.pendingLink) {
+          setLink((l) => data.pendingLink || l);
+          chrome.storage.local.remove("pendingLink");
+        }
+      }
+    );
+  }, [loggedIn]);
+
+  const handleSaveBaseUrl = async () => {
+    const url = baseUrl.trim().replace(/\/$/, "") || "http://localhost:3000";
+    await setBaseUrl(url);
+    setBaseUrlState(url);
+    setLoggedIn(null);
+    await verifyAuth();
+  };
+
+  const handleOpenLogin = () => {
+    const url = baseUrl.trim() || "http://localhost:3000";
+    chrome.tabs.create({ url: `${url.replace(/\/$/, "")}/auth` });
+  };
+
+  const handleGenerate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    if (!company.trim() || !title.trim() || !jd.trim()) {
+      setError("Com, Title, and JD are required.");
+      return;
+    }
+    if (!profileId) {
+      setError("Please select a profile.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetchWithAuth("/api/generate-resume", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          company: company.trim(),
+          title: title.trim(),
+          aboutCompany: about.trim(),
+          description: jd.trim(),
+          link: link.trim(),
+          profileId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError((data as { error?: string }).error ?? "Generation failed");
+        setLoading(false);
+        return;
+      }
+      const applicationId = (data as { id?: string }).id;
+      if (!applicationId) {
+        setError("No application ID returned");
+        setLoading(false);
+        return;
+      }
+      const selectedTemplateId = templateId || templates[0]?._id || "";
+      const companyName = company.trim();
+      setLastResult({ applicationId, company: companyName, templateId: selectedTemplateId });
+
+      const pdfRes = await fetchWithAuth(
+        `/api/applications/${applicationId}/resume-pdf?templateId=${encodeURIComponent(selectedTemplateId)}`
+      );
+      if (pdfRes.ok) {
+        const blob = await pdfRes.blob();
+        const pdfUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = pdfUrl;
+        a.download = `resume-${companyName.replace(/[^a-zA-Z0-9-_]/g, "-")}.pdf`;
+        a.click();
+        URL.revokeObjectURL(pdfUrl);
+      }
+
+      setCompany("");
+      setAbout("");
+      setTitle("");
+      setJd("");
+      setLink("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong.");
+    }
+    setLoading(false);
+  };
+
+  const handleDownloadResume = async () => {
+    if (!lastResult) return;
+    setError("");
+    try {
+      const res = await fetchWithAuth(
+        `/api/applications/${lastResult.applicationId}/resume-pdf?templateId=${encodeURIComponent(lastResult.templateId)}`
+      );
+      if (!res.ok) throw new Error("Download failed");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `resume-${lastResult.company.replace(/[^a-zA-Z0-9-_]/g, "-")}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Download failed");
+    }
+  };
+
+  const handleDownloadCoverLetter = async () => {
+    if (!lastResult) return;
+    setError("");
+    try {
+      const res = await fetchWithAuth(`/api/applications/${lastResult.applicationId}`);
+      if (!res.ok) throw new Error("Failed to load application");
+      const app = await res.json();
+      const coverLetter = (app as { coverLetter?: string }).coverLetter ?? "";
+      downloadCoverLetterPdf(
+        coverLetter,
+        `cover-letter-${lastResult.company.replace(/[^a-zA-Z0-9-_]/g, "-")}.pdf`
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Download failed");
+    }
+  };
+
+  if (loggedIn === null && baseUrl) {
+    return (
+      <div style={{ padding: "8px 0" }}>
+        <p>Checking login…</p>
+      </div>
+    );
+  }
+
+  if (!baseUrl || !loggedIn) {
+    return (
+      <div>
+        <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>Resume Generate</h2>
+        <label>App URL</label>
+        <input
+          type="url"
+          value={baseUrl}
+          onChange={(e) => setBaseUrlState(e.target.value)}
+          placeholder="http://localhost:3000"
+          style={{ marginBottom: "8px" }}
+        />
+        <button type="button" className="btn-primary" onClick={handleSaveBaseUrl} style={{ marginBottom: "8px" }}>
+          Save URL
+        </button>
+        {baseUrl && !loggedIn && (
+          <>
+            <p style={{ margin: "8px 0", fontSize: "13px", color: "#71717a" }}>
+              Log in to the app in a tab, then click below.
+            </p>
+            <button type="button" className="btn-secondary" onClick={handleOpenLogin}>
+              Open login page
+            </button>
+            <button type="button" className="btn-secondary" onClick={verifyAuth} style={{ marginLeft: "8px" }}>
+              I’ve logged in
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>Resume Generate</h2>
+      <form onSubmit={handleGenerate}>
+        <div style={{ marginBottom: "10px" }}>
+          <label>Profile</label>
+          <select value={profileId} onChange={(e) => setProfileId(e.target.value)}>
+            <option value="">Select profile</option>
+            {profiles.map((p) => (
+              <option key={p._id} value={p._id}>
+                {p.profile?.info?.name ?? p._id}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div style={{ marginBottom: "10px" }}>
+          <label>Resume theme</label>
+          <select value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
+            <option value="">Select theme</option>
+            {templates.map((t) => (
+              <option key={t._id} value={t._id}>
+                {t.name ?? t._id}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div style={{ marginBottom: "10px" }}>
+          <label>Com *</label>
+          <input
+            type="text"
+            value={company}
+            onChange={(e) => setCompany(e.target.value)}
+            required
+            placeholder="Company name"
+          />
+        </div>
+        <div style={{ marginBottom: "10px" }}>
+          <label>about</label>
+          <textarea
+            value={about}
+            onChange={(e) => setAbout(e.target.value)}
+            placeholder="About company"
+            rows={2}
+          />
+        </div>
+        <div style={{ marginBottom: "10px" }}>
+          <label>Title *</label>
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            required
+            placeholder="Job title"
+          />
+        </div>
+        <div style={{ marginBottom: "10px" }}>
+          <label>JD *</label>
+          <textarea
+            value={jd}
+            onChange={(e) => setJd(e.target.value)}
+            required
+            placeholder="Job description"
+            rows={5}
+          />
+        </div>
+        <div style={{ marginBottom: "10px" }}>
+          <label>Link</label>
+          <input
+            type="url"
+            value={link}
+            onChange={(e) => setLink(e.target.value)}
+            placeholder="Job link"
+          />
+        </div>
+        {error && <p className="error">{error}</p>}
+        <button type="submit" className="btn-primary" disabled={loading}>
+          {loading ? (
+            <>
+              <span aria-hidden style={{ marginRight: "6px" }}>⏳</span>
+              Generating…
+            </>
+          ) : (
+            "Generate Resume"
+          )}
+        </button>
+      </form>
+      {lastResult && (
+        <div className="success-row">
+          <p style={{ margin: "0 0 8px", fontWeight: 600 }}>{lastResult.company}</p>
+          <button type="button" className="btn-secondary" onClick={handleDownloadResume} style={{ marginRight: "8px" }}>
+            Download Resume
+          </button>
+          <button type="button" className="btn-secondary" onClick={handleDownloadCoverLetter}>
+            Download Cover Letter
+          </button>
+        </div>
+      )}
+      <p style={{ marginTop: "12px", fontSize: "11px", color: "#71717a" }}>
+        Hotkeys: Alt+Z company, Alt+X title, Alt+C JD, Alt+V link
+      </p>
+    </div>
+  );
+}
