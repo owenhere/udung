@@ -42,6 +42,9 @@ export default function App() {
   const [companyExists, setCompanyExists] = useState(false);
   const [linkExists, setLinkExists] = useState(false);
   const [profileUsedForCompany, setProfileUsedForCompany] = useState(false);
+  const [chatQuestions, setChatQuestions] = useState("");
+  const [chatQAList, setChatQAList] = useState<{ q: string; a: string }[]>([]);
+  const [chatLoading, setChatLoading] = useState(false);
 
   const loadBaseUrl = useCallback(() => {
     getBaseUrl().then(setBaseUrlState);
@@ -209,6 +212,7 @@ export default function App() {
       const selectedTemplateId = templateId || templates[0]?._id || "";
       const companyName = company.trim();
       setLastResult({ applicationId, company: companyName, templateId: selectedTemplateId });
+      setChatQAList([]);
 
       const pdfRes = await fetchWithAuth(
         `/api/applications/${applicationId}/resume-pdf?templateId=${encodeURIComponent(selectedTemplateId)}`
@@ -271,6 +275,30 @@ export default function App() {
     }
   };
 
+  const handleChatSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lastResult || !chatQuestions.trim()) return;
+    const promptText = chatQuestions.trim();
+    setChatLoading(true);
+    setError("");
+    try {
+      const res = await fetchWithAuth(`/api/applications/${lastResult.applicationId}/answer-questions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: promptText }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error((data as { error?: string }).error ?? "Failed to get answers");
+      const answer = (data as { answer?: string }).answer ?? "";
+      setChatQAList((prev) => [...prev, { q: promptText, a: answer }]);
+      setChatQuestions("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to get answers");
+    } finally {
+      setChatLoading(false);
+    }
+  };
+
   if (loggedIn === null && baseUrl) {
     return (
       <div style={{ padding: "8px 0" }}>
@@ -313,9 +341,9 @@ export default function App() {
 
   return (
     <div>
-      <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>Resume Generate</h2>
+      <h2 style={{ margin: "0 0 6px", fontSize: "13px" }}>Resume Generate</h2>
       <form onSubmit={handleGenerate}>
-        <div style={{ marginBottom: "10px" }}>
+        <div style={{ marginBottom: "6px" }}>
           <label>Profile</label>
           <select
             value={profileId}
@@ -333,7 +361,7 @@ export default function App() {
             ))}
           </select>
         </div>
-        <div style={{ marginBottom: "10px" }}>
+        <div style={{ marginBottom: "6px" }}>
           <label>Resume theme</label>
           <select value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
             <option value="">Select theme</option>
@@ -344,7 +372,7 @@ export default function App() {
             ))}
           </select>
         </div>
-        <div style={{ marginBottom: "10px" }}>
+        <div style={{ marginBottom: "6px" }}>
           <label>Com *</label>
           <input
             type="text"
@@ -358,16 +386,16 @@ export default function App() {
             }}
           />
         </div>
-        <div style={{ marginBottom: "10px" }}>
+        <div style={{ marginBottom: "6px" }}>
           <label>about</label>
           <textarea
             value={about}
             onChange={(e) => setAbout(e.target.value)}
             placeholder="About company"
-            rows={2}
+            rows={1}
           />
         </div>
-        <div style={{ marginBottom: "10px" }}>
+        <div style={{ marginBottom: "6px" }}>
           <label>Title *</label>
           <input
             type="text"
@@ -377,17 +405,17 @@ export default function App() {
             placeholder="Job title"
           />
         </div>
-        <div style={{ marginBottom: "10px" }}>
+        <div style={{ marginBottom: "6px" }}>
           <label>JD *</label>
           <textarea
             value={jd}
             onChange={(e) => setJd(e.target.value)}
             required
             placeholder="Job description"
-            rows={5}
+            rows={3}
           />
         </div>
-        <div style={{ marginBottom: "10px" }}>
+        <div style={{ marginBottom: "6px" }}>
           <label>Link</label>
           <input
             type="url"
@@ -414,17 +442,46 @@ export default function App() {
       </form>
       {lastResult && (
         <div className="success-row">
-          <p style={{ margin: "0 0 8px", fontWeight: 600 }}>{lastResult.company}</p>
-          <button type="button" className="btn-secondary" onClick={handleDownloadResume} style={{ marginRight: "8px" }}>
-            Download Resume
+          <p style={{ margin: "0 0 4px", fontWeight: 600, fontSize: "12px" }}>{lastResult.company}</p>
+          <button type="button" className="btn-secondary" onClick={handleDownloadResume} style={{ marginRight: "4px" }}>
+            Resume
           </button>
           <button type="button" className="btn-secondary" onClick={handleDownloadCoverLetter}>
-            Download Cover Letter
+            Cover Letter
           </button>
         </div>
       )}
-      <p style={{ marginTop: "12px", fontSize: "11px", color: "#71717a" }}>
-        Hotkeys: Alt+Z company, Alt+X title, Alt+C JD, Alt+V link
+      <div className="chat-section">
+        <h3>Candidate Q&A</h3>
+        <div className="chat-messages">
+          {chatQAList.map((item, i) => (
+            <div key={i} style={{ display: "contents" }}>
+              <div className="chat-msg-user">{item.q}</div>
+              <div className="chat-msg-ai">{item.a}</div>
+            </div>
+          ))}
+        </div>
+        <form onSubmit={handleChatSubmit} className="chat-input-row">
+          <textarea
+            value={chatQuestions}
+            onChange={(e) => setChatQuestions(e.target.value)}
+            placeholder="Ask about the candidate (multi-line supported)…"
+            rows={4}
+            disabled={chatLoading}
+            className="chat-prompt-input"
+          />
+          <button
+            type="submit"
+            className="chat-send-btn"
+            title="Send"
+            disabled={!lastResult || chatLoading}
+          >
+            {chatLoading ? "…" : "→"}
+          </button>
+        </form>
+      </div>
+      <p style={{ marginTop: "6px", fontSize: "10px", color: "#71717a" }}>
+        Alt+Z Com · Alt+X Title · Alt+C JD · Alt+V Link
       </p>
     </div>
   );

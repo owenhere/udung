@@ -62,3 +62,39 @@ Job:
     rawResponse: raw,
   };
 }
+
+const CANDIDATE_QA_SYSTEM = `You are answering interview or application questions as the candidate, based only on the provided resume and job context. Be concise, professional, and truthful. Do not invent information not present in the resume. If the resume does not contain enough to answer something, say so briefly. The user may send a single question or a batch of questions; answer all of them in one reply, keeping the same order and structure (e.g. number or separate paragraphs) so it is clear which answer goes with which question.`;
+
+export async function answerCandidateQuestions(
+  resume: ResumeData,
+  job: AssociatedJob,
+  prompt: string
+): Promise<string> {
+  const trimmed = (prompt || "").trim();
+  if (!trimmed) return "";
+  const userContent = `
+Resume (candidate's profile):
+${JSON.stringify(resume, null, 2)}
+
+Job context:
+- Company: ${job.company}
+- Title: ${job.title}
+- Description: ${job.description}
+
+Questions or prompt from the user (answer as the candidate):
+${trimmed}
+`;
+
+  const openai = getOpenAI();
+  const response = await openai.chat.completions.create({
+    model: MODEL,
+    messages: [
+      { role: "system", content: CANDIDATE_QA_SYSTEM },
+      { role: "user", content: userContent },
+    ],
+    temperature: 0.5,
+  });
+
+  const raw = response.choices[0]?.message?.content;
+  return raw?.trim() ?? "";
+}
