@@ -250,13 +250,21 @@ export default function ApplicationDetailPage() {
               </dd>
             </div>
           </dl>
-          <button
-            type="button"
-            onClick={handleDelete}
-            className="mt-4 w-full rounded bg-red-100 py-2 text-sm font-medium text-red-700 hover:bg-red-200 dark:bg-red-900/30 dark:text-red-400 dark:hover:bg-red-900/50"
-          >
-            Delete application
-          </button>
+          <div className="mt-4 flex gap-2">
+            <Link
+              href={`/applications/${id}/edit`}
+              className="flex-1 rounded bg-zinc-200 py-2 text-center text-sm font-medium text-zinc-800 hover:bg-zinc-300 dark:bg-zinc-700 dark:text-zinc-100 dark:hover:bg-zinc-600"
+            >
+              Edit
+            </Link>
+            <button
+              type="button"
+              onClick={handleDelete}
+              className="flex-1 rounded bg-red-100 py-2 text-sm font-medium text-red-700 hover:bg-red-200 dark:bg-red-900/30 dark:text-red-400 dark:hover:bg-red-900/50"
+            >
+              Delete application
+            </button>
+          </div>
         </div>
 
         <div className="rounded-lg border border-zinc-200 bg-white shadow dark:border-zinc-800 dark:bg-zinc-900">

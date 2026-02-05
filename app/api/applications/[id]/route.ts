@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
-import type { ApplicationStatus } from "@/types";
+import type { ApplicationStatus, AssociatedJob, ResumeData } from "@/types";
 
 export async function GET(
   _request: Request,
@@ -84,6 +84,106 @@ export async function PATCH(
   } catch (e) {
     console.error(e);
     return NextResponse.json({ error: "Failed to update application" }, { status: 500 });
+  }
+}
+
+export async function PUT(
+  request: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.email) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const { id } = await params;
+    if (!ObjectId.isValid(id)) {
+      return NextResponse.json({ error: "Invalid ID" }, { status: 400 });
+    }
+    const oid = new ObjectId(id);
+    const db = await getDb();
+    const user = await db.collection(collections.users).findOne({
+      email: session.user.email,
+    });
+    if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
+    const application = await db.collection(collections.applications).findOne({ _id: oid });
+    if (!application) return NextResponse.json({ error: "Application not found" }, { status: 404 });
+    const profileId = application.associatedProfile as ObjectId;
+    const userAdmin = (user as { isAdmin?: boolean }).isAdmin;
+    const userProfileIds = (user.accessibleProfiles ?? []) as ObjectId[];
+    if (!userAdmin && !userProfileIds.some((pid) => pid.toString() === profileId.toString())) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const body = await request.json();
+    const {
+      company,
+      title: jobTitle,
+      description,
+      link,
+      aboutCompany,
+      profileId: profileIdBody,
+      resume,
+    } = body as {
+      company?: string;
+      title?: string;
+      description?: string;
+      link?: string;
+      aboutCompany?: string;
+      profileId?: string;
+      resume?: ResumeData;
+    };
+    if (!company?.trim() || !jobTitle?.trim()) {
+      return NextResponse.json(
+        { error: "Company and job title are required" },
+        { status: 400 }
+      );
+    }
+    if (!resume || typeof resume !== "object") {
+      return NextResponse.json({ error: "Resume (JSON object) is required" }, { status: 400 });
+    }
+
+    const job: AssociatedJob = {
+      company: company.trim(),
+      aboutCompany: (aboutCompany ?? "").trim(),
+      title: jobTitle.trim(),
+      description: (description ?? "").trim(),
+      link: (link ?? "").trim(),
+    };
+
+    let newProfileId: ObjectId | undefined;
+    if (profileIdBody && ObjectId.isValid(profileIdBody)) {
+      const accessibleProfiles = (user.accessibleProfiles || []) as ObjectId[];
+      if (!userAdmin && !accessibleProfiles.some((id) => id.toString() === profileIdBody)) {
+        return NextResponse.json({ error: "You do not have access to this profile" }, { status: 403 });
+      }
+      newProfileId = new ObjectId(profileIdBody);
+    }
+
+    const now = new Date();
+    const update: {
+      associatedJob: AssociatedJob;
+      resume: ResumeData;
+      updatedAt: Date;
+      associatedProfile?: ObjectId;
+    } = {
+      associatedJob: job,
+      resume: resume as ResumeData,
+      updatedAt: now,
+    };
+    if (newProfileId) update.associatedProfile = newProfileId;
+
+    await db.collection(collections.applications).updateOne(
+      { _id: oid },
+      { $set: update }
+    );
+    return NextResponse.json({ ok: true });
+  } catch (e) {
+    console.error(e);
+    return NextResponse.json(
+      { error: e instanceof Error ? e.message : "Failed to update application" },
+      { status: 500 }
+    );
   }
 }
 

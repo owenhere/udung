@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
+import type { AssociatedJob, ResumeData } from "@/types";
 
 export async function GET() {
   try {
@@ -32,5 +33,85 @@ export async function GET() {
   } catch (e) {
     console.error(e);
     return NextResponse.json({ error: "Failed to fetch applications" }, { status: 500 });
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.email) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const body = await request.json();
+    const {
+      company,
+      title: jobTitle,
+      description,
+      link,
+      aboutCompany,
+      profileId,
+      resume,
+    } = body as {
+      company?: string;
+      title?: string;
+      description?: string;
+      link?: string;
+      aboutCompany?: string;
+      profileId?: string;
+      resume?: ResumeData;
+    };
+    if (!company?.trim() || !jobTitle?.trim()) {
+      return NextResponse.json(
+        { error: "Company and job title are required" },
+        { status: 400 }
+      );
+    }
+    if (!profileId || !ObjectId.isValid(profileId)) {
+      return NextResponse.json({ error: "Valid profile is required" }, { status: 400 });
+    }
+    if (!resume || typeof resume !== "object") {
+      return NextResponse.json({ error: "Resume (JSON object) is required" }, { status: 400 });
+    }
+    const profileOid = new ObjectId(profileId);
+    const db = await getDb();
+    const user = await db.collection(collections.users).findOne({
+      email: session.user.email,
+    });
+    if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
+    const isAdmin = (session.user as { isAdmin?: boolean }).isAdmin;
+    const accessibleProfiles = (user.accessibleProfiles || []) as ObjectId[];
+    if (!isAdmin && !accessibleProfiles.some((id) => id.toString() === profileId)) {
+      return NextResponse.json({ error: "You do not have access to this profile" }, { status: 403 });
+    }
+    const profileDoc = await db.collection(collections.profiles).findOne({ _id: profileOid });
+    if (!profileDoc) {
+      return NextResponse.json({ error: "Profile not found" }, { status: 404 });
+    }
+    const job: AssociatedJob = {
+      company: company.trim(),
+      aboutCompany: (aboutCompany ?? "").trim(),
+      title: jobTitle.trim(),
+      description: (description ?? "").trim(),
+      link: (link ?? "").trim(),
+    };
+    const now = new Date();
+    const applicationDoc = {
+      associatedProfile: profileOid,
+      associatedJob: job,
+      resume: resume as ResumeData,
+      coverLetter: "",
+      interestStatement: "",
+      createdAt: now,
+      updatedAt: now,
+      status: "applied" as const,
+    };
+    const result = await db.collection(collections.applications).insertOne(applicationDoc);
+    return NextResponse.json({ id: result.insertedId.toString() });
+  } catch (e) {
+    console.error(e);
+    return NextResponse.json(
+      { error: e instanceof Error ? e.message : "Failed to create application" },
+      { status: 500 }
+    );
   }
 }
