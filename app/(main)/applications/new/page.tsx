@@ -21,6 +21,7 @@ const DEFAULT_RESUME_JSON = `{
   "skills": [],
   "education": [],
   "experience": [],
+  "projects": [],
   "certifications": []
 }`;
 
@@ -81,6 +82,7 @@ export default function NewApplicationPage() {
         skills: Array.isArray(raw.skills) ? raw.skills : undefined,
         education: Array.isArray(raw.education) ? raw.education : undefined,
         experience: Array.isArray(raw.experience) ? raw.experience : undefined,
+        projects: Array.isArray(raw.projects) ? raw.projects : undefined,
         certifications: Array.isArray(raw.certifications) ? raw.certifications : undefined,
       };
     } catch {
@@ -98,6 +100,7 @@ export default function NewApplicationPage() {
       skills: parsedResume.skills ?? [],
       education: parsedResume.education ?? [],
       experience: parsedResume.experience ?? [],
+      projects: parsedResume.projects ?? [],
       certifications: parsedResume.certifications ?? [],
     };
   }, [parsedResume]);
@@ -177,6 +180,7 @@ export default function NewApplicationPage() {
             skills: parsedResume.skills ?? [],
             education: parsedResume.education ?? [],
             experience: parsedResume.experience ?? [],
+            projects: parsedResume.projects ?? [],
             certifications: parsedResume.certifications ?? [],
           },
         }),

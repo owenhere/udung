@@ -21,6 +21,7 @@ const DEFAULT_RESUME_JSON = `{
   "skills": [],
   "education": [],
   "experience": [],
+  "projects": [],
   "certifications": []
 }`;
 
@@ -46,6 +47,7 @@ interface Application {
     skills?: unknown[];
     education?: unknown[];
     experience?: unknown[];
+    projects?: unknown[];
     certifications?: unknown[];
   };
 }
@@ -139,6 +141,7 @@ export default function EditApplicationPage() {
       skills: parsedResume.skills ?? [],
       education: parsedResume.education ?? [],
       experience: parsedResume.experience ?? [],
+      projects: parsedResume.projects ?? [],
       certifications: parsedResume.certifications ?? [],
     };
   }, [parsedResume]);
@@ -218,6 +221,7 @@ export default function EditApplicationPage() {
             skills: parsedResume.skills ?? [],
             education: parsedResume.education ?? [],
             experience: parsedResume.experience ?? [],
+            projects: parsedResume.projects ?? [],
             certifications: parsedResume.certifications ?? [],
           },
         }),

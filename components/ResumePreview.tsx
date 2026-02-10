@@ -10,6 +10,7 @@ function buildResumeTemplateData(resume: ResumeTemplateData): ResumeTemplateData
   if (resume.skills?.length) out.skills = resume.skills;
   if (resume.education?.length) out.education = resume.education;
   if (resume.experience?.length) out.experience = resume.experience;
+  if (resume.projects?.length) out.projects = resume.projects;
   if (resume.certifications?.length) out.certifications = resume.certifications;
   return out;
 }

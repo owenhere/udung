@@ -60,6 +60,13 @@ export interface ResumeEducationItem extends EducationItem {
   major?: string;
 }
 
+export interface ProjectItem {
+  name: string;
+  descriptionLines: string[];
+  technologies: string[];
+  context: string;
+}
+
 export interface ResumeData {
   info: ProfileInfo;
   summary: string;
@@ -67,6 +74,7 @@ export interface ResumeData {
   education: ResumeEducationItem[];
   experience: ExperienceItem[];
   certifications: CertificationItem[];
+  projects: ProjectItem[];
 }
 
 // Prompt
@@ -143,4 +151,5 @@ export interface ResumeTemplateData {
   education?: ResumeEducationItem[];
   experience?: ExperienceItem[];
   certifications?: CertificationItem[];
+  projects?: ProjectItem[];
 }

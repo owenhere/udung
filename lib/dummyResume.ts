@@ -92,6 +92,80 @@ export const DUMMY_RESUME: ResumeTemplateData = {
       "skills": ["Feature Engineering", "ML Pipelines", "MLOps", "Pandas", "NumPy", "Scikit-learn", "Power BI", "Tableau"]
     }
   ],
+  "projects": [
+    {
+      "name": "Breesy AI – AI Calling Agent / Virtual Receptionist",
+      "context": "Voice-driven AI customer experience platform for restoration and home service companies handling high-volume inbound calls.",
+      "descriptionLines": [
+        "Designed and implemented a voice-first AI platform to automate call intake, intent classification, and first notice of loss (FNOL) data capture for service businesses.",
+        "Built a resilient Python Flask middleware layer between Twilio and VAPI to manage call lifecycle events, audio streaming, session state, retries, and fault tolerance.",
+        "Implemented multi-agent LLM workflows for caller intent detection, structured data extraction, lead prioritization, and intelligent human escalation paths.",
+        "Integrated Redis-backed session management to support concurrent call handling and stateful conversations under high call volume.",
+        "Deployed containerized services to Google Cloud Run with autoscaling, environment isolation, and cost-aware runtime configuration.",
+        "Integrated n8n automation workflows for post-call processing, CRM updates, lead routing, notifications, and downstream system synchronization.",
+        "Designed PostgreSQL schemas for structured call metadata, transcripts, and audit logging to support analytics and operational reporting."
+      ],
+      "technologies": [
+        "Python",
+        "Flask",
+        "Twilio",
+        "VAPI",
+        "LLMs (Grok, Gemini)",
+        "PostgreSQL",
+        "Redis",
+        "Docker",
+        "GCP Cloud Run",
+        "n8n"
+      ]
+    },
+    {
+      "name": "Real-Time Data Processing Pipeline",
+      "context": "Cloud-based streaming and batch data platform supporting operational analytics and reporting workloads.",
+      "descriptionLines": [
+        "Designed and implemented ETL and ELT pipelines for ingesting transactional data from multiple source systems into a centralized analytics environment.",
+        "Built Apache Spark and PySpark jobs to process high-volume datasets with schema validation, data cleansing, and enrichment logic.",
+        "Implemented Kafka-based event streaming to support near real-time data availability for downstream consumers.",
+        "Orchestrated batch and streaming workflows using Apache Airflow with dependency management, retries, and SLA monitoring.",
+        "Modeled analytical data structures using star schema and slowly changing dimensions to support historical reporting.",
+        "Deployed workloads to cloud-managed environments with infrastructure defined using Terraform and CI/CD automation."
+      ],
+      "technologies": [
+        "Apache Spark",
+        "PySpark",
+        "Kafka",
+        "Airflow",
+        "SQL",
+        "PostgreSQL",
+        "Snowflake",
+        "Terraform",
+        "Docker",
+        "AWS"
+      ]
+    },
+    {
+      "name": "Internal API Platform",
+      "context": "Service-oriented backend platform enabling secure data access across internal applications.",
+      "descriptionLines": [
+        "Designed and implemented RESTful APIs using Python and FastAPI to expose standardized data services across internal systems.",
+        "Implemented authentication and authorization using OAuth2 and JWT to secure API endpoints.",
+        "Built data access layers optimized for SQL-based relational databases with query performance tuning and indexing strategies.",
+        "Integrated structured logging, metrics, and tracing to support observability and production troubleshooting.",
+        "Containerized services and deployed them through CI/CD pipelines with automated testing and environment promotion."
+      ],
+      "technologies": [
+        "Python",
+        "FastAPI",
+        "REST APIs",
+        "OAuth2",
+        "JWT",
+        "PostgreSQL",
+        "Docker",
+        "GitHub Actions",
+        "Prometheus",
+        "Grafana"
+      ]
+    }
+  ],
   "certifications": [
     {
       "name": "Microsoft Certified: Azure Data Engineer Associate",

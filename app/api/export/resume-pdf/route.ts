@@ -59,14 +59,7 @@ export async function POST(request: Request) {
     }
 
     const templateString = (templateDoc as unknown as { template: string }).template;
-    const templateData: ResumeTemplateData = {
-      info: resume.info,
-      summary: resume.summary,
-      skills: resume.skills,
-      education: resume.education,
-      experience: resume.experience,
-      certifications: resume.certifications,
-    };
+    const templateData: ResumeTemplateData = resume;
     const data = buildResumeTemplateData(templateData);
     const htmlContent = compileResumeTemplate(templateString, data);
     const fullHtml = wrapInDocument(htmlContent);
