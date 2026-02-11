@@ -4,6 +4,10 @@ import { authOptions } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
+import { promises as fs } from "fs";
+import path from "path";
+
+const EXTENSION_STORAGE_DIR = process.env.EXTENSION_STORAGE_DIR || "data/job-json";
 
 function normalizeCompany(s: string): string {
   return (s || "").trim().toLowerCase();
@@ -39,6 +43,8 @@ export async function GET(request: Request) {
           companyExists: false,
           linkExists: false,
           profileUsedForCompany: false,
+          companyExistsInStore: false,
+          profileUsedForCompanyInStore: false,
         });
       }
       filter.associatedProfile = { $in: accessibleProfileIds };
@@ -56,6 +62,34 @@ export async function GET(request: Request) {
     let companyExists = false;
     let linkExists = false;
     let profileUsedForCompany = false;
+    let companyExistsInStore = false;
+    let profileUsedForCompanyInStore = false;
+
+    const storageDir = path.isAbsolute(EXTENSION_STORAGE_DIR)
+      ? EXTENSION_STORAGE_DIR
+      : path.join(process.cwd(), EXTENSION_STORAGE_DIR);
+    try {
+      const entries = await fs.readdir(storageDir, { withFileTypes: true });
+      for (const e of entries) {
+        if (!e.isFile() || !e.name.endsWith(".json")) continue;
+        try {
+          const raw = await fs.readFile(path.join(storageDir, e.name), "utf8");
+          const data = JSON.parse(raw) as { company?: string; profileId?: string };
+          const storedCompany = normalizeCompany(String(data.company ?? ""));
+          const storedProfileId = data.profileId ? String(data.profileId).trim() : "";
+          if (companyNorm && storedCompany === companyNorm) {
+            companyExistsInStore = true;
+            if (profileId && storedProfileId && storedProfileId === profileId) {
+              profileUsedForCompanyInStore = true;
+            }
+          }
+        } catch {
+          // skip
+        }
+      }
+    } catch {
+      // dir may not exist
+    }
 
     for (const app of applications) {
       const job = app.associatedJob as { company?: string; link?: string } | undefined;
@@ -79,6 +113,8 @@ export async function GET(request: Request) {
       companyExists,
       linkExists,
       profileUsedForCompany,
+      companyExistsInStore,
+      profileUsedForCompanyInStore,
     });
   } catch (e) {
     console.error(e);

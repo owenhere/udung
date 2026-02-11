@@ -26,6 +26,11 @@
 .DS_Store
 *.pem
 
+# extension store output
+/data/
+# keys for google sheet
+/keys/
+
 # debug
 npm-debug.log*
 yarn-debug.log*

@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import { getBaseUrl, setBaseUrl, fetchWithAuth, checkAuth } from "../api";
-import { downloadCoverLetterPdf } from "../coverLetterPdf";
+// import { downloadCoverLetterPdf } from "../coverLetterPdf";
 
 interface Profile {
   _id: string;
@@ -12,16 +12,18 @@ interface Template {
   name?: string;
 }
 
-interface LastResult {
-  applicationId: string;
-  company: string;
-  templateId: string;
-}
+// interface LastResult {
+//   applicationId: string;
+//   company: string;
+//   templateId: string;
+// }
 
 interface CheckResult {
   companyExists: boolean;
   linkExists: boolean;
   profileUsedForCompany: boolean;
+  companyExistsInStore?: boolean;
+  profileUsedForCompanyInStore?: boolean;
 }
 
 export default function App() {
@@ -37,14 +39,17 @@ export default function App() {
   const [jd, setJd] = useState("");
   const [link, setLink] = useState("");
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [lastResult, setLastResult] = useState<LastResult | null>(null);
+  // const [loading, setLoading] = useState(false);
+  // const [lastResult, setLastResult] = useState<LastResult | null>(null);
   const [companyExists, setCompanyExists] = useState(false);
+  const [companyExistsInStore, setCompanyExistsInStore] = useState(false);
   const [linkExists, setLinkExists] = useState(false);
   const [profileUsedForCompany, setProfileUsedForCompany] = useState(false);
-  const [chatQuestions, setChatQuestions] = useState("");
-  const [chatQAList, setChatQAList] = useState<{ q: string; a: string }[]>([]);
-  const [chatLoading, setChatLoading] = useState(false);
+  const [profileUsedForCompanyInStore, setProfileUsedForCompanyInStore] = useState(false);
+  // const [chatQuestions, setChatQuestions] = useState("");
+  // const [chatQAList, setChatQAList] = useState<{ q: string; a: string }[]>([]);
+  // const [chatLoading, setChatLoading] = useState(false);
+  const [storeLoading, setStoreLoading] = useState(false);
 
   const loadBaseUrl = useCallback(() => {
     getBaseUrl().then(setBaseUrlState);
@@ -125,8 +130,10 @@ export default function App() {
     const linkTrim = link.trim();
     if (!companyTrim && !linkTrim && !profileId) {
       setCompanyExists(false);
+      setCompanyExistsInStore(false);
       setLinkExists(false);
       setProfileUsedForCompany(false);
+      setProfileUsedForCompanyInStore(false);
       return;
     }
     try {
@@ -138,17 +145,23 @@ export default function App() {
       if (res.ok) {
         const data = (await res.json()) as CheckResult;
         setCompanyExists(data.companyExists ?? false);
+        setCompanyExistsInStore(data.companyExistsInStore ?? false);
         setLinkExists(data.linkExists ?? false);
         setProfileUsedForCompany(data.profileUsedForCompany ?? false);
+        setProfileUsedForCompanyInStore(data.profileUsedForCompanyInStore ?? false);
       } else {
         setCompanyExists(false);
+        setCompanyExistsInStore(false);
         setLinkExists(false);
         setProfileUsedForCompany(false);
+        setProfileUsedForCompanyInStore(false);
       }
     } catch {
       setCompanyExists(false);
+      setCompanyExistsInStore(false);
       setLinkExists(false);
       setProfileUsedForCompany(false);
+      setProfileUsedForCompanyInStore(false);
     } finally {
     }
   }, [company, link, profileId]);
@@ -172,132 +185,166 @@ export default function App() {
     chrome.tabs.create({ url: `${url.replace(/\/$/, "")}/auth` });
   };
 
-  const handleGenerate = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // const handleGenerate = async (e: React.FormEvent) => {
+  //   e.preventDefault();
+  //   setError("");
+  //   if (!company.trim() || !title.trim() || !jd.trim()) {
+  //     setError("Com, Title, and JD are required.");
+  //     return;
+  //   }
+  //   if (!profileId) {
+  //     setError("Please select a profile.");
+  //     return;
+  //   }
+  //   setLoading(true);
+  //   try {
+  //     const res = await fetchWithAuth("/api/generate-resume", {
+  //       method: "POST",
+  //       headers: { "Content-Type": "application/json" },
+  //       body: JSON.stringify({
+  //         company: company.trim(),
+  //         title: title.trim(),
+  //         aboutCompany: about.trim(),
+  //         description: jd.trim(),
+  //         link: link.trim(),
+  //         profileId,
+  //       }),
+  //     });
+  //     const data = await res.json();
+  //     if (!res.ok) {
+  //       setError((data as { error?: string }).error ?? "Generation failed");
+  //       setLoading(false);
+  //       return;
+  //     }
+  //     const applicationId = (data as { id?: string }).id;
+  //     if (!applicationId) {
+  //       setError("No application ID returned");
+  //       setLoading(false);
+  //       return;
+  //     }
+  //     const selectedTemplateId = templateId || templates[0]?._id || "";
+  //     const companyName = company.trim();
+  //     setLastResult({ applicationId, company: companyName, templateId: selectedTemplateId });
+  //     setChatQAList([]);
+
+  //     const pdfRes = await fetchWithAuth(
+  //       `/api/applications/${applicationId}/resume-pdf?templateId=${encodeURIComponent(selectedTemplateId)}`
+  //     );
+  //     if (pdfRes.ok) {
+  //       const blob = await pdfRes.blob();
+  //       const pdfUrl = URL.createObjectURL(blob);
+  //       const a = document.createElement("a");
+  //       a.href = pdfUrl;
+  //       a.download = `resume-${companyName.replace(/[^a-zA-Z0-9-_]/g, "-")}.pdf`;
+  //       a.click();
+  //       URL.revokeObjectURL(pdfUrl);
+  //     }
+
+  //     setCompany("");
+  //     setAbout("");
+  //     setTitle("");
+  //     setJd("");
+  //     setLink("");
+  //   } catch (err) {
+  //     setError(err instanceof Error ? err.message : "Something went wrong.");
+  //   }
+  //   setLoading(false);
+  // };
+
+  // const handleDownloadResume = async () => {
+  //   if (!lastResult) return;
+  //   setError("");
+  //   try {
+  //     const res = await fetchWithAuth(
+  //       `/api/applications/${lastResult.applicationId}/resume-pdf?templateId=${encodeURIComponent(lastResult.templateId)}`
+  //     );
+  //     if (!res.ok) throw new Error("Download failed");
+  //     const blob = await res.blob();
+  //     const url = URL.createObjectURL(blob);
+  //     const a = document.createElement("a");
+  //     a.href = url;
+  //     a.download = `resume-${lastResult.company.replace(/[^a-zA-Z0-9-_]/g, "-")}.pdf`;
+  //     a.click();
+  //     URL.revokeObjectURL(url);
+  //   } catch (e) {
+  //     setError(e instanceof Error ? e.message : "Download failed");
+  //   }
+  // };
+
+  // const handleDownloadCoverLetter = async () => {
+  //   if (!lastResult) return;
+  //   setError("");
+  //   try {
+  //     const res = await fetchWithAuth(`/api/applications/${lastResult.applicationId}`);
+  //     if (!res.ok) throw new Error("Failed to load application");
+  //     const app = await res.json();
+  //     const coverLetter = (app as { coverLetter?: string }).coverLetter ?? "";
+  //     downloadCoverLetterPdf(
+  //       coverLetter,
+  //       `cover-letter-${lastResult.company.replace(/[^a-zA-Z0-9-_]/g, "-")}.pdf`
+  //     );
+  //   } catch (e) {
+  //     setError(e instanceof Error ? e.message : "Download failed");
+  //   }
+  // };
+
+  const handleStore = async () => {
     setError("");
-    if (!company.trim() || !title.trim() || !jd.trim()) {
-      setError("Com, Title, and JD are required.");
-      return;
-    }
-    if (!profileId) {
-      setError("Please select a profile.");
-      return;
-    }
-    setLoading(true);
+    setStoreLoading(true);
     try {
-      const res = await fetchWithAuth("/api/generate-resume", {
+      const res = await fetchWithAuth("/api/extension/store", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           company: company.trim(),
           title: title.trim(),
-          aboutCompany: about.trim(),
-          description: jd.trim(),
+          jd: jd.trim(),
           link: link.trim(),
-          profileId,
+          about: about.trim(),
+          profileId: profileId || undefined,
+          templateId: templateId || undefined,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setError((data as { error?: string }).error ?? "Generation failed");
-        setLoading(false);
+        setError((data as { error?: string }).error ?? "Store failed");
         return;
       }
-      const applicationId = (data as { id?: string }).id;
-      if (!applicationId) {
-        setError("No application ID returned");
-        setLoading(false);
-        return;
-      }
-      const selectedTemplateId = templateId || templates[0]?._id || "";
-      const companyName = company.trim();
-      setLastResult({ applicationId, company: companyName, templateId: selectedTemplateId });
-      setChatQAList([]);
-
-      const pdfRes = await fetchWithAuth(
-        `/api/applications/${applicationId}/resume-pdf?templateId=${encodeURIComponent(selectedTemplateId)}`
-      );
-      if (pdfRes.ok) {
-        const blob = await pdfRes.blob();
-        const pdfUrl = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = pdfUrl;
-        a.download = `resume-${companyName.replace(/[^a-zA-Z0-9-_]/g, "-")}.pdf`;
-        a.click();
-        URL.revokeObjectURL(pdfUrl);
-      }
-
       setCompany("");
       setAbout("");
       setTitle("");
       setJd("");
       setLink("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong.");
-    }
-    setLoading(false);
-  };
-
-  const handleDownloadResume = async () => {
-    if (!lastResult) return;
-    setError("");
-    try {
-      const res = await fetchWithAuth(
-        `/api/applications/${lastResult.applicationId}/resume-pdf?templateId=${encodeURIComponent(lastResult.templateId)}`
-      );
-      if (!res.ok) throw new Error("Download failed");
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `resume-${lastResult.company.replace(/[^a-zA-Z0-9-_]/g, "-")}.pdf`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Download failed");
-    }
-  };
-
-  const handleDownloadCoverLetter = async () => {
-    if (!lastResult) return;
-    setError("");
-    try {
-      const res = await fetchWithAuth(`/api/applications/${lastResult.applicationId}`);
-      if (!res.ok) throw new Error("Failed to load application");
-      const app = await res.json();
-      const coverLetter = (app as { coverLetter?: string }).coverLetter ?? "";
-      downloadCoverLetterPdf(
-        coverLetter,
-        `cover-letter-${lastResult.company.replace(/[^a-zA-Z0-9-_]/g, "-")}.pdf`
-      );
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Download failed");
-    }
-  };
-
-  const handleChatSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!lastResult || !chatQuestions.trim()) return;
-    const promptText = chatQuestions.trim();
-    setChatLoading(true);
-    setError("");
-    try {
-      const res = await fetchWithAuth(`/api/applications/${lastResult.applicationId}/answer-questions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: promptText }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error((data as { error?: string }).error ?? "Failed to get answers");
-      const answer = (data as { answer?: string }).answer ?? "";
-      setChatQAList((prev) => [...prev, { q: promptText, a: answer }]);
-      setChatQuestions("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to get answers");
+      setError(err instanceof Error ? err.message : "Store failed");
     } finally {
-      setChatLoading(false);
+      setStoreLoading(false);
     }
   };
+
+  // const handleChatSubmit = async (e: React.FormEvent) => {
+  //   e.preventDefault();
+  //   if (!lastResult || !chatQuestions.trim()) return;
+  //   const promptText = chatQuestions.trim();
+  //   setChatLoading(true);
+  //   setError("");
+  //   try {
+  //     const res = await fetchWithAuth(`/api/applications/${lastResult.applicationId}/answer-questions`, {
+  //       method: "POST",
+  //       headers: { "Content-Type": "application/json" },
+  //       body: JSON.stringify({ prompt: promptText }),
+  //     });
+  //     const data = await res.json();
+  //     if (!res.ok) throw new Error((data as { error?: string }).error ?? "Failed to get answers");
+  //     const answer = (data as { answer?: string }).answer ?? "";
+  //     setChatQAList((prev) => [...prev, { q: promptText, a: answer }]);
+  //     setChatQuestions("");
+  //   } catch (err) {
+  //     setError(err instanceof Error ? err.message : "Failed to get answers");
+  //   } finally {
+  //     setChatLoading(false);
+  //   }
+  // };
 
   if (loggedIn === null && baseUrl) {
     return (
@@ -342,15 +389,15 @@ export default function App() {
   return (
     <div>
       <h2 style={{ margin: "0 0 6px", fontSize: "13px" }}>Resume Generate</h2>
-      <form onSubmit={handleGenerate}>
+      <form onSubmit={(e) => e.preventDefault()}>
         <div style={{ marginBottom: "6px" }}>
           <label>Profile</label>
           <select
             value={profileId}
             onChange={(e) => setProfileId(e.target.value)}
             style={{
-              borderColor: profileUsedForCompany ? "#dc2626" : undefined,
-              borderWidth: profileUsedForCompany ? 2 : undefined,
+              borderColor: profileUsedForCompany || profileUsedForCompanyInStore ? "#dc2626" : undefined,
+              borderWidth: profileUsedForCompany || profileUsedForCompanyInStore ? 2 : undefined,
             }}
           >
             <option value="">Select profile</option>
@@ -381,8 +428,8 @@ export default function App() {
             required
             placeholder="Company name"
             style={{
-              borderColor: companyExists ? "#dc2626" : undefined,
-              borderWidth: companyExists ? 2 : undefined,
+              borderColor: companyExists || companyExistsInStore ? "#dc2626" : undefined,
+              borderWidth: companyExists || companyExistsInStore ? 2 : undefined,
             }}
           />
         </div>
@@ -429,17 +476,18 @@ export default function App() {
           />
         </div>
         {error && <p className="error">{error}</p>}
-        <button type="submit" className="btn-primary" disabled={loading}>
-          {loading ? (
-            <>
-              <span aria-hidden style={{ marginRight: "6px" }}>⏳</span>
-              Generating…
-            </>
-          ) : (
-            "Generate Resume"
-          )}
+        {/* Generate Resume button hidden for now */}
+        {/* <button type="submit" className="btn-primary" disabled={loading}>...</button> */}
+        <button
+          type="button"
+          className="btn-primary"
+          disabled={storeLoading}
+          onClick={handleStore}
+        >
+          {storeLoading ? "Storing…" : "Store to app"}
         </button>
       </form>
+      {/*
       {lastResult && (
         <div className="success-row">
           <p style={{ margin: "0 0 4px", fontWeight: 600, fontSize: "12px" }}>{lastResult.company}</p>
@@ -451,35 +499,9 @@ export default function App() {
           </button>
         </div>
       )}
-      <div className="chat-section">
-        <h3>Candidate Q&A</h3>
-        <div className="chat-messages">
-          {chatQAList.map((item, i) => (
-            <div key={i} style={{ display: "contents" }}>
-              <div className="chat-msg-user">{item.q}</div>
-              <div className="chat-msg-ai">{item.a}</div>
-            </div>
-          ))}
-        </div>
-        <form onSubmit={handleChatSubmit} className="chat-input-row">
-          <textarea
-            value={chatQuestions}
-            onChange={(e) => setChatQuestions(e.target.value)}
-            placeholder="Ask about the candidate (multi-line supported)…"
-            rows={4}
-            disabled={chatLoading}
-            className="chat-prompt-input"
-          />
-          <button
-            type="submit"
-            className="chat-send-btn"
-            title="Send"
-            disabled={!lastResult || chatLoading}
-          >
-            {chatLoading ? "…" : "→"}
-          </button>
-        </form>
-      </div>
+      */}
+      {/* Chat module hidden for now */}
+      {/* <div className="chat-section">...</div> */}
       <p style={{ marginTop: "6px", fontSize: "10px", color: "#71717a" }}>
         Alt+Z Com · Alt+X Title · Alt+C JD · Alt+V Link
       </p>
