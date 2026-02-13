@@ -19,6 +19,7 @@ import { compileResumeTemplate, buildResumeTemplateData } from "@/lib/handlebars
 import type { ResumeData, ResumeTemplateData, AssociatedJob } from "@/types";
 
 const JOB_JSON_DIR = process.env.EXTENSION_STORAGE_DIR || "data/job-json";
+const JOB_DIR = process.env.IMPORT_PROCESSED_JOB_DIR || "data/job";
 const PDF_DIR = "data/pdf";
 const LINKS_JSON_PATH = "data/links.json";
 
@@ -31,6 +32,10 @@ function getJobJsonDir(): string {
 
 function getPdfDir(): string {
   return path.join(process.cwd(), PDF_DIR);
+}
+
+function getJobDir(): string {
+  return path.join(process.cwd(), JOB_DIR);
 }
 
 function getLinksJsonPath(): string {
@@ -130,8 +135,8 @@ async function main() {
   const jobDir = getJobJsonDir();
   const runFolderName = getRunFolderName();
   const pdfRunDir = path.join(getPdfDir(), runFolderName);
-  /** Processed JSONs move into job-json/YYYY-MM-DD_HH-MM/ */
-  const jobJsonRunDir = path.join(getJobJsonDir(), runFolderName);
+  /** Processed JSONs move into data/job */
+  const processedJobDir = getJobDir();
 
   try {
     await fs.mkdir(pdfRunDir, { recursive: true });
@@ -303,12 +308,12 @@ async function main() {
 
   if (processedFiles.length > 0) {
     try {
-      await fs.mkdir(jobJsonRunDir, { recursive: true });
+      await fs.mkdir(processedJobDir, { recursive: true });
       for (const { sourceName, destName } of processedFiles) {
         const from = path.join(jobDir, sourceName);
-        const to = path.join(jobJsonRunDir, destName);
+        const to = path.join(processedJobDir, destName);
         await fs.rename(from, to);
-        console.log("Moved:", sourceName, "->", path.join(JOB_JSON_DIR, runFolderName, destName));
+        console.log("Moved:", sourceName, "->", path.join(JOB_DIR, destName));
       }
     } catch (e) {
       console.error("Failed to move processed JSONs:", e);

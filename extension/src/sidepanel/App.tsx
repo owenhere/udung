@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { getBaseUrl, setBaseUrl, fetchWithAuth, checkAuth } from "../api";
 // import { downloadCoverLetterPdf } from "../coverLetterPdf";
 
@@ -26,6 +26,18 @@ interface CheckResult {
   profileUsedForCompanyInStore?: boolean;
 }
 
+interface AutoNextResponse {
+  success: boolean;
+  remaining: number;
+  data: Record<string, unknown> | null;
+  error?: string;
+}
+
+interface AutoUpdateResponse {
+  success: boolean;
+  error?: string;
+}
+
 export default function App() {
   const [baseUrl, setBaseUrlState] = useState("");
   const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
@@ -50,6 +62,21 @@ export default function App() {
   // const [chatQAList, setChatQAList] = useState<{ q: string; a: string }[]>([]);
   // const [chatLoading, setChatLoading] = useState(false);
   const [storeLoading, setStoreLoading] = useState(false);
+  const [autoInitialPrompt, setAutoInitialPrompt] = useState("");
+  const [autoNextPath, setAutoNextPath] = useState("/api/extension/job-json/next");
+  const [autoUpdatePath, setAutoUpdatePath] = useState("/api/extension/job-json/update");
+  const [autoBatchSize, setAutoBatchSize] = useState("10");
+  const [autoDelayBeforePollMs, setAutoDelayBeforePollMs] = useState("2000");
+  const [autoDelayAfterDoneMs, setAutoDelayAfterDoneMs] = useState("1200");
+  const [autoRunning, setAutoRunning] = useState(false);
+  const [autoProcessed, setAutoProcessed] = useState(0);
+  const [autoRemaining, setAutoRemaining] = useState<number | null>(null);
+  const [autoStatus, setAutoStatus] = useState("Idle");
+  const [autoLastError, setAutoLastError] = useState("");
+  const [autoLastCodePreview, setAutoLastCodePreview] = useState("");
+  const [autoCurrentJsonPreview, setAutoCurrentJsonPreview] = useState("");
+  const [autoChatTabId, setAutoChatTabId] = useState<number | null>(null);
+  const autoRunningRef = useRef(false);
 
   const loadBaseUrl = useCallback(() => {
     getBaseUrl().then(setBaseUrlState);
@@ -84,6 +111,49 @@ export default function App() {
     if (baseUrl) verifyAuth();
     else setLoggedIn(false);
   }, [baseUrl, verifyAuth]);
+
+  useEffect(() => {
+    chrome.storage.local.get(
+      [
+        "autoInitialPrompt",
+        "autoNextPath",
+        "autoUpdatePath",
+        "autoBatchSize",
+        "autoDelayBeforePollMs",
+        "autoDelayAfterDoneMs",
+      ],
+      (data) => {
+        if (typeof data.autoInitialPrompt === "string") setAutoInitialPrompt(data.autoInitialPrompt);
+        if (typeof data.autoNextPath === "string") setAutoNextPath(data.autoNextPath);
+        if (typeof data.autoUpdatePath === "string") setAutoUpdatePath(data.autoUpdatePath);
+        if (typeof data.autoBatchSize === "string") setAutoBatchSize(data.autoBatchSize);
+        if (typeof data.autoDelayBeforePollMs === "string") setAutoDelayBeforePollMs(data.autoDelayBeforePollMs);
+        if (typeof data.autoDelayAfterDoneMs === "string") setAutoDelayAfterDoneMs(data.autoDelayAfterDoneMs);
+      }
+    );
+  }, []);
+
+  useEffect(() => {
+    chrome.storage.local.set({
+      autoInitialPrompt,
+      autoNextPath,
+      autoUpdatePath,
+      autoBatchSize,
+      autoDelayBeforePollMs,
+      autoDelayAfterDoneMs,
+    });
+  }, [
+    autoInitialPrompt,
+    autoNextPath,
+    autoUpdatePath,
+    autoBatchSize,
+    autoDelayBeforePollMs,
+    autoDelayAfterDoneMs,
+  ]);
+
+  useEffect(() => {
+    autoRunningRef.current = autoRunning;
+  }, [autoRunning]);
 
   useEffect(() => {
     const listener = (
@@ -322,6 +392,167 @@ export default function App() {
     }
   };
 
+  const sendMessageToTab = useCallback(async (tabId: number, message: unknown) => {
+    const response = await chrome.tabs.sendMessage(tabId, message);
+    return response as Record<string, unknown>;
+  }, []);
+
+  const getChatGptTab = useCallback(async (): Promise<chrome.tabs.Tab | null> => {
+    const tabs = await chrome.tabs.query({});
+    const match = tabs.find((t) => {
+      const url = t.url ?? "";
+      return /^https:\/\/(chatgpt\.com|chat\.openai\.com)\//i.test(url);
+    });
+    return match ?? null;
+  }, []);
+
+  const openChatGptTab = useCallback(async () => {
+    const tab = await chrome.tabs.create({ url: "https://chatgpt.com/" });
+    if (tab.id != null) setAutoChatTabId(tab.id);
+  }, []);
+
+  const stopAutoRun = useCallback(() => {
+    autoRunningRef.current = false;
+    setAutoRunning(false);
+    setAutoStatus("Stopping...");
+  }, []);
+
+  const runAutomation = useCallback(async () => {
+    autoRunningRef.current = true;
+    setAutoRunning(true);
+    setAutoLastError("");
+    setAutoStatus("Finding chatgpt.com tab...");
+
+    const nextPath = autoNextPath.trim();
+    const updatePath = autoUpdatePath.trim();
+    const batchSize = Math.max(1, Number.parseInt(autoBatchSize, 10) || 10);
+    const delayBeforePoll = Math.max(0, Number.parseInt(autoDelayBeforePollMs, 10) || 2000);
+    const delayAfterDone = Math.max(0, Number.parseInt(autoDelayAfterDoneMs, 10) || 1200);
+    let processedInCurrentChat = 0;
+
+    try {
+      let tab = await getChatGptTab();
+      if (!tab?.id) {
+        setAutoStatus("Opening chatgpt.com...");
+        tab = await chrome.tabs.create({ url: "https://chatgpt.com/" });
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+      if (!tab?.id) {
+        throw new Error("Unable to open chatgpt.com tab.");
+      }
+
+      setAutoChatTabId(tab.id);
+      setAutoStatus("Checking content script...");
+      let ping: { ok: boolean; isChatGpt?: boolean; error?: string };
+      try {
+        ping = (await sendMessageToTab(tab.id, {
+          action: "chatgptPing",
+        })) as { ok: boolean; isChatGpt?: boolean; error?: string };
+      } catch {
+        setAutoStatus("Injecting content script...");
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          files: ["content.js"],
+        });
+        ping = (await sendMessageToTab(tab.id, {
+          action: "chatgptPing",
+        })) as { ok: boolean; isChatGpt?: boolean; error?: string };
+      }
+      if (!ping?.ok || !ping.isChatGpt) {
+        throw new Error(ping?.error || "Content script is not available on chatgpt.com tab.");
+      }
+
+      while (true) {
+        if (!autoRunningRef.current) {
+          setAutoStatus("Stopped");
+          break;
+        }
+
+        setAutoStatus("Fetching next JSON...");
+        const nextRes = await fetchWithAuth(nextPath);
+        const nextData = (await nextRes.json()) as AutoNextResponse;
+        if (!nextRes.ok || !nextData.success) {
+          throw new Error(nextData.error || "Failed to fetch next JSON data.");
+        }
+
+        setAutoRemaining(nextData.remaining ?? null);
+        if (!nextData.data || nextData.remaining <= 0) {
+          setAutoStatus("Completed");
+          setAutoRunning(false);
+          break;
+        }
+
+        if (processedInCurrentChat === 0 || processedInCurrentChat >= batchSize) {
+          setAutoStatus("Creating new chat...");
+          const newChatRes = (await sendMessageToTab(tab.id, {
+            action: "chatgptNewChat",
+            initialPrompt: autoInitialPrompt,
+            delayMsAfterCreate: 1500,
+            timeoutMs: 90000,
+          })) as { ok: boolean; error?: string };
+          if (!newChatRes.ok) throw new Error(newChatRes.error || "Failed to create new chat.");
+          processedInCurrentChat = 0;
+        }
+
+        const jsonText = JSON.stringify(nextData.data);
+        setAutoCurrentJsonPreview(jsonText.slice(0, 300));
+        setAutoStatus("Sending JSON to ChatGPT...");
+
+        const submitRes = (await sendMessageToTab(tab.id, {
+          action: "chatgptSubmitPrompt",
+          prompt: jsonText,
+          delayMsBeforePoll: delayBeforePoll,
+          delayMsAfterDone: delayAfterDone,
+          timeoutMs: 240000,
+        })) as { ok: boolean; code?: string; error?: string };
+
+        if (!submitRes.ok) throw new Error(submitRes.error || "Failed to submit prompt.");
+
+        const codeText = (submitRes.code || "").trim();
+        setAutoLastCodePreview(codeText.slice(0, 300));
+        if (!codeText) {
+          setAutoStatus("No code returned, skipping update...");
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          continue;
+        }
+
+        setAutoStatus("Updating server...");
+        const updateRes = await fetchWithAuth(updatePath, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            json: jsonText,
+            data: nextData.data,
+            code: codeText,
+          }),
+        });
+        const updateData = (await updateRes.json()) as AutoUpdateResponse;
+        if (!updateRes.ok || !updateData.success) {
+          throw new Error(updateData.error || "Failed to update processed JSON.");
+        }
+
+        processedInCurrentChat += 1;
+        setAutoProcessed((value) => value + 1);
+        setAutoStatus("Processed one JSON");
+      }
+    } catch (err) {
+      setAutoLastError(err instanceof Error ? err.message : "Auto run failed");
+      setAutoStatus("Failed");
+    } finally {
+      autoRunningRef.current = false;
+      setAutoRunning(false);
+    }
+  }, [
+    autoBatchSize,
+    autoDelayAfterDoneMs,
+    autoDelayBeforePollMs,
+    autoInitialPrompt,
+    autoNextPath,
+    autoUpdatePath,
+    getChatGptTab,
+    sendMessageToTab,
+  ]);
+
   // const handleChatSubmit = async (e: React.FormEvent) => {
   //   e.preventDefault();
   //   if (!lastResult || !chatQuestions.trim()) return;
@@ -505,6 +736,95 @@ export default function App() {
       <p style={{ marginTop: "6px", fontSize: "10px", color: "#71717a" }}>
         Alt+Z Com · Alt+X Title · Alt+C JD · Alt+V Link
       </p>
+      <div style={{ marginTop: "8px", borderTop: "1px solid #e4e4e7", paddingTop: "8px" }}>
+        <h3 style={{ margin: "0 0 6px", fontSize: "12px" }}>ChatGPT Auto Script</h3>
+        <div style={{ marginBottom: "6px" }}>
+          <label>Initial prompt for each new chat</label>
+          <textarea
+            value={autoInitialPrompt}
+            onChange={(e) => setAutoInitialPrompt(e.target.value)}
+            placeholder="Paste your initial prompt here"
+            rows={3}
+          />
+        </div>
+        <div style={{ marginBottom: "6px" }}>
+          <label>Fetch next JSON API path</label>
+          <input
+            type="text"
+            value={autoNextPath}
+            onChange={(e) => setAutoNextPath(e.target.value)}
+            placeholder="/api/extension/job-json/next"
+          />
+        </div>
+        <div style={{ marginBottom: "6px" }}>
+          <label>Update JSON API path</label>
+          <input
+            type="text"
+            value={autoUpdatePath}
+            onChange={(e) => setAutoUpdatePath(e.target.value)}
+            placeholder="/api/extension/job-json/update"
+          />
+        </div>
+        <div style={{ marginBottom: "6px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px" }}>
+          <div>
+            <label>New chat every N items</label>
+            <input type="number" min={1} value={autoBatchSize} onChange={(e) => setAutoBatchSize(e.target.value)} />
+          </div>
+          <div>
+            <label>Delay before poll (ms)</label>
+            <input
+              type="number"
+              min={0}
+              value={autoDelayBeforePollMs}
+              onChange={(e) => setAutoDelayBeforePollMs(e.target.value)}
+            />
+          </div>
+        </div>
+        <div style={{ marginBottom: "6px" }}>
+          <label>Delay after complete (ms)</label>
+          <input
+            type="number"
+            min={0}
+            value={autoDelayAfterDoneMs}
+            onChange={(e) => setAutoDelayAfterDoneMs(e.target.value)}
+          />
+        </div>
+        <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
+          <button type="button" className="btn-secondary" onClick={openChatGptTab} style={{ flex: 1 }}>
+            Open chatgpt.com
+          </button>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={runAutomation}
+            disabled={autoRunning}
+            style={{ flex: 1 }}
+          >
+            {autoRunning ? "Running..." : "Start auto"}
+          </button>
+        </div>
+        <button type="button" className="btn-secondary" onClick={stopAutoRun} disabled={!autoRunning}>
+          Stop auto
+        </button>
+        <p style={{ margin: "6px 0 0", fontSize: "11px", color: "#3f3f46" }}>
+          Status: {autoStatus}
+          {autoChatTabId != null ? ` · Tab ${autoChatTabId}` : ""}
+        </p>
+        <p style={{ margin: "2px 0 0", fontSize: "11px", color: "#3f3f46" }}>
+          Processed: {autoProcessed} · Remaining: {autoRemaining ?? "-"}
+        </p>
+        {autoCurrentJsonPreview && (
+          <p style={{ margin: "2px 0 0", fontSize: "10px", color: "#71717a" }}>
+            Current JSON: {autoCurrentJsonPreview}
+          </p>
+        )}
+        {autoLastCodePreview && (
+          <p style={{ margin: "2px 0 0", fontSize: "10px", color: "#71717a" }}>
+            Last code: {autoLastCodePreview}
+          </p>
+        )}
+        {autoLastError && <p className="error">{autoLastError}</p>}
+      </div>
     </div>
   );
 }
