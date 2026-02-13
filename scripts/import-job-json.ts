@@ -20,8 +20,6 @@ import type { ResumeData, ResumeTemplateData, AssociatedJob } from "@/types";
 
 const JOB_JSON_DIR = process.env.EXTENSION_STORAGE_DIR || "data/job-json";
 const PDF_DIR = "data/pdf";
-/** Dir to move JSONs that were used for generated resumes */
-const JOB_USED_DIR = "data/job";
 const LINKS_JSON_PATH = "data/links.json";
 
 /** links.json shape: { [timestamp]: { [profileName]: link[] } } */
@@ -35,12 +33,19 @@ function getPdfDir(): string {
   return path.join(process.cwd(), PDF_DIR);
 }
 
-function getJobUsedDir(): string {
-  return path.join(process.cwd(), JOB_USED_DIR);
-}
-
 function getLinksJsonPath(): string {
   return path.join(process.cwd(), LINKS_JSON_PATH);
+}
+
+/** Run folder name: YYYY-MM-DD_HH-MM */
+function getRunFolderName(): string {
+  const d = new Date();
+  const Y = d.getFullYear();
+  const M = String(d.getMonth() + 1).padStart(2, "0");
+  const D = String(d.getDate()).padStart(2, "0");
+  const h = String(d.getHours()).padStart(2, "0");
+  const m = String(d.getMinutes()).padStart(2, "0");
+  return `${Y}-${M}-${D}_${h}-${m}`;
 }
 
 function safeFilenamePart(s: string, maxLen = 60): string {
@@ -123,10 +128,13 @@ interface JobJson {
 
 async function main() {
   const jobDir = getJobJsonDir();
-  const pdfDir = getPdfDir();
+  const runFolderName = getRunFolderName();
+  const pdfRunDir = path.join(getPdfDir(), runFolderName);
+  /** Processed JSONs move into job-json/YYYY-MM-DD_HH-MM/ */
+  const jobJsonRunDir = path.join(getJobJsonDir(), runFolderName);
 
   try {
-    await fs.mkdir(pdfDir, { recursive: true });
+    await fs.mkdir(pdfRunDir, { recursive: true });
   } catch (e) {
     console.error("Failed to create PDF dir:", e);
     process.exit(1);
@@ -162,9 +170,8 @@ async function main() {
     process.exit(1);
   }
 
-  console.log(`Found ${entries.length} job JSON file(s). Default template fallback: yes`);
+  console.log(`Found ${entries.length} job JSON file(s). Run folder: ${runFolderName}`);
 
-  const runTimestamp = Date.now().toString();
   const processedFiles: { sourceName: string; destName: string }[] = [];
   const linkEntries: { timestamp: string; profileName: string; link: string }[] = [];
 
@@ -233,7 +240,7 @@ async function main() {
       ? timestampFromFile
       : now.getTime().toString();
     const pdfFilename = `${safeFilenamePart(profileName)}-${timestamp}-${safeFilenamePart(company)}.pdf`;
-    const pdfPath = path.join(pdfDir, pdfFilename);
+    const pdfPath = path.join(pdfRunDir, pdfFilename);
 
     const templateData: ResumeTemplateData = {
       info: resume.info,
@@ -260,7 +267,7 @@ async function main() {
       const pdfBuffer = await generatePdf(resume, templateString, templateData);
       await fs.writeFile(pdfPath, pdfBuffer);
       processedFiles.push({ sourceName: name, destName: jsonDestName });
-      if (jobLink) linkEntries.push({ timestamp: runTimestamp, profileName, link: jobLink });
+      if (jobLink) linkEntries.push({ timestamp: runFolderName, profileName, link: jobLink });
       console.log("OK:", company, "->", pdfFilename, "| appId:", insertedId.toString());
     } catch (e) {
       console.error("PDF failed for", name, e);
@@ -294,15 +301,14 @@ async function main() {
     }
   }
 
-  const usedDir = getJobUsedDir();
   if (processedFiles.length > 0) {
     try {
-      await fs.mkdir(usedDir, { recursive: true });
+      await fs.mkdir(jobJsonRunDir, { recursive: true });
       for (const { sourceName, destName } of processedFiles) {
         const from = path.join(jobDir, sourceName);
-        const to = path.join(usedDir, destName);
+        const to = path.join(jobJsonRunDir, destName);
         await fs.rename(from, to);
-        console.log("Moved:", sourceName, "->", path.join(JOB_USED_DIR, destName));
+        console.log("Moved:", sourceName, "->", path.join(JOB_JSON_DIR, runFolderName, destName));
       }
     } catch (e) {
       console.error("Failed to move processed JSONs:", e);
