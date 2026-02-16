@@ -136,7 +136,7 @@ async function main() {
   const runFolderName = getRunFolderName();
   const pdfRunDir = path.join(getPdfDir(), runFolderName);
   /** Processed JSONs move into data/job */
-  const processedJobDir = getJobDir();
+  const processedJobDir = path.join(getJobDir(), runFolderName);
 
   try {
     await fs.mkdir(pdfRunDir, { recursive: true });
