@@ -130,7 +130,11 @@ function getLastArticleCode(): string {
   if (!lastArticle) return "";
 
   const codeBlocks = lastArticle.querySelectorAll("code");
-  const lastCodeBlock = codeBlocks[codeBlocks.length - 1];
+  const lastCodeBlock =
+    codeBlocks.length === 0
+      ? lastArticle.querySelector("#code-block-viewer")
+      : codeBlocks[codeBlocks.length - 1];
+
   return (lastCodeBlock?.textContent ?? "").trim();
 }
 

@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { format } from "date-fns";
 import type { ApplicationStatus } from "@/types";
+
+const PAGE_SIZES = [10, 25, 50, 100];
 
 interface Application {
   _id: string;
@@ -21,6 +23,13 @@ export default function ApplicationsPage() {
   const [applications, setApplications] = useState<Application[]>([]);
   const [profiles, setProfiles] = useState<{ _id: string; profile: { info: { name: string } } }[]>([]);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchDeleting, setBatchDeleting] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const selectAllRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     Promise.all([fetch("/api/applications").then((r) => r.json()), fetch("/api/profiles").then((r) => r.json())])
@@ -34,6 +43,59 @@ export default function ApplicationsPage() {
 
   const profileMap = Object.fromEntries(profiles.map((p) => [p._id, p.profile?.info?.name ?? p._id]));
 
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return applications;
+    return applications.filter((app) => {
+      const company = (app.associatedJob?.company ?? "").toLowerCase();
+      const title = (app.associatedJob?.title ?? "").toLowerCase();
+      const link = (app.associatedJob?.link ?? "").toLowerCase();
+      return company.includes(q) || title.includes(q) || link.includes(q);
+    });
+  }, [applications, searchQuery]);
+
+  const paginated = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, page, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+
+  const toggleSelect = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllOnPage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.checked) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        paginated.forEach((app) => next.add(app._id));
+        return next;
+      });
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        paginated.forEach((app) => next.delete(app._id));
+        return next;
+      });
+    }
+  };
+
+  const allOnPageSelected =
+    paginated.length > 0 && paginated.every((app) => selectedIds.has(app._id));
+  const someOnPageSelected = paginated.some((app) => selectedIds.has(app._id));
+
+  useEffect(() => {
+    const el = selectAllRef.current;
+    if (el) el.indeterminate = someOnPageSelected && !allOnPageSelected;
+  }, [someOnPageSelected, allOnPageSelected]);
+
   const handleDelete = async (id: string, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -41,7 +103,37 @@ export default function ApplicationsPage() {
     const res = await fetch(`/api/applications/${id}`, { method: "DELETE" });
     if (res.ok) {
       setApplications((prev) => prev.filter((a) => a._id !== id));
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
+  };
+
+  const handleBatchDelete = async () => {
+    if (selectedIds.size === 0) return;
+    if (!confirm(`Delete ${selectedIds.size} selected application(s)?`)) return;
+    setBatchDeleting(true);
+    const ids = Array.from(selectedIds);
+    for (const id of ids) {
+      const res = await fetch(`/api/applications/${id}`, { method: "DELETE" });
+      if (res.ok) {
+        setApplications((prev) => prev.filter((a) => a._id !== id));
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }
+    }
+    setBatchDeleting(false);
+    if (selectedIds.size === 0) setBatchMode(false);
+  };
+
+  const clearSelection = () => {
+    setSelectedIds(new Set());
+    setBatchMode(false);
   };
 
   if (loading) {
@@ -54,21 +146,87 @@ export default function ApplicationsPage() {
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8">
-      <div className="mb-6 flex items-center justify-between gap-4">
+      <div className="mb-6 flex items-center justify-between gap-4 flex-wrap">
         <h1 className="text-2xl font-bold text-zinc-900 dark:text-zinc-100">
           Applications
         </h1>
-        <Link
-          href="/applications/new"
-          className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-        >
-          Create application manually
-        </Link>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setBatchMode((b) => !b);
+              if (batchMode) setSelectedIds(new Set());
+            }}
+            className={`rounded-md px-4 py-2 text-sm font-medium border transition-colors ${
+              batchMode
+                ? "bg-zinc-200 text-zinc-900 border-zinc-300 dark:bg-zinc-700 dark:text-zinc-100 dark:border-zinc-600"
+                : "bg-white text-zinc-700 border-zinc-300 hover:bg-zinc-50 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-600 dark:hover:bg-zinc-700"
+            }`}
+          >
+            {batchMode ? "Cancel batch" : "Select batch"}
+          </button>
+          <Link
+            href="/applications/new"
+            className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+          >
+            Create application manually
+          </Link>
+        </div>
       </div>
+
+      <div className="mb-4">
+        <input
+          type="search"
+          placeholder="Search by company, title, or link…"
+          value={searchQuery}
+          onChange={(e) => {
+            setSearchQuery(e.target.value);
+            setPage(1);
+          }}
+          className="w-full max-w-md rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm placeholder:text-zinc-400 focus:border-zinc-500 focus:outline-none focus:ring-1 focus:ring-zinc-500 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+        />
+      </div>
+
+      {batchMode && selectedIds.size > 0 && (
+        <div className="mb-4 flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-3 dark:border-zinc-700 dark:bg-zinc-800/50">
+          <span className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+            {selectedIds.size} selected
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={clearSelection}
+              className="rounded px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-200 dark:text-zinc-400 dark:hover:bg-zinc-700"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={handleBatchDelete}
+              disabled={batchDeleting}
+              className="rounded bg-red-100 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-200 disabled:opacity-50 dark:bg-red-900/30 dark:text-red-400 dark:hover:bg-red-900/50"
+            >
+              {batchDeleting ? "Deleting…" : "Delete selected"}
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="overflow-x-auto rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
         <table className="w-full text-left text-sm">
           <thead className="border-b border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800">
             <tr>
+              {batchMode && (
+                <th className="w-10 px-2 py-3" onClick={(e) => e.stopPropagation()}>
+                  <input
+                    type="checkbox"
+                    ref={selectAllRef}
+                    checked={allOnPageSelected}
+                    onChange={toggleSelectAllOnPage}
+                    className="h-4 w-4 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-500 dark:border-zinc-600 dark:bg-zinc-700 dark:checked:bg-zinc-600"
+                  />
+                </th>
+              )}
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Company</th>
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Job Title</th>
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Link</th>
@@ -80,12 +238,23 @@ export default function ApplicationsPage() {
             </tr>
           </thead>
           <tbody>
-            {applications.map((app) => (
+            {paginated.map((app) => (
               <tr
                 key={app._id}
                 className="cursor-pointer border-b border-zinc-100 transition-colors hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/50"
-                onClick={() => router.push(`/applications/${app._id}`)}
+                onClick={() => !batchMode && router.push(`/applications/${app._id}`)}
               >
+                {batchMode && (
+                  <td className="w-10 px-2 py-3" onClick={(e) => e.stopPropagation()}>
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.has(app._id)}
+                      onChange={() => {}}
+                      onClick={(e) => toggleSelect(app._id, e as unknown as React.MouseEvent)}
+                      className="h-4 w-4 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-500 dark:border-zinc-600 dark:bg-zinc-700 dark:checked:bg-zinc-600"
+                    />
+                  </td>
+                )}
                 <td className="px-4 py-3 text-zinc-900 dark:text-zinc-100">
                   {app.associatedJob?.company ?? "—"}
                 </td>
@@ -137,7 +306,59 @@ export default function ApplicationsPage() {
         {applications.length === 0 && (
           <p className="p-8 text-center text-zinc-500">No applications yet.</p>
         )}
+        {applications.length > 0 && filtered.length === 0 && (
+          <p className="p-8 text-center text-zinc-500">No applications match your search.</p>
+        )}
       </div>
+
+      {filtered.length > 0 && (
+        <div className="mt-4 flex items-center justify-between gap-4 flex-wrap">
+          <div className="flex items-center gap-3">
+            <span className="text-sm text-zinc-600 dark:text-zinc-400">
+              Rows per page
+            </span>
+            <select
+              value={pageSize}
+              onChange={(e) => {
+                setPageSize(Number(e.target.value));
+                setPage(1);
+              }}
+              className="rounded border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100"
+            >
+              {PAGE_SIZES.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+            <span className="text-sm text-zinc-600 dark:text-zinc-400">
+              {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, filtered.length)} of{" "}
+              {filtered.length}
+            </span>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              disabled={page <= 1}
+              className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-sm disabled:opacity-50 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100 disabled:dark:opacity-50"
+            >
+              Previous
+            </button>
+            <span className="px-3 py-1.5 text-sm text-zinc-600 dark:text-zinc-400">
+              Page {page} of {totalPages}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              disabled={page >= totalPages}
+              className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-sm disabled:opacity-50 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100 disabled:dark:opacity-50"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
