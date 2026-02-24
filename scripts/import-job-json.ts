@@ -247,14 +247,7 @@ async function main() {
     const pdfFilename = `${safeFilenamePart(profileName)}-${timestamp}-${safeFilenamePart(company)}.pdf`;
     const pdfPath = path.join(pdfRunDir, pdfFilename);
 
-    const templateData: ResumeTemplateData = {
-      info: resume.info,
-      summary: resume.summary,
-      skills: resume.skills,
-      education: resume.education,
-      experience: resume.experience,
-      certifications: resume.certifications,
-    };
+    const templateData: ResumeTemplateData = resume;
 
     let templateString = defaultTemplateString;
     const jobTemplateIdStr = job.templateId ? String(job.templateId).trim() : "";
