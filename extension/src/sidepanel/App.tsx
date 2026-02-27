@@ -76,12 +76,25 @@ export default function App() {
   const [autoLastCodePreview, setAutoLastCodePreview] = useState("");
   const [autoCurrentJsonPreview, setAutoCurrentJsonPreview] = useState("");
   const [autoChatTabId, setAutoChatTabId] = useState<number | null>(null);
-  const [highlightStatus, setHighlightStatus] = useState("Idle");
-  const [highlightNegativeCount, setHighlightNegativeCount] = useState(0);
-  const [highlightPositiveCount, setHighlightPositiveCount] = useState(0);
-  const [highlightHasNegativeKeywords, setHighlightHasNegativeKeywords] = useState(false);
-  const [highlightHasPositiveKeywords, setHighlightHasPositiveKeywords] = useState(false);
+  const [jdNegativeCount, setJdNegativeCount] = useState(0);
+  const [jdPositiveCount, setJdPositiveCount] = useState(0);
+  const [storedNegativeKeywords, setStoredNegativeKeywords] = useState<string[]>([]);
+  const [storedPositiveKeywords, setStoredPositiveKeywords] = useState<string[]>([]);
   const autoRunningRef = useRef(false);
+
+  const clearForm = useCallback(() => {
+    setCompany("");
+    setAbout("");
+    setTitle("");
+    setJd("");
+    setLink("");
+  }, []);
+
+  const useCurrentLink = useCallback(async () => {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const url = tabs[0]?.url;
+    if (url) setLink(url);
+  }, []);
 
   const loadBaseUrl = useCallback(() => {
     getBaseUrl().then(setBaseUrlState);
@@ -137,6 +150,34 @@ export default function App() {
       }
     );
   }, []);
+
+  useEffect(() => {
+    chrome.storage.local.get(["highlightNegativeKeywords", "highlightPositiveKeywords"], (data) => {
+      const negText = typeof data.highlightNegativeKeywords === "string" ? data.highlightNegativeKeywords : "";
+      const posText = typeof data.highlightPositiveKeywords === "string" ? data.highlightPositiveKeywords : "";
+      setStoredNegativeKeywords(negText.split(/[\n,]/g).map((s) => s.trim().toLowerCase()).filter(Boolean));
+      setStoredPositiveKeywords(posText.split(/[\n,]/g).map((s) => s.trim().toLowerCase()).filter(Boolean));
+    });
+  }, []);
+
+  useEffect(() => {
+    const jdLower = jd.trim().toLowerCase();
+    if (!jdLower) {
+      setJdNegativeCount(0);
+      setJdPositiveCount(0);
+      return;
+    }
+    let neg = 0;
+    let pos = 0;
+    for (const kw of storedNegativeKeywords) {
+      if (jdLower.includes(kw)) neg += 1;
+    }
+    for (const kw of storedPositiveKeywords) {
+      if (jdLower.includes(kw)) pos += 1;
+    }
+    setJdNegativeCount(neg);
+    setJdPositiveCount(pos);
+  }, [jd, storedNegativeKeywords, storedPositiveKeywords]);
 
   useEffect(() => {
     chrome.storage.local.set({
@@ -365,6 +406,10 @@ export default function App() {
 
   const handleStore = async () => {
     setError("");
+    if (!company.trim() || !title.trim() || !jd.trim() || !link.trim()) {
+      setError("Com, Title, JD, and Link are required.");
+      return;
+    }
     setStoreLoading(true);
     try {
       const res = await fetchWithAuth("/api/extension/store", {
@@ -558,184 +603,6 @@ export default function App() {
     sendMessageToTab,
   ]);
 
-  const highlightKeywordsInActiveTab = useCallback(async () => {
-    const storageData = await chrome.storage.local.get([
-      "highlightNegativeKeywords",
-      "highlightPositiveKeywords",
-    ]);
-    const negativeKeywordsText =
-      typeof storageData.highlightNegativeKeywords === "string" ? storageData.highlightNegativeKeywords : "";
-    const positiveKeywordsText =
-      typeof storageData.highlightPositiveKeywords === "string" ? storageData.highlightPositiveKeywords : "";
-    const negativeKeywords = negativeKeywordsText
-      .split(/[\n,]/g)
-      .map((item) => item.trim())
-      .filter(Boolean);
-    const positiveKeywords = positiveKeywordsText
-      .split(/[\n,]/g)
-      .map((item) => item.trim())
-      .filter(Boolean);
-
-    setHighlightHasNegativeKeywords(negativeKeywords.length > 0);
-    setHighlightHasPositiveKeywords(positiveKeywords.length > 0);
-
-    if (!negativeKeywords.length && !positiveKeywords.length) {
-      setHighlightStatus("No keywords configured in options.");
-      setHighlightNegativeCount(0);
-      setHighlightPositiveCount(0);
-      return;
-    }
-
-    setHighlightStatus("Scanning active tab...");
-    setHighlightNegativeCount(0);
-    setHighlightPositiveCount(0);
-    try {
-      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-      const tabId = tabs[0]?.id;
-      if (tabId == null) {
-        setHighlightStatus("No active tab found.");
-        return;
-      }
-
-      const [{ result }] = await chrome.scripting.executeScript({
-        target: { tabId },
-        args: [negativeKeywords, positiveKeywords],
-        func: (negativeKeywordsArg: string[], positiveKeywordsArg: string[]) => {
-          const MARK_ATTR = "data-rg-keyword-highlight";
-          const TYPE_ATTR = "data-rg-keyword-type";
-
-          const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-          const isElementVisible = (el: Element): boolean => {
-            let current: Element | null = el;
-            while (current) {
-              const style = window.getComputedStyle(current);
-              if (style.display === "none") return false;
-              if (style.visibility === "hidden" || style.visibility === "collapse") return false;
-              if (Number.parseFloat(style.opacity || "1") === 0) return false;
-              current = current.parentElement;
-            }
-            return el.getClientRects().length > 0;
-          };
-
-          const clearExistingHighlights = () => {
-            const oldHighlights = document.querySelectorAll(`span[${MARK_ATTR}="1"]`);
-            for (const node of oldHighlights) {
-              const parent = node.parentNode;
-              if (!parent) continue;
-              parent.replaceChild(document.createTextNode(node.textContent || ""), node);
-              parent.normalize();
-            }
-          };
-
-          const keywordTypeByText: Record<string, "negative" | "positive"> = {};
-          for (const keyword of positiveKeywordsArg) {
-            const normalized = keyword.trim().toLowerCase();
-            if (!normalized) continue;
-            keywordTypeByText[normalized] = "positive";
-          }
-          for (const keyword of negativeKeywordsArg) {
-            const normalized = keyword.trim().toLowerCase();
-            if (!normalized) continue;
-            keywordTypeByText[normalized] = "negative";
-          }
-
-          const normalizedKeywords = Object.keys(keywordTypeByText);
-          if (!normalizedKeywords.length) {
-            return { ok: false, error: "No keywords provided." };
-          }
-
-          clearExistingHighlights();
-
-          const regex = new RegExp(
-            normalizedKeywords
-              .sort((a, b) => b.length - a.length)
-              .map((k) => escapeRegExp(k))
-              .join("|"),
-            "gi"
-          );
-
-          const textNodes: Text[] = [];
-          const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-            acceptNode(node) {
-              if (!node.textContent || !node.textContent.trim()) return NodeFilter.FILTER_REJECT;
-              const parent = node.parentElement;
-              if (!parent) return NodeFilter.FILTER_REJECT;
-              if (parent.closest("script,style,noscript,textarea,option,input,select")) {
-                return NodeFilter.FILTER_REJECT;
-              }
-              if (!isElementVisible(parent)) return NodeFilter.FILTER_REJECT;
-              return NodeFilter.FILTER_ACCEPT;
-            },
-          });
-
-          while (walker.nextNode()) {
-            textNodes.push(walker.currentNode as Text);
-          }
-
-          let negativeCount = 0;
-          let positiveCount = 0;
-          for (const textNode of textNodes) {
-            const original = textNode.textContent || "";
-            regex.lastIndex = 0;
-            if (!regex.test(original)) continue;
-
-            const fragment = document.createDocumentFragment();
-            regex.lastIndex = 0;
-            let cursor = 0;
-            let match = regex.exec(original);
-            while (match) {
-              const start = match.index;
-              const matchedText = match[0];
-              if (start > cursor) {
-                fragment.appendChild(document.createTextNode(original.slice(cursor, start)));
-              }
-              const span = document.createElement("span");
-              span.setAttribute(MARK_ATTR, "1");
-              const keywordType = keywordTypeByText[matchedText.toLowerCase()] ?? "positive";
-              span.setAttribute(TYPE_ATTR, keywordType);
-              span.style.backgroundColor = keywordType === "negative" ? "#ef4444" : "#22c55e";
-              span.style.color = "#ffffff";
-              span.textContent = matchedText;
-              fragment.appendChild(span);
-              if (keywordType === "negative") negativeCount += 1;
-              else positiveCount += 1;
-              cursor = start + matchedText.length;
-              match = regex.exec(original);
-            }
-            if (cursor < original.length) {
-              fragment.appendChild(document.createTextNode(original.slice(cursor)));
-            }
-
-            const parent = textNode.parentNode;
-            if (parent) {
-              parent.replaceChild(fragment, textNode);
-            }
-          }
-
-          return { ok: true, negativeCount, positiveCount };
-        },
-      });
-
-      if (!result?.ok) {
-        setHighlightStatus(result?.error || "Failed to scan page.");
-        setHighlightNegativeCount(0);
-        setHighlightPositiveCount(0);
-        return;
-      }
-
-      const negativeCount = typeof result.negativeCount === "number" ? result.negativeCount : 0;
-      const positiveCount = typeof result.positiveCount === "number" ? result.positiveCount : 0;
-      setHighlightNegativeCount(negativeCount);
-      setHighlightPositiveCount(positiveCount);
-      setHighlightStatus("Done");
-    } catch (err) {
-      setHighlightStatus(err instanceof Error ? err.message : "Failed to highlight keywords.");
-      setHighlightNegativeCount(0);
-      setHighlightPositiveCount(0);
-    }
-  }, []);
-
   // const handleChatSubmit = async (e: React.FormEvent) => {
   //   e.preventDefault();
   //   if (!lastResult || !chatQuestions.trim()) return;
@@ -803,6 +670,11 @@ export default function App() {
   return (
     <div>
       <h2 style={{ margin: "0 0 6px", fontSize: "13px" }}>Resume Generate</h2>
+      <p style={{ margin: "0 0 8px", fontSize: "11px" }}>
+        <button type="button" className="link-style" onClick={clearForm} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#2563eb", textDecoration: "underline" }}>
+          Clear form
+        </button>
+      </p>
       <form onSubmit={(e) => e.preventDefault()}>
         <div style={{ marginBottom: "6px" }}>
           <label>Profile</label>
@@ -847,7 +719,7 @@ export default function App() {
             }}
           />
         </div>
-        <div style={{ marginBottom: "6px" }}>
+        <div style={{ marginBottom: "6px", display: "none" }}>
           <label>about</label>
           <textarea
             value={about}
@@ -867,7 +739,12 @@ export default function App() {
           />
         </div>
         <div style={{ marginBottom: "6px" }}>
-          <label>JD *</label>
+          <label>
+            JD *
+            <span style={{ marginLeft: "6px", fontSize: "11px", fontWeight: "normal", color: "#71717a" }}>
+              (negative: <span style={{ color: "#dc2626" }}>{jdNegativeCount}</span>, positive: <span style={{ color: "#16a34a" }}>{jdPositiveCount}</span>)
+            </span>
+          </label>
           <textarea
             value={jd}
             onChange={(e) => setJd(e.target.value)}
@@ -877,11 +754,17 @@ export default function App() {
           />
         </div>
         <div style={{ marginBottom: "6px" }}>
-          <label>Link</label>
+          <label>
+            Link *
+            <button type="button" onClick={useCurrentLink} style={{ marginLeft: "6px", background: "none", border: "none", padding: 0, cursor: "pointer", fontSize: "11px", color: "#2563eb", textDecoration: "underline" }}>
+              use this link
+            </button>
+          </label>
           <input
             type="url"
             value={link}
             onChange={(e) => setLink(e.target.value)}
+            required
             placeholder="Job link"
             style={{
               borderColor: linkExists ? "#dc2626" : undefined,
@@ -895,7 +778,7 @@ export default function App() {
         <button
           type="button"
           className="btn-primary"
-          disabled={storeLoading}
+          disabled={storeLoading || !company.trim() || !title.trim() || !jd.trim() || !link.trim()}
           onClick={handleStore}
         >
           {storeLoading ? "Storing…" : "Store to app"}
@@ -919,35 +802,6 @@ export default function App() {
       <p style={{ marginTop: "6px", fontSize: "10px", color: "#71717a" }}>
         Alt+Z Com · Alt+X Title · Alt+C JD · Alt+V Link
       </p>
-      <div style={{ marginTop: "8px", marginBottom: "6px", display: "flex", alignItems: "center", gap: "6px" }}>
-        <button
-          type="button"
-          className="btn-secondary"
-          onClick={highlightKeywordsInActiveTab}
-          style={{ padding: "3px 8px", fontSize: "11px" }}
-        >
-          Check
-        </button>
-        <span style={{ fontSize: "11px", color: "#3f3f46" }}>
-          {highlightStatus === "Done" ? (
-            <>
-              {highlightHasNegativeKeywords && (
-                <>
-                  Negative: <span style={{ color: "#dc2626", fontWeight: 600 }}>{highlightNegativeCount}</span>
-                </>
-              )}
-              {highlightHasNegativeKeywords && highlightHasPositiveKeywords ? ", " : ""}
-              {highlightHasPositiveKeywords && (
-                <>
-                  Positive: <span style={{ color: "#16a34a", fontWeight: 600 }}>{highlightPositiveCount}</span>
-                </>
-              )}
-            </>
-          ) : (
-            <>{highlightStatus}</>
-          )}
-        </span>
-      </div>
       <details style={{ marginTop: "8px", borderTop: "1px solid #e4e4e7", paddingTop: "8px" }}>
         <summary style={{ margin: "0 0 6px", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}>
           ChatGPT Auto Script
