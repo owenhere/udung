@@ -6,12 +6,17 @@ import { collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
 import type { AssociatedJob, ResumeData } from "@/types";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user?.email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const { searchParams } = new URL(request.url);
+    const page = Math.max(1, parseInt(searchParams.get("page") ?? "1", 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, parseInt(searchParams.get("pageSize") ?? "10", 10) || 10));
+    const searchQuery = (searchParams.get("search") ?? "").trim();
+
     const db = await getDb();
     const user = await db.collection(collections.users).findOne({
       email: session.user.email,
@@ -19,17 +24,28 @@ export async function GET() {
     if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
     const isAdmin = (session.user as { isAdmin?: boolean }).isAdmin;
     const profileIds = (user.accessibleProfiles || []) as ObjectId[];
-    let filter: { associatedProfile?: { $in: ObjectId[] } } = {};
+    const filter: { associatedProfile?: { $in: ObjectId[] }; $or?: { [k: string]: unknown }[] } = {};
     if (!isAdmin) {
-      if (!profileIds.length) return NextResponse.json([]);
+      if (!profileIds.length) {
+        return NextResponse.json({ applications: [], total: 0 });
+      }
       filter.associatedProfile = { $in: profileIds };
     }
-    const applications = await db
-      .collection(collections.applications)
-      .find(filter)
-      .sort({ updatedAt: -1 })
-      .toArray();
-    return NextResponse.json(applications);
+    if (searchQuery) {
+      const re = new RegExp(searchQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+      filter.$or = [
+        { "associatedJob.company": re },
+        { "associatedJob.title": re },
+        { "associatedJob.link": re },
+      ];
+    }
+
+    const coll = db.collection(collections.applications);
+    const [applications, total] = await Promise.all([
+      coll.find(filter).sort({ updatedAt: -1 }).skip((page - 1) * pageSize).limit(pageSize).toArray(),
+      coll.countDocuments(filter),
+    ]);
+    return NextResponse.json({ applications, total });
   } catch (e) {
     console.error(e);
     return NextResponse.json({ error: "Failed to fetch applications" }, { status: 500 });

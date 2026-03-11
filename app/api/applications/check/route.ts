@@ -50,9 +50,17 @@ export async function GET(request: Request) {
       filter.associatedProfile = { $in: accessibleProfileIds };
     }
 
-    const applications = await db
-      .collection(collections.applications)
-      .find(filter)
+    const coll = db.collection(collections.applications);
+    // Index speeds up filter by associatedProfile; projection avoids transferring resume etc.
+    await coll.createIndex({ associatedProfile: 1 }).catch(() => {});
+    const applications = await coll
+      .find(filter, {
+        projection: {
+          associatedProfile: 1,
+          "associatedJob.company": 1,
+          "associatedJob.link": 1,
+        },
+      })
       .toArray();
 
     const companyNorm = companyParam ? normalizeCompany(companyParam) : "";

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useMemo, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { format } from "date-fns";
@@ -21,6 +21,7 @@ interface Application {
 export default function ApplicationsPage() {
   const router = useRouter();
   const [applications, setApplications] = useState<Application[]>([]);
+  const [total, setTotal] = useState(0);
   const [profiles, setProfiles] = useState<{ _id: string; profile: { info: { name: string } } }[]>([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
@@ -29,37 +30,51 @@ export default function ApplicationsPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchDeleting, setBatchDeleting] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchParam, setSearchParam] = useState("");
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    Promise.all([fetch("/api/applications").then((r) => r.json()), fetch("/api/profiles").then((r) => r.json())])
-      .then(([apps, profs]) => {
-        setApplications(apps);
-        setProfiles(profs);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    searchDebounceRef.current = setTimeout(() => {
+      setSearchParam(searchQuery);
+      setPage(1);
+    }, 300);
+    return () => {
+      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    };
+  }, [searchQuery]);
+
+  useEffect(() => {
+    fetch("/api/profiles")
+      .then((r) => r.json())
+      .then(setProfiles)
+      .catch(() => {});
   }, []);
 
-  const profileMap = Object.fromEntries(profiles.map((p) => [p._id, p.profile?.info?.name ?? p._id]));
-
-  const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return applications;
-    return applications.filter((app) => {
-      const company = (app.associatedJob?.company ?? "").toLowerCase();
-      const title = (app.associatedJob?.title ?? "").toLowerCase();
-      const link = (app.associatedJob?.link ?? "").toLowerCase();
-      return company.includes(q) || title.includes(q) || link.includes(q);
+  useEffect(() => {
+    setLoading(true);
+    const params = new URLSearchParams({
+      page: String(page),
+      pageSize: String(pageSize),
+      ...(searchParam.trim() && { search: searchParam.trim() }),
     });
-  }, [applications, searchQuery]);
+    fetch(`/api/applications?${params}`)
+      .then((r) => r.json())
+      .then((data: { applications?: Application[]; total?: number; error?: string }) => {
+        if (data.error) throw new Error(data.error);
+        setApplications(data.applications ?? []);
+        setTotal(data.total ?? 0);
+      })
+      .catch(() => {
+        setApplications([]);
+        setTotal(0);
+      })
+      .finally(() => setLoading(false));
+  }, [page, pageSize, searchParam]);
 
-  const paginated = useMemo(() => {
-    const start = (page - 1) * pageSize;
-    return filtered.slice(start, start + pageSize);
-  }, [filtered, page, pageSize]);
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const profileMap = Object.fromEntries(profiles.map((p) => [p._id, p.profile?.info?.name ?? p._id]));
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   const toggleSelect = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -75,26 +90,40 @@ export default function ApplicationsPage() {
     if (e.target.checked) {
       setSelectedIds((prev) => {
         const next = new Set(prev);
-        paginated.forEach((app) => next.add(app._id));
+        applications.forEach((app) => next.add(app._id));
         return next;
       });
     } else {
       setSelectedIds((prev) => {
         const next = new Set(prev);
-        paginated.forEach((app) => next.delete(app._id));
+        applications.forEach((app) => next.delete(app._id));
         return next;
       });
     }
   };
 
   const allOnPageSelected =
-    paginated.length > 0 && paginated.every((app) => selectedIds.has(app._id));
-  const someOnPageSelected = paginated.some((app) => selectedIds.has(app._id));
+    applications.length > 0 && applications.every((app) => selectedIds.has(app._id));
+  const someOnPageSelected = applications.some((app) => selectedIds.has(app._id));
 
   useEffect(() => {
     const el = selectAllRef.current;
     if (el) el.indeterminate = someOnPageSelected && !allOnPageSelected;
   }, [someOnPageSelected, allOnPageSelected]);
+
+  const refetch = () => {
+    const params = new URLSearchParams({
+      page: String(page),
+      pageSize: String(pageSize),
+      ...(searchParam.trim() && { search: searchParam.trim() }),
+    });
+    fetch(`/api/applications?${params}`)
+      .then((r) => r.json())
+      .then((data: { applications?: Application[]; total?: number }) => {
+        setApplications(data.applications ?? []);
+        setTotal(data.total ?? 0);
+      });
+  };
 
   const handleDelete = async (id: string, e: React.MouseEvent) => {
     e.preventDefault();
@@ -102,12 +131,12 @@ export default function ApplicationsPage() {
     if (!confirm("Delete this application?")) return;
     const res = await fetch(`/api/applications/${id}`, { method: "DELETE" });
     if (res.ok) {
-      setApplications((prev) => prev.filter((a) => a._id !== id));
       setSelectedIds((prev) => {
         const next = new Set(prev);
         next.delete(id);
         return next;
       });
+      refetch();
     }
   };
 
@@ -117,18 +146,12 @@ export default function ApplicationsPage() {
     setBatchDeleting(true);
     const ids = Array.from(selectedIds);
     for (const id of ids) {
-      const res = await fetch(`/api/applications/${id}`, { method: "DELETE" });
-      if (res.ok) {
-        setApplications((prev) => prev.filter((a) => a._id !== id));
-        setSelectedIds((prev) => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
-      }
+      await fetch(`/api/applications/${id}`, { method: "DELETE" });
     }
+    setSelectedIds(new Set());
+    setBatchMode(false);
     setBatchDeleting(false);
-    if (selectedIds.size === 0) setBatchMode(false);
+    refetch();
   };
 
   const clearSelection = () => {
@@ -238,7 +261,7 @@ export default function ApplicationsPage() {
             </tr>
           </thead>
           <tbody>
-            {paginated.map((app) => (
+            {applications.map((app) => (
               <tr
                 key={app._id}
                 className="cursor-pointer border-b border-zinc-100 transition-colors hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/50"
@@ -303,15 +326,15 @@ export default function ApplicationsPage() {
             ))}
           </tbody>
         </table>
-        {applications.length === 0 && (
+        {!loading && total === 0 && !searchParam.trim() && (
           <p className="p-8 text-center text-zinc-500">No applications yet.</p>
         )}
-        {applications.length > 0 && filtered.length === 0 && (
+        {!loading && total === 0 && searchParam.trim() && (
           <p className="p-8 text-center text-zinc-500">No applications match your search.</p>
         )}
       </div>
 
-      {filtered.length > 0 && (
+      {total > 0 && (
         <div className="mt-4 flex items-center justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-3">
             <span className="text-sm text-zinc-600 dark:text-zinc-400">
@@ -332,8 +355,7 @@ export default function ApplicationsPage() {
               ))}
             </select>
             <span className="text-sm text-zinc-600 dark:text-zinc-400">
-              {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, filtered.length)} of{" "}
-              {filtered.length}
+              {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}
             </span>
           </div>
           <div className="flex items-center gap-1">
