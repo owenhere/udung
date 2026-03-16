@@ -9,6 +9,24 @@ import path from "path";
 
 const EXTENSION_STORAGE_DIR = process.env.EXTENSION_STORAGE_DIR || "data/job-json";
 
+const CORS_ALLOWED_ORIGINS = (process.env.CORS_ALLOWED_ORIGINS ?? "https://jobright.ai")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+function corsHeaders(request: Request): Headers {
+  const h = new Headers();
+  if (!CORS_ALLOWED_ORIGINS.length) return h;
+  const origin = request.headers.get("origin") || "";
+  const allow = CORS_ALLOWED_ORIGINS.includes(origin) ? origin : CORS_ALLOWED_ORIGINS[0] ?? "";
+  if (!allow) return h;
+  h.set("Access-Control-Allow-Origin", allow);
+  h.set("Access-Control-Allow-Credentials", "true");
+  h.set("Access-Control-Allow-Methods", "GET, OPTIONS");
+  h.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  return h;
+}
+
 function normalizeCompany(s: string): string {
   return (s || "").trim().toLowerCase();
 }
@@ -20,35 +38,31 @@ function normalizeLink(s: string): string {
 export async function GET(request: Request) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
     const { searchParams } = new URL(request.url);
     const companyParam = searchParams.get("company");
     const linkParam = searchParams.get("link");
     const profileIdParam = searchParams.get("profileId");
 
     const db = await getDb();
-    const user = await db.collection(collections.users).findOne({
-      email: session.user.email,
-    });
-    if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
+    let filter: { associatedProfile?: { $in: ObjectId[] } } = {};
 
-    const isAdmin = (session.user as { isAdmin?: boolean }).isAdmin;
-    const accessibleProfileIds = (user.accessibleProfiles || []) as ObjectId[];
-    const filter: { associatedProfile?: { $in: ObjectId[] } } = {};
-    if (!isAdmin) {
-      if (!accessibleProfileIds.length) {
-        return NextResponse.json({
-          companyExists: false,
-          linkExists: false,
-          profileUsedForCompany: false,
-          companyExistsInStore: false,
-          profileUsedForCompanyInStore: false,
-        });
+    if (session?.user?.email) {
+      const user = await db.collection(collections.users).findOne({
+        email: session.user.email,
+      });
+      if (user) {
+        const isAdmin = (session.user as { isAdmin?: boolean }).isAdmin;
+        const accessibleProfileIds = (user.accessibleProfiles || []) as ObjectId[];
+        if (!isAdmin) {
+          if (accessibleProfileIds.length) {
+            filter.associatedProfile = { $in: accessibleProfileIds };
+          } else {
+            filter = { associatedProfile: { $in: [] } };
+          }
+        }
       }
-      filter.associatedProfile = { $in: accessibleProfileIds };
     }
+    // When unauthenticated, filter stays {} — check against all applications (public read for company/link existence)
 
     const coll = db.collection(collections.applications);
     // Index speeds up filter by associatedProfile; projection avoids transferring resume etc.
@@ -117,18 +131,38 @@ export async function GET(request: Request) {
       }
     }
 
-    return NextResponse.json({
-      companyExists,
-      linkExists,
-      profileUsedForCompany,
-      companyExistsInStore,
-      profileUsedForCompanyInStore,
-    });
+    const headers = corsHeaders(request);
+    return NextResponse.json(
+      {
+        companyExists,
+        linkExists,
+        profileUsedForCompany,
+        companyExistsInStore,
+        profileUsedForCompanyInStore,
+      },
+      { headers }
+    );
   } catch (e) {
     console.error(e);
+    const headers = corsHeaders(request);
     return NextResponse.json(
       { error: "Failed to check applications" },
-      { status: 500 }
+      { status: 500, headers }
     );
   }
+}
+
+export async function OPTIONS(request: Request) {
+  const headers = corsHeaders(request);
+  if (headers.has("Access-Control-Allow-Origin")) {
+    headers.set("Access-Control-Max-Age", "86400");
+    return new NextResponse(null, { status: 204, headers });
+  }
+  const fallback = new Headers();
+  fallback.set("Access-Control-Allow-Origin", CORS_ALLOWED_ORIGINS[0] ?? "https://jobright.ai");
+  fallback.set("Access-Control-Allow-Credentials", "true");
+  fallback.set("Access-Control-Allow-Methods", "GET, OPTIONS");
+  fallback.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  fallback.set("Access-Control-Max-Age", "86400");
+  return new NextResponse(null, { status: 204, headers: fallback });
 }

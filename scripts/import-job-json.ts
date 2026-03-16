@@ -67,6 +67,19 @@ function wrapInDocument(html: string): string {
   return `<!DOCTYPE html><html><head><meta charset="utf-8">${style}</head><body>${html}</body></html>`;
 }
 
+/** Parse startDate (e.g. "04/2014", "2014-04", "2014") to a sortable number (YYYYMM). Invalid/missing => 0. */
+function experienceStartSortKey(startDate: string | undefined): number {
+  if (!startDate || typeof startDate !== "string") return 0;
+  const s = startDate.trim();
+  const mmYYYY = s.match(/^(\d{1,2})\/(\d{4})$/); // 04/2014
+  if (mmYYYY) return Number(mmYYYY[2]) * 100 + Number(mmYYYY[1]);
+  const yyyyMm = s.match(/^(\d{4})-(\d{1,2})$/); // 2014-04
+  if (yyyyMm) return Number(yyyyMm[1]) * 100 + Number(yyyyMm[2]);
+  const yyyy = s.match(/^(\d{4})$/); // 2014
+  if (yyyy) return Number(yyyy[1]) * 100;
+  return 0;
+}
+
 function profileToResumeData(profile: unknown): ResumeData | null {
   if (!profile || typeof profile !== "object") return null;
   const p = profile as Record<string, unknown>;
@@ -80,12 +93,15 @@ function profileToResumeData(profile: unknown): ResumeData | null {
     phone: String(info.phone ?? ""),
     linkedin: String(info.linkedin ?? ""),
   };
+  const experience = Array.isArray(p.experience) ? (p.experience as ResumeData["experience"]) : [];
+  // Sort by startDate descending (most recent first) for resume
+  experience.sort((a, b) => experienceStartSortKey(b.startDate) - experienceStartSortKey(a.startDate));
   return {
     info: infoObj,
     summary: typeof p.summary === "string" ? p.summary : "",
     skills: Array.isArray(p.skills) ? (p.skills as ResumeData["skills"]) : [],
     education: Array.isArray(p.education) ? (p.education as ResumeData["education"]) : [],
-    experience: Array.isArray(p.experience) ? (p.experience as ResumeData["experience"]) : [],
+    experience,
     certifications: Array.isArray(p.certifications) ? (p.certifications as ResumeData["certifications"]) : [],
     projects: Array.isArray(p.projects) ? (p.projects as ResumeData["projects"]) : [],
   };
