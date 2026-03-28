@@ -80,6 +80,9 @@ export default function App() {
   const [jdPositiveCount, setJdPositiveCount] = useState(0);
   const [storedNegativeKeywords, setStoredNegativeKeywords] = useState<string[]>([]);
   const [storedPositiveKeywords, setStoredPositiveKeywords] = useState<string[]>([]);
+  const [highlightStatus, setHighlightStatus] = useState("");
+  const [pageNegativeCount, setPageNegativeCount] = useState<number | null>(null);
+  const [pagePositiveCount, setPagePositiveCount] = useState<number | null>(null);
   const autoRunningRef = useRef(false);
 
   const clearForm = useCallback(() => {
@@ -95,6 +98,33 @@ export default function App() {
     const url = tabs[0]?.url;
     if (url) setLink(url);
   }, []);
+
+  const highlightKeywordsOnActiveTab = useCallback(async () => {
+    setHighlightStatus("Highlighting...");
+    setPageNegativeCount(null);
+    setPagePositiveCount(null);
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id) {
+        setHighlightStatus("No active tab");
+        return;
+      }
+      const res = await chrome.tabs.sendMessage(tab.id, {
+        action: "highlightKeywords",
+        positive: storedPositiveKeywords,
+        negative: storedNegativeKeywords,
+      });
+      if (res?.ok && (typeof res.negativeCount === "number" || typeof res.positiveCount === "number")) {
+        setPageNegativeCount(typeof res.negativeCount === "number" ? res.negativeCount : 0);
+        setPagePositiveCount(typeof res.positiveCount === "number" ? res.positiveCount : 0);
+      }
+      setHighlightStatus("Done");
+      setTimeout(() => setHighlightStatus(""), 2000);
+    } catch (e) {
+      setHighlightStatus(e instanceof Error ? e.message : "Failed");
+      setTimeout(() => setHighlightStatus(""), 3000);
+    }
+  }, [storedPositiveKeywords, storedNegativeKeywords]);
 
   const loadBaseUrl = useCallback(() => {
     getBaseUrl().then(setBaseUrlState);
@@ -741,9 +771,20 @@ export default function App() {
         <div style={{ marginBottom: "6px" }}>
           <label>
             JD *
-            <span style={{ marginLeft: "6px", fontSize: "11px", fontWeight: "normal", color: "#71717a" }}>
-              (negative: <span style={{ color: "#dc2626" }}>{jdNegativeCount}</span>, positive: <span style={{ color: "#16a34a" }}>{jdPositiveCount}</span>)
-            </span>
+            <button
+              type="button"
+              onClick={highlightKeywordsOnActiveTab}
+              style={{ marginLeft: "6px", background: "none", border: "none", padding: 0, cursor: "pointer", fontSize: "11px", color: "#2563eb", textDecoration: "underline" }}
+              title="Scan active tab and highlight positive/negative keywords"
+            >
+              check
+            </button>
+            {(pageNegativeCount !== null || pagePositiveCount !== null) && (
+              <span style={{ marginLeft: "6px", fontSize: "11px", fontWeight: "normal", color: "#71717a" }}>
+                (negative: <span style={{ color: "#dc2626" }}>{pageNegativeCount ?? 0}</span>, positive: <span style={{ color: "#16a34a" }}>{pagePositiveCount ?? 0}</span>)
+              </span>
+            )}
+            {highlightStatus && <span style={{ marginLeft: "6px", fontSize: "11px", color: "#71717a" }}>{highlightStatus}</span>}
           </label>
           <textarea
             value={jd}
@@ -751,6 +792,10 @@ export default function App() {
             required
             placeholder="Job description"
             rows={3}
+            style={{
+              borderColor: jdNegativeCount > 0 ? "#dc2626" : jdPositiveCount > 0 ? "#16a34a" : undefined,
+              borderWidth: jdNegativeCount > 0 || jdPositiveCount > 0 ? 2 : undefined,
+            }}
           />
         </div>
         <div style={{ marginBottom: "6px" }}>
