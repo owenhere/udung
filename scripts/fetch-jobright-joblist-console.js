@@ -9,6 +9,8 @@
  * - Company not already in DB (via check API above, or optional existingCompanies Set)
  * - originalUrl is not linkedin.com
  * - maxSalary between 80k–150k
+ * - jobResult.recommendationTags does not include any tag containing "Security Clearance"
+ * - if CONFIG.requiredSkills is set, jobResult.jdCoreSkills must contain at least one matching skill (case-insensitive)
  *
  * Usage:
  * 1. Run this script on your app's page (same origin) so the check API is called with your session.
@@ -39,6 +41,26 @@
     if (maxSalary == null || typeof maxSalary !== "number" || Number.isNaN(maxSalary))
       return true; // undefined/missing salary → include job, don't skip
     return maxSalary >= SALARY_MIN && maxSalary <= SALARY_MAX;
+  }
+
+  function hasSecurityClearanceTag(recommendationTags) {
+    if (!Array.isArray(recommendationTags)) return false;
+    const needle = "Security Clearance";
+    return recommendationTags.some(
+      (t) => t != null && String(t).includes(needle)
+    );
+  }
+
+  /** If requiredSkills is empty/null, returns true. Otherwise true only if job.jdCoreSkills contains at least one skill matching (case-insensitive substring) any required skill. */
+  function hasRequiredSkills(job, requiredSkills) {
+    if (!requiredSkills || requiredSkills.length === 0) return true;
+    const jdSkills = Array.isArray(job?.jdCoreSkills) ? job.jdCoreSkills : [];
+    const jobSkillStrs = jdSkills
+      .map((s) => (s && s.skill != null ? String(s.skill).trim().toLowerCase() : ""))
+      .filter(Boolean);
+    const required = requiredSkills.map((s) => String(s).trim().toLowerCase()).filter(Boolean);
+    if (required.length === 0) return true;
+    return jobSkillStrs.some((js) => required.some((r) => js.includes(r) || r.includes(js)));
   }
 
   /** Calls app/api/applications/check/route.ts — GET ?company=... → companyExists | companyExistsInStore */
@@ -93,7 +115,7 @@
       checkCompanyApiBase !== undefined && checkCompanyApiBase !== null && String(checkCompanyApiBase).trim() !== "";
 
     const collected = [];
-    const skipped = { company: 0, linkedin: 0, salary: 0, companyApi: 0 };
+    const skipped = { company: 0, linkedin: 0, salary: 0, companyApi: 0, securityClearance: 0, skills: 0 };
     let position = firstPosition;
     const totalToFetch = Math.max(0, totalCount);
     let fetched = 0;
@@ -107,7 +129,7 @@
       const list = await fetchJobList(position);
       if (!list.length) break;
 
-      const skippedThisBatch = { company: 0, linkedin: 0, salary: 0, companyApi: 0 };
+      const skippedThisBatch = { company: 0, linkedin: 0, salary: 0, score: 0, companyApi: 0, securityClearance: 0, skills: 0 };
       let collectedThisBatch = 0;
 
       for (const item of list) {
@@ -120,9 +142,24 @@
           skippedThisBatch.linkedin++;
           continue;
         }
+        if (hasSecurityClearanceTag(job.recommendationTags)) {
+          skipped.securityClearance++;
+          skippedThisBatch.securityClearance++;
+          continue;
+        }
         if (!salaryInRange(job.maxSalary)) {
           skipped.salary++;
           skippedThisBatch.salary++;
+          continue;
+        }
+        if (!hasRequiredSkills(job, config.requiredSkills)) {
+          skipped.skills++;
+          skippedThisBatch.skills++;
+          continue;
+        }
+        if (job.displayScore < 80) {
+          skipped.score++;
+          skippedThisBatch.score++;
           continue;
         }
 
@@ -152,7 +189,7 @@
         ", jobs in batch=" + list.length +
         ", collected this batch=" + collectedThisBatch +
         ", total collected=" + collected.length +
-        " | skipped: company=" + skippedThisBatch.company + ", companyApi=" + skippedThisBatch.companyApi + ", linkedin=" + skippedThisBatch.linkedin + ", salary=" + skippedThisBatch.salary
+        " | skipped: company=" + skippedThisBatch.company + ", companyApi=" + skippedThisBatch.companyApi + ", linkedin=" + skippedThisBatch.linkedin + ", salary=" + skippedThisBatch.salary + ", securityClearance=" + skippedThisBatch.securityClearance + ", skills=" + skippedThisBatch.skills
       );
       position += list.length;
 
@@ -166,18 +203,20 @@
     }
 
     const links = collected.map((o) => JOB_LINK_PREFIX + o.jobId);
-    console.log("Done. Collected " + collected.length + " jobs. Skipped: company=" + skipped.company + ", companyApi=" + skipped.companyApi + ", linkedin=" + skipped.linkedin + ", salary=" + skipped.salary);
+    console.log("Done. Collected " + collected.length + " jobs. Skipped: company=" + skipped.company + ", companyApi=" + skipped.companyApi + ", linkedin=" + skipped.linkedin + ", salary=" + skipped.salary + ", securityClearance=" + skipped.securityClearance + ", skills=" + skipped.skills);
     console.log("Job links:", links);
     return { jobs: collected, links };
   }
 
-  // --- CONFIG: firstPosition, totalCount; delay between joblist requests; company check API ---
+  // --- CONFIG: firstPosition, totalCount; delay between joblist requests; company check API; required skills ---
   const CONFIG = {
     firstPosition: 0,
     totalCount: 50,
     requestDelayMs: 2000, // delay (ms) between each joblist request to jobright.ai (0 = no delay)
     checkCompanyApiBase: "http://localhost:3000",
     existingCompanies: null, // e.g. new Set(["Company A", "Company B"])
+    // If set, job is kept only if jdCoreSkills contains at least one skill matching (case-insensitive) any of these. null/empty = no filter.
+    requiredSkills: null, // e.g. ["Appian", "REST", "SQL", "JavaScript"]
   };
 
   window.runJobListFetch = runJobListFetch;
