@@ -83,6 +83,7 @@ export default function App() {
   const [highlightStatus, setHighlightStatus] = useState("");
   const [pageNegativeCount, setPageNegativeCount] = useState<number | null>(null);
   const [pagePositiveCount, setPagePositiveCount] = useState<number | null>(null);
+  const [jobrightFillStatus, setJobrightFillStatus] = useState("");
   const autoRunningRef = useRef(false);
 
   const clearForm = useCallback(() => {
@@ -97,6 +98,65 @@ export default function App() {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
     const url = tabs[0]?.url;
     if (url) setLink(url);
+  }, []);
+
+  const fillFromJobrightPage = useCallback(async () => {
+    setJobrightFillStatus("Reading…");
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id) {
+        setJobrightFillStatus("No active tab");
+        setTimeout(() => setJobrightFillStatus(""), 3000);
+        return;
+      }
+      const url = tab.url ?? "";
+      if (!/jobright\.ai/i.test(url)) {
+        setJobrightFillStatus("Open a jobright.ai job tab first");
+        setTimeout(() => setJobrightFillStatus(""), 3000);
+        return;
+      }
+
+      type ExtractRes = {
+        ok: boolean;
+        company?: string;
+        title?: string;
+        description?: string;
+        link?: string;
+        error?: string;
+      };
+
+      let res: ExtractRes;
+      try {
+        res = (await chrome.tabs.sendMessage(tab.id, {
+          action: "extractJobrightJob",
+        })) as ExtractRes;
+      } catch {
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          files: ["content.js"],
+        });
+        res = (await chrome.tabs.sendMessage(tab.id, {
+          action: "extractJobrightJob",
+        })) as ExtractRes;
+      }
+
+      if (!res?.ok) {
+        setJobrightFillStatus(res?.error ?? "Could not read page");
+        setTimeout(() => setJobrightFillStatus(""), 4000);
+        return;
+      }
+
+      if (res.company?.trim()) setCompany(res.company.trim());
+      if (res.title?.trim()) setTitle(res.title.trim());
+      if (res.description?.trim()) setJd(res.description.trim());
+      if (url) setLink(url);
+
+      setJobrightFillStatus("Done");
+      setTimeout(() => setJobrightFillStatus(""), 2000);
+    } catch (e) {
+      setJobrightFillStatus(e instanceof Error ? e.message : "Failed");
+      setTimeout(() => setJobrightFillStatus(""), 4000);
+    }
   }, []);
 
   const highlightKeywordsOnActiveTab = useCallback(async () => {
@@ -700,8 +760,8 @@ export default function App() {
   return (
     <div>
       <h2 style={{ margin: "0 0 6px", fontSize: "13px" }}>Resume Generate</h2>
-      <p style={{ margin: "0 0 8px", fontSize: "11px" }}>
-        <button type="button" className="link-style" onClick={clearForm} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#2563eb", textDecoration: "underline" }}>
+      <p style={{ margin: "0 0 8px", fontSize: "11px", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+        <button type="button" className="link-style" onClick={clearForm}>
           Clear form
         </button>
       </p>
@@ -801,7 +861,7 @@ export default function App() {
         <div style={{ marginBottom: "6px" }}>
           <label>
             Link *
-            <button type="button" onClick={useCurrentLink} style={{ marginLeft: "6px", background: "none", border: "none", padding: 0, cursor: "pointer", fontSize: "11px", color: "#2563eb", textDecoration: "underline" }}>
+            <button type="button" className="link-style" onClick={useCurrentLink} style={{ marginLeft: "6px" }}>
               use this link
             </button>
           </label>
@@ -816,6 +876,15 @@ export default function App() {
               borderWidth: linkExists ? 2 : undefined,
             }}
           />
+        </div>
+        <div className="fill-by-row">
+          <label>
+            Fill by:
+            <button type="button" className="link-style" onClick={fillFromJobrightPage} style={{ marginLeft: "6px" }} title="Fill fields from the open job tab; link uses this tab’s URL">
+              jobright
+            </button>
+          </label>
+          {jobrightFillStatus && <span>{jobrightFillStatus}</span>}
         </div>
         {error && <p className="error">{error}</p>}
         {/* Generate Resume button hidden for now */}

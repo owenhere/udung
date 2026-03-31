@@ -76,6 +76,36 @@ button:disabled {
   background: #d4d4d8;
 }
 
+.link-style {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: #2563eb;
+  text-decoration: underline;
+  font-size: 11px;
+  font-weight: 400;
+}
+.link-style:hover {
+  color: #1d4ed8;
+}
+.fill-by-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 11px;
+  color: #71717a;
+}
+.fill-by-row a {
+  color: #2563eb;
+  text-decoration: underline;
+}
+.fill-by-row a:hover {
+  color: #1d4ed8;
+}
+
 .error {
   color: #dc2626;
   font-size: 11px;

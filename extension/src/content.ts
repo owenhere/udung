@@ -1,5 +1,6 @@
 type ContentMessage =
   | { action: "getSelection" }
+  | { action: "extractJobrightJob" }
   | { action: "chatgptPing" }
   | {
       action: "chatgptNewChat";
@@ -21,7 +22,18 @@ type ContentMessage =
     };
 
 type ContentResponse =
-  | { ok: true; selection?: string; isChatGpt?: boolean; code?: string; negativeCount?: number; positiveCount?: number }
+  | {
+      ok: true;
+      selection?: string;
+      isChatGpt?: boolean;
+      code?: string;
+      negativeCount?: number;
+      positiveCount?: number;
+      company?: string;
+      title?: string;
+      description?: string;
+      link?: string;
+    }
   | { ok: false; error: string };
 
 const HIGHLIGHT_CLASS_NEGATIVE = "mindung-highlight-negative";
@@ -180,6 +192,32 @@ function getFirstElement<T extends Element>(selectors: string[]): T | null {
 
 function isChatGptPage(): boolean {
   return /(^|\.)chatgpt\.com$/i.test(location.hostname) || /(^|\.)chat\.openai\.com$/i.test(location.hostname);
+}
+
+function isJobrightPage(): boolean {
+  return /(^|\.)jobright\.ai$/i.test(location.hostname);
+}
+
+function innerTextTrim(el: Element | null | undefined): string {
+  if (!el) return "";
+  return (el as HTMLElement).innerText?.trim() ?? "";
+}
+
+/** DOM scrape for jobright.ai job detail pages (selectors match their current layout). */
+function extractJobrightJobFromDom(): { company: string; title: string; description: string; link: string } {
+  const company = innerTextTrim(document.querySelector("h2 span"));
+  const title = innerTextTrim(document.querySelector("h1"));
+  const companySummary = innerTextTrim(document.querySelector('div[class^="index_company-summary"]'));
+  const sections = document.querySelectorAll("section");
+  const responsibilities = innerTextTrim(sections[3]);
+  const qualification = innerTextTrim(document.querySelector("section #skills-section"));
+  const linkEl = document.querySelector('a[class^="index_origin"]') as HTMLAnchorElement | null;
+  const link = linkEl?.href?.trim() ?? "";
+
+  const parts = [companySummary, responsibilities, qualification].filter((p) => p.length > 0);
+  const description = parts.join("\n\n");
+
+  return { company, title, description, link };
 }
 
 async function waitUntil(
@@ -348,6 +386,23 @@ chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse
         sendResponse({
           ok: false,
           error: err instanceof Error ? err.message : "Highlight failed",
+        });
+      }
+      return;
+    }
+
+    if (msg.action === "extractJobrightJob") {
+      if (!isJobrightPage()) {
+        sendResponse({ ok: false, error: "This tab is not a jobright.ai page." });
+        return;
+      }
+      try {
+        const { company, title, description, link } = extractJobrightJobFromDom();
+        sendResponse({ ok: true, company, title, description, link });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to read job page.",
         });
       }
       return;
