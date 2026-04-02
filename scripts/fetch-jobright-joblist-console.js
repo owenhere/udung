@@ -18,6 +18,9 @@
  * 3. Run: await runJobListFetch(window.JOBLIST_CONFIG);
  *
  * If you run on jobright.ai you cannot call your app (CORS); use existingCompanies Set instead.
+ *
+ * On HTTP 403 / 429 / 503 (or transient network errors), the script waits rateLimitWaitMs and
+ * retries up to maxRateLimitRetries times per page request instead of stopping with no output.
  */
 
 (function () {
@@ -83,15 +86,66 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  async function fetchJobList(position) {
+  const RATE_LIMIT_HTTP = new Set([403, 429, 503]);
+
+  async function fetchJobList(position, fetchOptions) {
+    const {
+      rateLimitWaitMs = 60000,
+      maxRateLimitRetries = 20,
+    } = fetchOptions || {};
+    const maxAttempts = Math.max(1, 1 + maxRateLimitRetries);
     const url = JOBLIST_URL.replace("{position}", String(position));
-    const res = await fetch(url, { credentials: "include" });
-    if (!res.ok) throw new Error("Job list request failed: " + res.status);
-    const json = await res.json();
-    if (!json.success || !json.result || !Array.isArray(json.result.jobList)) {
-      throw new Error("Unexpected response: " + JSON.stringify(json).slice(0, 200));
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      let res;
+      try {
+        res = await fetch(url, { credentials: "include" });
+      } catch (netErr) {
+        const canRetry = attempt < maxAttempts;
+        if (canRetry) {
+          console.warn(
+            "Job list fetch network error: " +
+              (netErr && netErr.message ? netErr.message : String(netErr)) +
+              " (" +
+              attempt +
+              "/" +
+              maxAttempts +
+              "). Waiting " +
+              rateLimitWaitMs +
+              "ms before retry..."
+          );
+          await delayMs(rateLimitWaitMs);
+          continue;
+        }
+        throw netErr;
+      }
+
+      if (!res.ok) {
+        const canRetry = RATE_LIMIT_HTTP.has(res.status) && attempt < maxAttempts;
+        if (canRetry) {
+          console.warn(
+            "Job list request returned HTTP " +
+              res.status +
+              " (" +
+              attempt +
+              "/" +
+              maxAttempts +
+              "). Waiting " +
+              rateLimitWaitMs +
+              "ms before retry..."
+          );
+          await delayMs(rateLimitWaitMs);
+          continue;
+        }
+        throw new Error("Job list request failed: " + res.status);
+      }
+
+      const json = await res.json();
+      if (!json.success || !json.result || !Array.isArray(json.result.jobList)) {
+        throw new Error("Unexpected response: " + JSON.stringify(json).slice(0, 200));
+      }
+      return json.result.jobList;
     }
-    return json.result.jobList;
   }
 
   async function runJobListFetch(config) {
@@ -100,6 +154,8 @@
       firstPosition = 0,
       totalCount = 50,
       requestDelayMs = 2000,
+      rateLimitWaitMs = 60000,
+      maxRateLimitRetries = 20,
       existingCompanies = null,
       checkCompanyApiBase = defaultBase,
     } = config;
@@ -121,12 +177,23 @@
     let fetched = 0;
     let requestIndex = 0;
 
-    console.log("Starting fetch: firstPosition=" + firstPosition + ", totalCount=" + totalCount + ", requestDelayMs=" + requestDelayMs);
+    console.log(
+      "Starting fetch: firstPosition=" +
+        firstPosition +
+        ", totalCount=" +
+        totalCount +
+        ", requestDelayMs=" +
+        requestDelayMs +
+        ", rateLimitWaitMs=" +
+        rateLimitWaitMs +
+        ", maxRateLimitRetries=" +
+        maxRateLimitRetries
+    );
     if (existingSet) console.log("Using existingCompanies set, size=" + existingSet.size);
     if (useCheckApi) console.log("Using check API at " + checkCompanyApiBase);
 
     while (fetched < totalToFetch) {
-      const list = await fetchJobList(position);
+      const list = await fetchJobList(position, { rateLimitWaitMs, maxRateLimitRetries });
       if (!list.length) break;
 
       const skippedThisBatch = { company: 0, linkedin: 0, salary: 0, score: 0, companyApi: 0, securityClearance: 0, skills: 0 };
@@ -213,6 +280,8 @@
     firstPosition: 0,
     totalCount: 50,
     requestDelayMs: 2000, // delay (ms) between each joblist request to jobright.ai (0 = no delay)
+    rateLimitWaitMs: 60000, // wait between retries after HTTP 403/429/503 or network error
+    maxRateLimitRetries: 20, // retries per page (first attempt + this many = max attempts for that page)
     checkCompanyApiBase: "http://localhost:3000",
     existingCompanies: null, // e.g. new Set(["Company A", "Company B"])
     // If set, job is kept only if jdCoreSkills contains at least one skill matching (case-insensitive) any of these. null/empty = no filter.
