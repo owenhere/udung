@@ -1,6 +1,6 @@
 type ContentMessage =
   | { action: "getSelection" }
-  | { action: "extractJobrightJob" }
+  | { action: "extractAutoFillJob" }
   | { action: "chatgptPing" }
   | {
       action: "chatgptNewChat";
@@ -198,6 +198,10 @@ function isJobrightPage(): boolean {
   return /(^|\.)jobright\.ai$/i.test(location.hostname);
 }
 
+function isIndeedPage(): boolean {
+  return /(^|\.)indeed\.com$/i.test(location.hostname);
+}
+
 function innerTextTrim(el: Element | null | undefined): string {
   if (!el) return "";
   return (el as HTMLElement).innerText?.trim() ?? "";
@@ -218,6 +222,61 @@ function extractJobrightJobFromDom(): { company: string; title: string; descript
   const description = parts.join("\n\n");
 
   return { company, title, description, link };
+}
+
+/** DOM scrape for indeed.com job view pages. */
+function extractIndeedJobFromDom(): { company: string; title: string; description: string; link: string } {
+  const companyEl = document.querySelector(
+    'div[data-testid="inlineHeader-companyName"] a'
+  ) as HTMLAnchorElement | null;
+  const company = innerTextTrim(companyEl);
+
+  const title = document.querySelector('[data-testid="jobsearch-JobInfoHeader-title"] span')?.firstChild?.textContent ?? "";
+
+  const description = innerTextTrim(document.querySelector("#jobDescriptionText"));
+
+  let link = "";
+  if (companyEl?.href) {
+    try {
+      const fromjk = new URL(companyEl.href, location.origin).searchParams.get("fromjk");
+      if (fromjk) {
+        link = `https://www.indeed.com/viewjob?jk=${encodeURIComponent(fromjk)}`;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  if (!link) {
+    try {
+      const jk = new URL(location.href).searchParams.get("jk");
+      if (jk) {
+        link = `https://www.indeed.com/viewjob?jk=${encodeURIComponent(jk)}`;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  return { company, title, description, link };
+}
+
+type ExtractedJob = { company: string; title: string; description: string; link: string };
+
+function extractJobForAutoFill():
+  | { ok: true; data: ExtractedJob; linkForForm: string }
+  | { ok: false; error: string } {
+  if (isJobrightPage()) {
+    const data = extractJobrightJobFromDom();
+    return { ok: true, data, linkForForm: "" };
+  }
+  if (isIndeedPage()) {
+    const data = extractIndeedJobFromDom();
+    return { ok: true, data, linkForForm: data.link };
+  }
+  return {
+    ok: false,
+    error: "Auto-fill works on JobRight or Indeed job pages. Open one of those tabs.",
+  };
 }
 
 async function waitUntil(
@@ -391,14 +450,29 @@ chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse
       return;
     }
 
-    if (msg.action === "extractJobrightJob") {
-      if (!isJobrightPage()) {
-        sendResponse({ ok: false, error: "This tab is not a jobright.ai page." });
-        return;
-      }
+    if (msg.action === "extractAutoFillJob") {
       try {
-        const { company, title, description, link } = extractJobrightJobFromDom();
-        sendResponse({ ok: true, company, title, description, link });
+        const result = extractJobForAutoFill();
+        if (!result.ok) {
+          sendResponse({ ok: false, error: result.error });
+          return;
+        }
+        const { company, title, description } = result.data;
+        const hasContent = Boolean(company || title || description);
+        if (!hasContent) {
+          sendResponse({
+            ok: false,
+            error: "Could not find job details on this page.",
+          });
+          return;
+        }
+        sendResponse({
+          ok: true,
+          company,
+          title,
+          description,
+          link: result.linkForForm,
+        });
       } catch (err) {
         sendResponse({
           ok: false,

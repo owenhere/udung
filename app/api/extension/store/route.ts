@@ -147,6 +147,7 @@ export async function POST(request: Request) {
     }
 
     const payload = body as Record<string, unknown>;
+    const skipGoogleSheet = payload.skipGoogleSheet === true;
     const company = typeof payload.company === "string" ? payload.company : "";
     const companyNorm = normalizeCompany(company);
     const profileId = typeof payload.profileId === "string" ? payload.profileId : "";
@@ -196,20 +197,25 @@ export async function POST(request: Request) {
     const filename = `${timestamp}_${slug}.json`;
     const filePath = path.join(storageDir, filename);
     const storedAt = new Date().toISOString();
-    const toWrite = {
+    const toWrite: Record<string, unknown> = {
       ...payload,
       profile: profileJson,
       _storedAt: storedAt,
       _userId: session.user.email,
       ...(duplicateCompany ? { _duplicateCompany: true } : {}),
     };
+    delete toWrite.skipGoogleSheet;
     await fs.writeFile(filePath, JSON.stringify(toWrite, null, 2), "utf8");
 
     const results: { file?: string; sheet?: string; duplicateCompany?: boolean } = {
       file: filePath,
       ...(duplicateCompany ? { duplicateCompany: true } : {}),
     };
-    if (GOOGLE_SHEET_ID?.trim() && GOOGLE_APPLICATION_CREDENTIALS?.trim()) {
+    if (
+      !skipGoogleSheet &&
+      GOOGLE_SHEET_ID?.trim() &&
+      GOOGLE_APPLICATION_CREDENTIALS?.trim()
+    ) {
       try {
         await appendToGoogleSheet(toWrite, storedAt);
         results.sheet = "appended";
