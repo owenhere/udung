@@ -31,6 +31,7 @@ export default function ApplicationsPage() {
   const [batchDeleting, setBatchDeleting] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchParam, setSearchParam] = useState("");
+  const [initialFetchDone, setInitialFetchDone] = useState(false);
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
 
@@ -70,7 +71,10 @@ export default function ApplicationsPage() {
         setApplications([]);
         setTotal(0);
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        setLoading(false);
+        setInitialFetchDone(true);
+      });
   }, [page, pageSize, searchParam]);
 
   const profileMap = Object.fromEntries(profiles.map((p) => [p._id, p.profile?.info?.name ?? p._id]));
@@ -159,7 +163,7 @@ export default function ApplicationsPage() {
     setBatchMode(false);
   };
 
-  if (loading) {
+  if (!initialFetchDone) {
     return (
       <div className="mx-auto max-w-6xl px-4 py-8">
         <p className="text-zinc-500">Loading...</p>
