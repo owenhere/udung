@@ -1,6 +1,8 @@
 type ContentMessage =
   | { action: "getSelection" }
   | { action: "extractAutoFillJob" }
+  | { action: "collectJobUrls"; maxJobs: number }
+  | { action: "markJobApplied" }
   | { action: "chatgptPing" }
   | {
       action: "chatgptNewChat";
@@ -33,6 +35,8 @@ type ContentResponse =
       title?: string;
       description?: string;
       link?: string;
+      salary?: string;
+      jobUrls?: string[];
     }
   | { ok: false; error: string };
 
@@ -41,6 +45,50 @@ const HIGHLIGHT_CLASS_POSITIVE = "mindung-highlight-positive";
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Click "Already Applied" button to hide job from search
+async function markJobAsApplied(): Promise<{ ok: boolean; error?: string }> {
+  try {
+    // Find the "not interest" button that triggers the dropdown
+    const triggerButton = document.querySelector('button[class*="index_not-interest-button"]') as HTMLButtonElement;
+    if (!triggerButton) {
+      return { ok: false, error: "Could not find dropdown trigger button" };
+    }
+
+    // Click to open dropdown
+    triggerButton.click();
+    console.log("[markJobAsApplied] Clicked dropdown trigger");
+
+    // Wait for dropdown menu to appear (increased wait time)
+    await sleep(800);
+
+    // Find the menu item
+    const appliedMenuItem = document.querySelector('li[data-menu-id*="applied"]') as HTMLElement;
+    if (!appliedMenuItem) {
+      console.error("[markJobAsApplied] Could not find li[data-menu-id*='applied']");
+      return { ok: false, error: "Could not find 'Already Applied' menu item" };
+    }
+
+    // Find the span inside the li and click it
+    const spanElement = appliedMenuItem.querySelector('span') as HTMLElement;
+    if (!spanElement) {
+      console.error("[markJobAsApplied] Could not find span inside menu item");
+      return { ok: false, error: "Could not find span element" };
+    }
+
+    // Click the span element (this is what triggers the action)
+    spanElement.click();
+    console.log("[markJobAsApplied] Clicked span inside 'Already Applied' menu item");
+
+    // Wait for the action to complete
+    await sleep(500);
+
+    return { ok: true };
+  } catch (err) {
+    console.error("[markJobAsApplied] Error:", err);
+    return { ok: false, error: err instanceof Error ? err.message : "Unknown error" };
+  }
 }
 
 function clearHighlights(): void {
@@ -208,7 +256,7 @@ function innerTextTrim(el: Element | null | undefined): string {
 }
 
 /** DOM scrape for jobright.ai job detail pages (selectors match their current layout). */
-function extractJobrightJobFromDom(): { company: string; title: string; description: string; link: string } {
+function extractJobrightJobFromDom(): { company: string; title: string; description: string; link: string; salary: string } {
   const company = innerTextTrim(document.querySelector("h2 span"));
   const title = innerTextTrim(document.querySelector("h1"));
   const companySummary = innerTextTrim(document.querySelector('div[class^="index_company-summary"]'));
@@ -218,14 +266,31 @@ function extractJobrightJobFromDom(): { company: string; title: string; descript
   const linkEl = document.querySelector('a[class^="index_origin"]') as HTMLAnchorElement | null;
   const link = linkEl?.href?.trim() ?? "";
 
+  // Extract salary/compensation
+  let salary = "";
+  try {
+    const salaryElements = document.querySelectorAll(
+      "span, div"
+    );
+    for (const el of Array.from(salaryElements)) {
+      const text = innerTextTrim(el);
+      if (text && (text.includes('$') && (text.includes('/yr') || text.includes('/hr') || text.includes('K') || text.match(/\d{2,3},?\d{3}/))) && text.length < 100) {
+        salary = text;
+        break;
+      }
+    }
+  } catch {
+    salary = "";
+  }
+
   const parts = [companySummary, responsibilities, qualification].filter((p) => p.length > 0);
   const description = parts.join("\n\n");
 
-  return { company, title, description, link };
+  return { company, title, description, link, salary };
 }
 
 /** DOM scrape for indeed.com job view pages. */
-function extractIndeedJobFromDom(): { company: string; title: string; description: string; link: string } {
+function extractIndeedJobFromDom(): { company: string; title: string; description: string; link: string; salary: string } {
   const companyEl = document.querySelector(
     'div[data-testid="inlineHeader-companyName"] a'
   ) as HTMLAnchorElement | null;
@@ -234,6 +299,17 @@ function extractIndeedJobFromDom(): { company: string; title: string; descriptio
   const title = document.querySelector('[data-testid="jobsearch-JobInfoHeader-title"] span')?.firstChild?.textContent ?? "";
 
   const description = innerTextTrim(document.querySelector("#jobDescriptionText"));
+
+  // Extract salary
+  let salary = "";
+  try {
+    const salaryEl = document.querySelector('[data-testid="inlineHeader-salary"]');
+    if (salaryEl) {
+      salary = innerTextTrim(salaryEl);
+    }
+  } catch {
+    salary = "";
+  }
 
   let link = "";
   if (companyEl?.href) {
@@ -257,10 +333,10 @@ function extractIndeedJobFromDom(): { company: string; title: string; descriptio
     }
   }
 
-  return { company, title, description, link };
+  return { company, title, description, link, salary };
 }
 
-type ExtractedJob = { company: string; title: string; description: string; link: string };
+type ExtractedJob = { company: string; title: string; description: string; link: string; salary: string };
 
 function extractJobForAutoFill():
   | { ok: true; data: ExtractedJob; linkForForm: string }
@@ -457,7 +533,7 @@ chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse
           sendResponse({ ok: false, error: result.error });
           return;
         }
-        const { company, title, description } = result.data;
+        const { company, title, description, salary } = result.data;
         const hasContent = Boolean(company || title || description);
         if (!hasContent) {
           sendResponse({
@@ -471,12 +547,109 @@ chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse
           company,
           title,
           description,
-          link: result.linkForForm,
+          link: result.data.link || result.linkForForm,
+          salary: salary || "",
         });
       } catch (err) {
         sendResponse({
           ok: false,
           error: err instanceof Error ? err.message : "Failed to read job page.",
+        });
+      }
+      return;
+    }
+
+    if (msg.action === "markJobApplied") {
+      try {
+        const result = await markJobAsApplied();
+        sendResponse(result.ok ? { ok: true } : { ok: false, error: result.error || "Failed to mark as applied" });
+      } catch (err) {
+        sendResponse({ ok: false, error: err instanceof Error ? err.message : "Unknown error" });
+      }
+      return;
+    }
+
+    if (msg.action === "collectJobUrls") {
+      try {
+        const maxJobs = typeof msg.maxJobs === "number" ? msg.maxJobs : 10;
+        const jobUrls = new Set<string>();
+        let consecutiveNoChange = 0;
+        let lastCount = 0;
+        let scrollAttempts = 0;
+        const maxScrollAttempts = Math.max(50, maxJobs * 3);
+
+        console.log(`Starting job URL collection. Target: ${maxJobs} jobs`);
+
+        // Find the scrollable container (JobRight uses a container, not window)
+        let scrollContainer: HTMLElement | null = null;
+        const possibleContainers = document.querySelectorAll<HTMLElement>('main, [class*="content"], [class*="list"], [class*="jobs"]');
+        
+        for (const container of Array.from(possibleContainers)) {
+          const overflow = window.getComputedStyle(container).overflowY;
+          if (overflow === 'auto' || overflow === 'scroll') {
+            scrollContainer = container;
+            console.log('✓ Found scrollable container:', container.tagName, container.className);
+            break;
+          }
+        }
+
+        if (!scrollContainer) {
+          console.log('No scrollable container found, using window scroll');
+        }
+
+        // Scroll and collect job URLs until we reach target or max attempts
+        while (jobUrls.size < maxJobs && consecutiveNoChange < 10 && scrollAttempts < maxScrollAttempts) {
+          scrollAttempts++;
+          
+          // Scroll by 500px in the container or window
+          if (scrollContainer) {
+            const currentScroll = scrollContainer.scrollTop;
+            scrollContainer.scrollTop = currentScroll + 500;
+            console.log(`  Scrolled container to position ${scrollContainer.scrollTop} (scroll ${scrollAttempts})...`);
+          } else {
+            window.scrollBy(0, 500);
+            console.log(`  Scrolled window by 500px (scroll ${scrollAttempts})...`);
+          }
+
+          // Wait for lazy loading
+          await sleep(3000);
+
+          // Find all job links
+          const jobElements = document.querySelectorAll("a[href*='/jobs/info/']");
+          jobElements.forEach((el) => {
+            const href = el.getAttribute("href");
+            if (href && href.includes("/jobs/info/")) {
+              const fullUrl = href.startsWith("http") ? href : `https://jobright.ai${href}`;
+              jobUrls.add(fullUrl);
+            }
+          });
+
+          console.log(`Scroll ${scrollAttempts}: Found ${jobUrls.size} unique job URLs (target: ${maxJobs})`);
+
+          // Check progress
+          if (jobUrls.size === lastCount) {
+            consecutiveNoChange++;
+            console.log(`No new jobs found. Consecutive no-change: ${consecutiveNoChange}`);
+          } else {
+            consecutiveNoChange = 0;
+            lastCount = jobUrls.size;
+          }
+
+          // If we've reached the target, stop
+          if (jobUrls.size >= maxJobs) {
+            console.log(`✓ Reached target of ${maxJobs} jobs!`);
+            break;
+          }
+        }
+
+        console.log(`Collection complete. Found ${jobUrls.size} total job URLs after ${scrollAttempts} scrolls`);
+        const urlArray = Array.from(jobUrls).slice(0, maxJobs);
+        sendResponse({ ok: true, jobUrls: urlArray });
+      } catch (err) {
+        console.error('collectJobUrls error:', err);
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to collect job URLs.",
         });
       }
       return;

@@ -143,3 +143,200 @@ chrome.commands.onCommand.addListener((command: string) => {
     );
   });
 });
+
+// Bulk job extraction handler
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg.action === "startBulkJobExtraction") {
+    (async () => {
+      try {
+        const { maxJobs = 10, profileId, templateId, baseUrl } = msg;
+        
+        // Step 1: Find or create tab for /jobs/recommend
+        let jobListTab = await chrome.tabs.query({ url: "*://jobright.ai/jobs/*" });
+        if (jobListTab.length === 0) {
+          const newTab = await chrome.tabs.create({ 
+            url: "https://jobright.ai/jobs/recommend",
+            active: false 
+          });
+          await new Promise(resolve => setTimeout(resolve, 3000));
+          jobListTab = [newTab];
+        }
+        
+        const tabId = jobListTab[0]?.id;
+        if (!tabId) throw new Error("Could not create job list tab");
+
+        // Inject content script if needed
+        try {
+          await chrome.tabs.sendMessage(tabId, { action: "chatgptPing" });
+        } catch {
+          await chrome.scripting.executeScript({
+            target: { tabId },
+            files: ["content.js"],
+          });
+        }
+
+        // Notify sidepanel: starting collection
+        chrome.runtime.sendMessage({ 
+          type: "BULK_PROGRESS", 
+          phase: "collecting",
+          status: "Collecting job URLs..."
+        }).catch(() => {});
+
+        // Step 2: Collect job URLs
+        const collectRes = await chrome.tabs.sendMessage(tabId, { 
+          action: "collectJobUrls",
+          maxJobs 
+        });
+        
+        if (!collectRes?.ok || !collectRes.jobUrls) {
+          throw new Error("Failed to collect job URLs");
+        }
+
+        const jobUrls = collectRes.jobUrls as string[];
+        
+        chrome.runtime.sendMessage({ 
+          type: "BULK_PROGRESS", 
+          phase: "extracting",
+          total: jobUrls.length,
+          processed: 0,
+          status: `Found ${jobUrls.length} jobs. Starting extraction...`
+        }).catch(() => {});
+
+        // Step 3: Create extraction tab
+        const extractTab = await chrome.tabs.create({ url: jobUrls[0], active: false });
+        if (!extractTab.id) throw new Error("Could not create extraction tab");
+
+        const results = [];
+        let processed = 0;
+
+        // Step 4: Process each job
+        for (const jobUrl of jobUrls) {
+          try {
+            // Navigate to job page
+            await chrome.tabs.update(extractTab.id, { url: jobUrl });
+            await new Promise(resolve => setTimeout(resolve, 2000));
+
+            // Inject content script
+            try {
+              await chrome.tabs.sendMessage(extractTab.id, { action: "chatgptPing" });
+            } catch {
+              await chrome.scripting.executeScript({
+                target: { tabId: extractTab.id },
+                files: ["content.js"],
+              });
+              await new Promise(resolve => setTimeout(resolve, 500));
+            }
+
+            // Extract job data
+            const jobData = await chrome.tabs.sendMessage(extractTab.id, {
+              action: "extractAutoFillJob"
+            });
+
+            if (jobData?.ok) {
+              // Skip LinkedIn jobs
+              const applicationUrl = jobData.link || jobUrl;
+              if (applicationUrl && applicationUrl.includes("linkedin.com")) {
+                processed++;
+                chrome.runtime.sendMessage({ 
+                  type: "BULK_PROGRESS", 
+                  phase: "extracting",
+                  total: jobUrls.length,
+                  processed,
+                  status: `Skipped LinkedIn job (${processed}/${jobUrls.length})`
+                }).catch(() => {});
+                continue;
+              }
+
+              // Send to backend
+              const response = await fetch(`${baseUrl}/api/extension/store`, {
+                method: "POST",
+                headers: { 
+                  "Content-Type": "application/json",
+                },
+                credentials: "include",
+                body: JSON.stringify({
+                  company: jobData.company?.trim() || "",
+                  title: jobData.title?.trim() || "",
+                  jd: jobData.description?.trim() || "",
+                  link: applicationUrl,
+                  salary: jobData.salary?.trim() || "",
+                  about: "",
+                  profileId: profileId || undefined,
+                  templateId: templateId || undefined,
+                  skipGoogleSheet: true,
+                }),
+              });
+
+              if (response.ok) {
+                results.push({ success: true, company: jobData.company, title: jobData.title });
+                
+                // Wait for page UI to fully render before marking as applied
+                await new Promise(resolve => setTimeout(resolve, 2000));
+                
+                // Mark job as "Already Applied" to hide from future searches
+                try {
+                  await chrome.tabs.sendMessage(extractTab.id, { action: "markJobApplied" });
+                  console.log(`[Bulk] Marked job as applied: ${jobData.company}`);
+                } catch (err) {
+                  console.warn(`[Bulk] Failed to mark as applied:`, err);
+                  // Don't fail the whole process if marking fails
+                }
+              } else {
+                results.push({ success: false, company: jobData.company, error: "Store failed" });
+              }
+            }
+
+            processed++;
+            chrome.runtime.sendMessage({ 
+              type: "BULK_PROGRESS", 
+              phase: "extracting",
+              total: jobUrls.length,
+              processed,
+              success: results.filter(r => r.success).length,
+              status: `Processed ${processed}/${jobUrls.length} jobs`
+            }).catch(() => {});
+
+            // Polite delay
+            await new Promise(resolve => setTimeout(resolve, 1000));
+
+          } catch (err) {
+            processed++;
+            results.push({ 
+              success: false, 
+              error: err instanceof Error ? err.message : "Unknown error" 
+            });
+          }
+        }
+
+        // Cleanup
+        await chrome.tabs.remove(extractTab.id);
+
+        chrome.runtime.sendMessage({ 
+          type: "BULK_PROGRESS", 
+          phase: "complete",
+          total: jobUrls.length,
+          processed,
+          success: results.filter(r => r.success).length,
+          status: `Complete! Processed ${processed} jobs, ${results.filter(r => r.success).length} successful`
+        }).catch(() => {});
+
+        // Wait 10 seconds, then trigger "Start auto" to work with ChatGPT
+        console.log("[Bulk] Waiting 10 seconds before starting auto-run...");
+        await new Promise(resolve => setTimeout(resolve, 10000));
+        
+        console.log("[Bulk] Triggering Start auto for ChatGPT automation");
+        chrome.runtime.sendMessage({ type: "START_AUTO_RUN" }).catch(() => {});
+
+        sendResponse({ ok: true, results });
+      } catch (err) {
+        chrome.runtime.sendMessage({ 
+          type: "BULK_PROGRESS", 
+          phase: "error",
+          status: err instanceof Error ? err.message : "Bulk extraction failed"
+        }).catch(() => {});
+        sendResponse({ ok: false, error: err instanceof Error ? err.message : "Unknown error" });
+      }
+    })();
+    return true; // Keep message channel open for async response
+  }
+});

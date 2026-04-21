@@ -85,6 +85,16 @@ export default function App() {
   const [pagePositiveCount, setPagePositiveCount] = useState<number | null>(null);
   const [autoFillStatus, setAutoFillStatus] = useState("");
   const autoRunningRef = useRef(false);
+  const [triggerAutoRun, setTriggerAutoRun] = useState(false);
+
+  // Bulk extraction state
+  const [bulkRunning, setBulkRunning] = useState(false);
+  const [bulkPhase, setBulkPhase] = useState<string>("");
+  const [bulkTotal, setBulkTotal] = useState(0);
+  const [bulkProcessed, setBulkProcessed] = useState(0);
+  const [bulkSuccess, setBulkSuccess] = useState(0);
+  const [bulkStatus, setBulkStatus] = useState("Idle");
+  const [bulkJobCount, setBulkJobCount] = useState("10");
 
   const clearForm = useCallback(() => {
     setCompany("");
@@ -290,7 +300,16 @@ export default function App() {
 
   useEffect(() => {
     const listener = (
-      msg: { type: string; field?: string; value?: string },
+      msg: { 
+        type: string; 
+        field?: string; 
+        value?: string;
+        phase?: string;
+        status?: string;
+        total?: number;
+        processed?: number;
+        success?: number;
+      },
       _sender: chrome.runtime.MessageSender
     ) => {
       if (msg.type === "PENDING_FIELD" && msg.field != null && msg.value != null) {
@@ -298,6 +317,27 @@ export default function App() {
         else if (msg.field === "title") setTitle(msg.value);
         else if (msg.field === "description") setJd(msg.value);
         else if (msg.field === "link") setLink(msg.value);
+      }
+      
+      // Handle bulk extraction progress
+      if (msg.type === "BULK_PROGRESS") {
+        const phase = msg.phase as string;
+        setBulkPhase(phase);
+        setBulkStatus(msg.status || "");
+        
+        if (typeof msg.total === "number") setBulkTotal(msg.total);
+        if (typeof msg.processed === "number") setBulkProcessed(msg.processed);
+        if (typeof msg.success === "number") setBulkSuccess(msg.success);
+        
+        if (phase === "complete" || phase === "error") {
+          setBulkRunning(false);
+        }
+      }
+      
+      // Handle auto-run trigger from bulk extraction
+      if (msg.type === "START_AUTO_RUN") {
+        console.log("[App] Received START_AUTO_RUN trigger");
+        setTriggerAutoRun(true);
       }
     };
     chrome.runtime.onMessage.addListener(listener);
@@ -691,6 +731,52 @@ export default function App() {
     sendMessageToTab,
   ]);
 
+  // Trigger auto-run when requested by bulk extraction
+  useEffect(() => {
+    if (triggerAutoRun && !autoRunning) {
+      console.log("[App] Triggering runAutomation from bulk extraction");
+      setTriggerAutoRun(false); // Reset trigger
+      runAutomation().catch((err) => {
+        console.error("[App] Auto-run failed:", err);
+      });
+    }
+  }, [triggerAutoRun, autoRunning, runAutomation]);
+
+  const handleBulkExtraction = useCallback(async () => {
+    if (!profileId) {
+      setError("Please select a profile first");
+      return;
+    }
+    
+    const jobCount = Math.max(1, Math.min(100, Number.parseInt(bulkJobCount, 10) || 10));
+    
+    setBulkRunning(true);
+    setBulkPhase("starting");
+    setBulkStatus("Starting bulk extraction...");
+    setBulkTotal(0);
+    setBulkProcessed(0);
+    setBulkSuccess(0);
+    setError("");
+    
+    try {
+      const response = await chrome.runtime.sendMessage({
+        action: "startBulkJobExtraction",
+        maxJobs: jobCount,
+        profileId,
+        templateId: templateId || undefined,
+        baseUrl: baseUrl.trim() || "http://localhost:3000"
+      });
+      
+      if (!response?.ok) {
+        throw new Error(response?.error || "Bulk extraction failed");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Bulk extraction failed");
+      setBulkRunning(false);
+      setBulkStatus("Failed");
+    }
+  }, [profileId, templateId, baseUrl, bulkJobCount]);
+
   // const handleChatSubmit = async (e: React.FormEvent) => {
   //   e.preventDefault();
   //   if (!lastResult || !chatQuestions.trim()) return;
@@ -883,6 +969,77 @@ export default function App() {
             title="Clears the form, then fills from the active tab (JobRight, Indeed, …)"
           >
             Auto-fill
+      
+      <details style={{ marginTop: "8px", borderTop: "1px solid #e4e4e7", paddingTop: "8px" }}>
+        <summary style={{ margin: "0 0 6px", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}>
+          🚀 Bulk Job Extraction (JobRight)
+        </summary>
+        <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
+          Automatically extracts jobs from JobRight and saves them with the selected profile. Skips LinkedIn jobs.
+        </p>
+        <div style={{ marginBottom: "6px" }}>
+          <label>Number of jobs to extract (1-100)</label>
+          <input
+            type="number"
+            min="1"
+            max="100"
+            value={bulkJobCount}
+            onChange={(e) => setBulkJobCount(e.target.value)}
+            disabled={bulkRunning}
+            placeholder="10"
+            style={{ width: "100%" }}
+          />
+        </div>
+        <button
+          type="button"
+          className="btn-primary"
+          onClick={handleBulkExtraction}
+          disabled={bulkRunning || !profileId}
+          style={{ width: "100%", marginBottom: "6px" }}
+        >
+          {bulkRunning ? "Extracting..." : `Get ${bulkJobCount || "10"} Jobs`}
+        </button>
+        
+        {bulkRunning && (
+          <div style={{ padding: "8px", background: "#f4f4f5", borderRadius: "4px", marginBottom: "6px" }}>
+            <p style={{ margin: "0 0 4px", fontSize: "12px", fontWeight: 600 }}>
+              Progress: {bulkProcessed}/{bulkTotal}
+            </p>
+            {bulkTotal > 0 && (
+              <div style={{ width: "100%", height: "6px", background: "#e4e4e7", borderRadius: "3px", overflow: "hidden" }}>
+                <div 
+                  style={{ 
+                    width: `${(bulkProcessed / bulkTotal) * 100}%`, 
+                    height: "100%", 
+                    background: "#22c55e", 
+                    transition: "width 0.3s"
+                  }} 
+                />
+              </div>
+            )}
+            <p style={{ margin: "4px 0 0", fontSize: "11px", color: "#3f3f46" }}>
+              Status: {bulkStatus}
+            </p>
+            {bulkSuccess > 0 && (
+              <p style={{ margin: "2px 0 0", fontSize: "11px", color: "#16a34a" }}>
+                ✓ Saved: {bulkSuccess}
+              </p>
+            )}
+          </div>
+        )}
+        
+        {!bulkRunning && bulkPhase === "complete" && (
+          <div style={{ padding: "8px", background: "#dcfce7", borderRadius: "4px", marginBottom: "6px" }}>
+            <p style={{ margin: 0, fontSize: "12px", color: "#16a34a", fontWeight: 600 }}>
+              ✓ Bulk extraction complete!
+            </p>
+            <p style={{ margin: "4px 0 0", fontSize: "11px", color: "#15803d" }}>
+              Processed: {bulkProcessed} · Saved: {bulkSuccess}
+            </p>
+          </div>
+        )}
+      </details>
+      
           </button>
           {autoFillStatus && <span>{autoFillStatus}</span>}
         </div>
