@@ -322,10 +322,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
         // Wait 10 seconds, then trigger "Start auto" to work with ChatGPT
         console.log("[Bulk] Waiting 10 seconds before starting auto-run...");
-        await new Promise(resolve => setTimeout(resolve, 10000));
+        // await new Promise(resolve => setTimeout(resolve, 10000));
         
-        console.log("[Bulk] Triggering Start auto for ChatGPT automation");
-        chrome.runtime.sendMessage({ type: "START_AUTO_RUN" }).catch(() => {});
+        // console.log("[Bulk] Triggering Start auto for ChatGPT automation");
+        // chrome.runtime.sendMessage({ type: "START_AUTO_RUN" }).catch(() => {});
 
         sendResponse({ ok: true, results });
       } catch (err) {

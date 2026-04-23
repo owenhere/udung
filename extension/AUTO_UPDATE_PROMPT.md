@@ -37,7 +37,7 @@ ANALYSIS STEPS:
 4. Optimize strategically:
    - Summary: Include role type, top 5-7 required skills, domain expertise, key qualifications
    - Skills: Reorder to prioritize JD requirements, add missing relevant skills
-   - Experience: Emphasize projects/work that match company domain and highlight relevant keywords
+   - Experience: **CRITICAL - First 1-2 roles must comprehensively match JD (keywords, project types, workflows, tech stack)**. Older roles get lighter updates only if relevant
 
 Return a JSON object with updates. For each field that needs updating, include both the ORIGINAL content (for matching) and the NEW content:
 
@@ -87,7 +87,14 @@ Skills:
 - The system finds matching category and updates only skills, preserving category name
 
 Experience:
+- **PRIORITY: First and second roles (most recent) MUST be heavily optimized to fully match JD**
+  - Match project types mentioned in JD (e.g., if JD mentions "real-time data pipelines", ensure recent role highlights similar work)
+  - Match workflow/methodologies (e.g., if JD mentions "Agile/Scrum", add that; if "CI/CD", highlight that)
+  - Match tech stack comprehensively (languages, frameworks, tools, platforms from JD)
+  - Match system characteristics (scalability, performance, security, etc.)
+  - Include ALL critical keywords from JD in these roles
 - Pick 2-4 most relevant bullet points per role that match company's domain/project type
+- For older roles (3rd, 4th+), lighter touch - only update if highly relevant
 - Emphasize projects similar to what company does (e.g., if JD mentions "real-time systems", highlight real-time work)
 - Inject keywords naturally: tools, technologies, methodologies, outcomes
 - Use action verbs from JD
@@ -97,8 +104,8 @@ Experience:
 - Copy ONE exact line from descriptionLines that needs updating
 
 CRITICAL RULES:
-✅ DO: Use exact JD terminology, reorder skills to match JD priority, add relevant skills from experience, enhance descriptions with JD keywords, match required AND preferred qualifications
-❌ DON'T: Invent skills/experience, add technologies never used, change facts (dates, companies, degrees), make unverifiable claims
+✅ DO: Use exact JD terminology, reorder skills to match JD priority, add relevant skills from experience, enhance descriptions with JD keywords, match required AND preferred qualifications, **ensure first 1-2 roles comprehensively match JD requirements**
+❌ DON'T: Change facts (dates, companies, degrees), make unverifiable claims
 
 Return ONLY the JSON object with original and updated pairs, no explanations.
 ```
@@ -116,6 +123,7 @@ Return ONLY the JSON object with original and updated pairs, no explanations.
 
 ## What This Achieves
 
+- **Recent role optimization**: Most recent 1-2 roles get comprehensive updates matching ALL JD aspects (keywords, projects, workflows, tech)
 - **Role-specific optimization**: Identifies engineer type (backend, ML, full-stack, etc.) and tailors resume accordingly
 - **Domain alignment**: Emphasizes experience that matches company's industry/projects (fintech, healthcare, AI, etc.)
 - **100% keyword coverage**: Ensures all must-have and nice-to-have skills from JD are included
@@ -128,16 +136,25 @@ Return ONLY the JSON object with original and updated pairs, no explanations.
 ## Example Scenarios
 
 **Scenario 1: ML/AI Company**
-- JD mentions: "build ML pipelines", "production AI systems", "LLMs"
-- Prompt will: Emphasize ML/AI project experience, reorder skills to put ML frameworks first, inject "production AI" terminology
+- JD mentions: "build ML pipelines", "production AI systems", "LLMs", "model deployment", "MLOps"
+- Prompt will: 
+  - **First/second roles**: Heavily update to include "ML pipeline development", "production AI deployment", "LLM fine-tuning", "MLOps practices"
+  - Reorder skills to put ML frameworks first (PyTorch, TensorFlow, LangChain)
+  - Inject "production AI" and "model deployment" terminology throughout recent experience
 
 **Scenario 2: Fintech Startup**
-- JD mentions: "payment systems", "high-volume transactions", "PCI compliance", "financial data"
-- Prompt will: Highlight fintech/payment work, emphasize security and compliance experience, use financial domain terms
+- JD mentions: "payment systems", "high-volume transactions", "PCI compliance", "financial data", "REST APIs"
+- Prompt will: 
+  - **First/second roles**: Match with "payment processing", "transaction handling", "compliance standards", "financial APIs"
+  - Highlight fintech/payment work, emphasize security and compliance experience
+  - Use financial domain terms and regulatory keywords
 
 **Scenario 3: Cloud Infrastructure Role**
-- JD mentions: "Kubernetes", "cloud-native", "microservices", "CI/CD", "infrastructure as code"
-- Prompt will: Focus on DevOps/infrastructure projects, prioritize cloud platform skills, emphasize scalability and automation work
+- JD mentions: "Kubernetes", "cloud-native", "microservices", "CI/CD", "infrastructure as code", "Terraform"
+- Prompt will:
+  - **First/second roles**: Comprehensively match with "Kubernetes orchestration", "microservices architecture", "CI/CD pipelines", "Terraform IaC"
+  - Prioritize cloud platform skills and DevOps tools
+  - Emphasize scalability, automation, and infrastructure work
 
 ## Customization
 
