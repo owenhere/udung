@@ -23,6 +23,62 @@ export function hasEmptyProfileTitle(record: Record<string, unknown>): boolean {
   return !titleInInfo && !titleInProfile;
 }
 
+export function needsProfileGeneration(record: Record<string, unknown>): boolean {
+  const status = typeof record._profileStatus === "string" ? record._profileStatus : "";
+  
+  // If status exists, use it
+  if (status) {
+    return status === "pending_generation";
+  }
+  
+  // Fallback for old files without _profileStatus: check if title is empty
+  return hasEmptyProfileTitle(record);
+}
+
+export function hasCompleteProfile(record: Record<string, unknown>): boolean {
+  const profile = (record.profile ?? {}) as Record<string, unknown>;
+  
+  // Check if profile has basic structure
+  if (Object.keys(profile).length === 0) return false;
+  
+  // Check if it has a title (opposite of hasEmptyProfileTitle)
+  const profileInfo = (profile.info ?? {}) as Record<string, unknown>;
+  const titleInInfo = typeof profileInfo.title === "string" ? profileInfo.title.trim() : "";
+  const titleInProfile = typeof profile.title === "string" ? profile.title.trim() : "";
+  const hasTitle = !!(titleInInfo || titleInProfile);
+  
+  // Check if it has some content: experience (or exp), summary, or skills
+  const exp = profile.exp;
+  const experience = profile.experience;
+  const summary = typeof profile.summary === "string" ? profile.summary.trim() : "";
+  const skills = profile.skills;
+  
+  const hasExp = (Array.isArray(exp) && exp.length > 0) || (Array.isArray(experience) && experience.length > 0);
+  const hasSummary = !!summary;
+  const hasSkills = Array.isArray(skills) && skills.length > 0;
+  
+  return hasTitle && (hasExp || hasSummary || hasSkills);
+}
+
+export function needsUpdateForJD(record: Record<string, unknown>): boolean {
+  const status = typeof record._profileStatus === "string" ? record._profileStatus : "";
+  console.log("Checking record for JD update, current status:", status);
+  
+  // If status exists, use it
+  if (status) {
+    // Only pick up jobs that are "generated" AND haven't been updated yet
+    return status === "generated" && !record._updatedForJD;
+  }
+  
+  // Fallback for old files without _profileStatus
+  // Check if profile is complete but not yet updated for specific JD
+  if (!hasCompleteProfile(record)) return false;
+  
+  // Check if it already has been updated
+  const updatedForJD = record._updatedForJD;
+  return !updatedForJD;
+}
+
 export async function listTopLevelJsonFiles(storageDir: string): Promise<string[]> {
   const entries = await fs.readdir(storageDir, { withFileTypes: true });
   return entries

@@ -6,6 +6,7 @@ import { collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
 import { promises as fs } from "fs";
 import path from "path";
+import { hasCompleteProfile } from "@/lib/extension-job-json";
 
 const STORAGE_DIR_ENV = process.env.EXTENSION_STORAGE_DIR || "data/job-json";
 const GOOGLE_SHEET_ID = process.env.GOOGLE_SHEET_ID;
@@ -197,11 +198,17 @@ export async function POST(request: Request) {
     const filename = `${timestamp}_${slug}.json`;
     const filePath = path.join(storageDir, filename);
     const storedAt = new Date().toISOString();
+    
+    // Determine initial status based on profile completeness
+    const tempRecord = { profile: profileJson };
+    const initialStatus = hasCompleteProfile(tempRecord) ? "generated" : "pending_generation";
+    
     const toWrite: Record<string, unknown> = {
       ...payload,
       profile: profileJson,
       _storedAt: storedAt,
       _userId: session.user.email,
+      _profileStatus: initialStatus,
       ...(duplicateCompany ? { _duplicateCompany: true } : {}),
     };
     delete toWrite.skipGoogleSheet;

@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { promises as fs } from "fs";
 import {
   ensureExtensionStorageDirExists,
-  hasEmptyProfileTitle,
+  needsProfileGeneration,
   listTopLevelJsonFiles,
 } from "@/lib/extension-job-json";
 
@@ -30,7 +30,7 @@ export async function GET() {
       try {
         const raw = await fs.readFile(filePath, "utf8");
         const parsed = JSON.parse(raw) as Record<string, unknown>;
-        if (hasEmptyProfileTitle(parsed)) {
+        if (needsProfileGeneration(parsed)) {
           pending.push({ filePath, data: parsed });
         }
       } catch {

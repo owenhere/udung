@@ -23,6 +23,45 @@ function readString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function normalizeProfile(profile: Record<string, unknown>): Record<string, unknown> {
+  const normalized = { ...profile };
+  
+  // Convert exp to experience
+  if (Array.isArray(normalized.exp)) {
+    normalized.experience = normalized.exp;
+    delete normalized.exp;
+  }
+  
+  // Normalize experience entries: description → descriptionLines
+  if (Array.isArray(normalized.experience)) {
+    normalized.experience = normalized.experience.map((exp) => {
+      if (!isObject(exp)) return exp;
+      
+      const normalizedExp = { ...exp };
+      
+      // Convert description to descriptionLines
+      if (normalizedExp.description !== undefined) {
+        const desc = normalizedExp.description;
+        
+        // If it's a string, convert to array
+        if (typeof desc === "string") {
+          normalizedExp.descriptionLines = [desc];
+        }
+        // If it's already an array, rename it
+        else if (Array.isArray(desc)) {
+          normalizedExp.descriptionLines = desc;
+        }
+        
+        delete normalizedExp.description;
+      }
+      
+      return normalizedExp;
+    });
+  }
+  
+  return normalized;
+}
+
 function findMatchScore(
   fileJson: Record<string, unknown>,
   incomingData: Record<string, unknown> | null,
@@ -77,6 +116,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: "generated JSON must be an object" }, { status: 400 });
     }
 
+    // Normalize the profile structure
+    const normalizedProfile = normalizeProfile(generatedProfile);
+
     const storageDir = await ensureExtensionStorageDirExists();
     const files = await listTopLevelJsonFiles(storageDir);
 
@@ -108,7 +150,8 @@ export async function POST(request: Request) {
 
     const updated = {
       ...bestData,
-      profile: generatedProfile,
+      profile: normalizedProfile,
+      _profileStatus: "generated",
       _updatedAt: new Date().toISOString(),
       _updatedBy: session.user.email,
     };

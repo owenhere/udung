@@ -96,6 +96,23 @@ export default function App() {
   const [bulkStatus, setBulkStatus] = useState("Idle");
   const [bulkJobCount, setBulkJobCount] = useState("10");
 
+  // Auto-update state
+  const [autoUpdatePrompt, setAutoUpdatePrompt] = useState("");
+  const [autoUpdateNextPath, setAutoUpdateNextPath] = useState("/api/extension/job-json/next-for-update");
+  const [autoUpdateApplyPath, setAutoUpdateApplyPath] = useState("/api/extension/job-json/apply-updates");
+  const [autoUpdateBatchSize, setAutoUpdateBatchSize] = useState("10");
+  const [autoUpdateDelayBeforePollMs, setAutoUpdateDelayBeforePollMs] = useState("2000");
+  const [autoUpdateDelayAfterDoneMs, setAutoUpdateDelayAfterDoneMs] = useState("1200");
+  const [autoUpdateRunning, setAutoUpdateRunning] = useState(false);
+  const [autoUpdateProcessed, setAutoUpdateProcessed] = useState(0);
+  const [autoUpdateRemaining, setAutoUpdateRemaining] = useState<number | null>(null);
+  const [autoUpdateStatus, setAutoUpdateStatus] = useState("Idle");
+  const [autoUpdateLastError, setAutoUpdateLastError] = useState("");
+  const [autoUpdateLastUpdatesPreview, setAutoUpdateLastUpdatesPreview] = useState("");
+  const [autoUpdateCurrentJsonPreview, setAutoUpdateCurrentJsonPreview] = useState("");
+  const [autoUpdateChatTabId, setAutoUpdateChatTabId] = useState<number | null>(null);
+  const autoUpdateRunningRef = useRef(false);
+
   const clearForm = useCallback(() => {
     setCompany("");
     setAbout("");
@@ -236,6 +253,12 @@ export default function App() {
         "autoBatchSize",
         "autoDelayBeforePollMs",
         "autoDelayAfterDoneMs",
+        "autoUpdatePrompt",
+        "autoUpdateNextPath",
+        "autoUpdateApplyPath",
+        "autoUpdateBatchSize",
+        "autoUpdateDelayBeforePollMs",
+        "autoUpdateDelayAfterDoneMs",
       ],
       (data) => {
         if (typeof data.autoInitialPrompt === "string") setAutoInitialPrompt(data.autoInitialPrompt);
@@ -244,6 +267,12 @@ export default function App() {
         if (typeof data.autoBatchSize === "string") setAutoBatchSize(data.autoBatchSize);
         if (typeof data.autoDelayBeforePollMs === "string") setAutoDelayBeforePollMs(data.autoDelayBeforePollMs);
         if (typeof data.autoDelayAfterDoneMs === "string") setAutoDelayAfterDoneMs(data.autoDelayAfterDoneMs);
+        if (typeof data.autoUpdatePrompt === "string") setAutoUpdatePrompt(data.autoUpdatePrompt);
+        if (typeof data.autoUpdateNextPath === "string") setAutoUpdateNextPath(data.autoUpdateNextPath);
+        if (typeof data.autoUpdateApplyPath === "string") setAutoUpdateApplyPath(data.autoUpdateApplyPath);
+        if (typeof data.autoUpdateBatchSize === "string") setAutoUpdateBatchSize(data.autoUpdateBatchSize);
+        if (typeof data.autoUpdateDelayBeforePollMs === "string") setAutoUpdateDelayBeforePollMs(data.autoUpdateDelayBeforePollMs);
+        if (typeof data.autoUpdateDelayAfterDoneMs === "string") setAutoUpdateDelayAfterDoneMs(data.autoUpdateDelayAfterDoneMs);
       }
     );
   }, []);
@@ -284,6 +313,12 @@ export default function App() {
       autoBatchSize,
       autoDelayBeforePollMs,
       autoDelayAfterDoneMs,
+      autoUpdatePrompt,
+      autoUpdateNextPath,
+      autoUpdateApplyPath,
+      autoUpdateBatchSize,
+      autoUpdateDelayBeforePollMs,
+      autoUpdateDelayAfterDoneMs,
     });
   }, [
     autoInitialPrompt,
@@ -292,11 +327,21 @@ export default function App() {
     autoBatchSize,
     autoDelayBeforePollMs,
     autoDelayAfterDoneMs,
+    autoUpdatePrompt,
+    autoUpdateNextPath,
+    autoUpdateApplyPath,
+    autoUpdateBatchSize,
+    autoUpdateDelayBeforePollMs,
+    autoUpdateDelayAfterDoneMs,
   ]);
 
   useEffect(() => {
     autoRunningRef.current = autoRunning;
   }, [autoRunning]);
+
+  useEffect(() => {
+    autoUpdateRunningRef.current = autoUpdateRunning;
+  }, [autoUpdateRunning]);
 
   useEffect(() => {
     const listener = (
@@ -595,6 +640,12 @@ export default function App() {
     setAutoStatus("Stopping...");
   }, []);
 
+  const stopAutoUpdate = useCallback(() => {
+    autoUpdateRunningRef.current = false;
+    setAutoUpdateRunning(false);
+    setAutoUpdateStatus("Stopping...");
+  }, []);
+
   const runAutomation = useCallback(async () => {
     autoRunningRef.current = true;
     setAutoRunning(true);
@@ -741,6 +792,142 @@ export default function App() {
       });
     }
   }, [triggerAutoRun, autoRunning, runAutomation]);
+
+  const runAutoUpdate = useCallback(async () => {
+    autoUpdateRunningRef.current = true;
+    setAutoUpdateRunning(true);
+    setAutoUpdateLastError("");
+    setAutoUpdateStatus("Finding chatgpt.com tab...");
+
+    const nextPath = autoUpdateNextPath.trim();
+    const applyPath = autoUpdateApplyPath.trim();
+    const batchSize = Math.max(1, Number.parseInt(autoUpdateBatchSize, 10) || 10);
+    const delayBeforePoll = Math.max(0, Number.parseInt(autoUpdateDelayBeforePollMs, 10) || 2000);
+    const delayAfterDone = Math.max(0, Number.parseInt(autoUpdateDelayAfterDoneMs, 10) || 1200);
+    let processedInCurrentChat = 0;
+
+    try {
+      let tab = await getChatGptTab();
+      if (!tab?.id) {
+        setAutoUpdateStatus("Opening chatgpt.com...");
+        tab = await chrome.tabs.create({ url: "https://chatgpt.com/" });
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+      if (!tab?.id) {
+        throw new Error("Unable to open chatgpt.com tab.");
+      }
+
+      setAutoUpdateChatTabId(tab.id);
+      setAutoUpdateStatus("Checking content script...");
+      let ping: { ok: boolean; isChatGpt?: boolean; error?: string };
+      try {
+        ping = (await sendMessageToTab(tab.id, {
+          action: "chatgptPing",
+        })) as { ok: boolean; isChatGpt?: boolean; error?: string };
+      } catch {
+        setAutoUpdateStatus("Injecting content script...");
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          files: ["content.js"],
+        });
+        ping = (await sendMessageToTab(tab.id, {
+          action: "chatgptPing",
+        })) as { ok: boolean; isChatGpt?: boolean; error?: string };
+      }
+      if (!ping?.ok || !ping.isChatGpt) {
+        throw new Error(ping?.error || "Content script is not available on chatgpt.com tab.");
+      }
+
+      while (true) {
+        if (!autoUpdateRunningRef.current) {
+          setAutoUpdateStatus("Stopped");
+          break;
+        }
+
+        setAutoUpdateStatus("Fetching next JSON for update...");
+        const nextRes = await fetchWithAuth(nextPath);
+        const nextData = (await nextRes.json()) as AutoNextResponse;
+        if (!nextRes.ok || !nextData.success) {
+          throw new Error(nextData.error || "Failed to fetch next JSON data for update.");
+        }
+
+        setAutoUpdateRemaining(nextData.remaining ?? null);
+        if (!nextData.data || nextData.remaining <= 0) {
+          setAutoUpdateStatus("Completed");
+          setAutoUpdateRunning(false);
+          break;
+        }
+
+        if (processedInCurrentChat === 0 || processedInCurrentChat >= batchSize) {
+          setAutoUpdateStatus("Creating new chat...");
+          const newChatRes = (await sendMessageToTab(tab.id, {
+            action: "chatgptNewChat",
+            initialPrompt: autoUpdatePrompt,
+            delayMsAfterCreate: 1500,
+            timeoutMs: 90000,
+          })) as { ok: boolean; error?: string };
+          if (!newChatRes.ok) throw new Error(newChatRes.error || "Failed to create new chat.");
+          processedInCurrentChat = 0;
+        }
+
+        const jsonText = JSON.stringify(nextData.data);
+        setAutoUpdateCurrentJsonPreview(jsonText.slice(0, 300));
+        setAutoUpdateStatus("Sending JSON to ChatGPT...");
+
+        const submitRes = (await sendMessageToTab(tab.id, {
+          action: "chatgptSubmitPrompt",
+          prompt: jsonText,
+          delayMsBeforePoll: delayBeforePoll,
+          delayMsAfterDone: delayAfterDone,
+          timeoutMs: 240000,
+        })) as { ok: boolean; code?: string; error?: string };
+
+        if (!submitRes.ok) throw new Error(submitRes.error || "Failed to submit prompt.");
+
+        const updatesText = (submitRes.code || "").trim();
+        setAutoUpdateLastUpdatesPreview(updatesText.slice(0, 300));
+        if (!updatesText) {
+          setAutoUpdateStatus("No updates returned, skipping...");
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          continue;
+        }
+
+        setAutoUpdateStatus("Applying updates to server...");
+        const updateRes = await fetchWithAuth(applyPath, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            json: jsonText,
+            data: nextData.data,
+            updates: updatesText,
+          }),
+        });
+        const updateData = (await updateRes.json()) as AutoUpdateResponse;
+        if (!updateRes.ok || !updateData.success) {
+          throw new Error(updateData.error || "Failed to apply updates.");
+        }
+
+        processedInCurrentChat += 1;
+        setAutoUpdateProcessed((value) => value + 1);
+        setAutoUpdateStatus("Processed one JSON");
+      }
+    } catch (err) {
+      setAutoUpdateLastError(err instanceof Error ? err.message : "Auto update failed");
+      setAutoUpdateStatus("Failed");
+    } finally {
+      autoUpdateRunningRef.current = false;
+      setAutoUpdateRunning(false);
+    }
+  }, [
+    autoUpdateBatchSize,
+    autoUpdateDelayAfterDoneMs,
+    autoUpdateDelayBeforePollMs,
+    autoUpdatePrompt,
+    autoUpdateNextPath,
+    autoUpdateApplyPath,
+    getChatGptTab,
+    sendMessageToTab,
+  ]);
 
   const handleBulkExtraction = useCallback(async () => {
     if (!profileId) {
@@ -1163,6 +1350,101 @@ export default function App() {
           </p>
         )}
         {autoLastError && <p className="error">{autoLastError}</p>}
+      </details>
+      
+      <details style={{ marginTop: "8px", borderTop: "1px solid #e4e4e7", paddingTop: "8px" }}>
+        <summary style={{ margin: "0 0 6px", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}>
+          ChatGPT Auto Update (Refine existing profiles)
+        </summary>
+        <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
+          For JSON files with complete profiles: analyze and suggest which sentences to update to fit the JD.
+        </p>
+        <div style={{ marginBottom: "6px" }}>
+          <label>Update prompt for each new chat</label>
+          <textarea
+            value={autoUpdatePrompt}
+            onChange={(e) => setAutoUpdatePrompt(e.target.value)}
+            placeholder="Paste your update prompt here"
+            rows={3}
+          />
+        </div>
+        <div style={{ marginBottom: "6px" }}>
+          <label>Fetch next JSON API path</label>
+          <input
+            type="text"
+            value={autoUpdateNextPath}
+            onChange={(e) => setAutoUpdateNextPath(e.target.value)}
+            placeholder="/api/extension/job-json/next-for-update"
+          />
+        </div>
+        <div style={{ marginBottom: "6px" }}>
+          <label>Apply updates API path</label>
+          <input
+            type="text"
+            value={autoUpdateApplyPath}
+            onChange={(e) => setAutoUpdateApplyPath(e.target.value)}
+            placeholder="/api/extension/job-json/apply-updates"
+          />
+        </div>
+        <div style={{ marginBottom: "6px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px" }}>
+          <div>
+            <label>New chat every N items</label>
+            <input type="number" min={1} value={autoUpdateBatchSize} onChange={(e) => setAutoUpdateBatchSize(e.target.value)} />
+          </div>
+          <div>
+            <label>Delay before poll (ms)</label>
+            <input
+              type="number"
+              min={0}
+              value={autoUpdateDelayBeforePollMs}
+              onChange={(e) => setAutoUpdateDelayBeforePollMs(e.target.value)}
+            />
+          </div>
+        </div>
+        <div style={{ marginBottom: "6px" }}>
+          <label>Delay after complete (ms)</label>
+          <input
+            type="number"
+            min={0}
+            value={autoUpdateDelayAfterDoneMs}
+            onChange={(e) => setAutoUpdateDelayAfterDoneMs(e.target.value)}
+          />
+        </div>
+        <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
+          <button type="button" className="btn-secondary" onClick={openChatGptTab} style={{ flex: 1 }}>
+            Open chatgpt.com
+          </button>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={runAutoUpdate}
+            disabled={autoUpdateRunning}
+            style={{ flex: 1 }}
+          >
+            {autoUpdateRunning ? "Running..." : "Start auto update"}
+          </button>
+        </div>
+        <button type="button" className="btn-secondary" onClick={stopAutoUpdate} disabled={!autoUpdateRunning}>
+          Stop auto update
+        </button>
+        <p style={{ margin: "6px 0 0", fontSize: "11px", color: "#3f3f46" }}>
+          Status: {autoUpdateStatus}
+          {autoUpdateChatTabId != null ? ` · Tab ${autoUpdateChatTabId}` : ""}
+        </p>
+        <p style={{ margin: "2px 0 0", fontSize: "11px", color: "#3f3f46" }}>
+          Processed: {autoUpdateProcessed} · Remaining: {autoUpdateRemaining ?? "-"}
+        </p>
+        {autoUpdateCurrentJsonPreview && (
+          <p style={{ margin: "2px 0 0", fontSize: "10px", color: "#71717a" }}>
+            Current JSON: {autoUpdateCurrentJsonPreview}
+          </p>
+        )}
+        {autoUpdateLastUpdatesPreview && (
+          <p style={{ margin: "2px 0 0", fontSize: "10px", color: "#71717a" }}>
+            Last updates: {autoUpdateLastUpdatesPreview}
+          </p>
+        )}
+        {autoUpdateLastError && <p className="error">{autoUpdateLastError}</p>}
       </details>
     </div>
   );
