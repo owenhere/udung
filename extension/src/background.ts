@@ -282,7 +282,26 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
                   // Don't fail the whole process if marking fails
                 }
               } else {
-                results.push({ success: false, company: jobData.company, error: "Store failed" });
+                // Get detailed error message from response
+                let errorMsg = "Store failed";
+                try {
+                  const errorData = await response.json();
+                  if (errorData.error) {
+                    errorMsg = errorData.error;
+                    // For duplicates, mark as applied to skip in future
+                    if (response.status === 409) {
+                      console.log(`[Bulk] Duplicate detected for ${jobData.company}, marking as applied`);
+                      try {
+                        await chrome.tabs.sendMessage(extractTab.id, { action: "markJobApplied" });
+                      } catch (err) {
+                        console.warn(`[Bulk] Failed to mark duplicate as applied:`, err);
+                      }
+                    }
+                  }
+                } catch (e) {
+                  // Ignore JSON parse errors
+                }
+                results.push({ success: false, company: jobData.company, error: errorMsg });
               }
             }
 
