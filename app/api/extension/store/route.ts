@@ -90,7 +90,8 @@ async function appendToGoogleSheet(
 async function isDuplicateCompanyInStore(storageDir: string, companyNorm: string): Promise<boolean> {
   if (!companyNorm) return false;
   
-  // Check active storage directory (data/job-json)
+  // OPTIMIZATION: Only check active storage directory (data/job-json)
+  // Skip expensive scan of all historical data/job/* folders
   try {
     const entries = await fs.readdir(storageDir, { withFileTypes: true });
     for (const e of entries) {
@@ -108,37 +109,8 @@ async function isDuplicateCompanyInStore(storageDir: string, companyNorm: string
     // dir may not exist yet
   }
   
-  // Also check processed jobs directory (data/job)
-  const processedJobDir = process.env.IMPORT_PROCESSED_JOB_DIR || "data/job";
-  const processedDir = path.isAbsolute(processedJobDir)
-    ? processedJobDir
-    : path.join(process.cwd(), processedJobDir);
-  
-  try {
-    const dateFolders = await fs.readdir(processedDir, { withFileTypes: true });
-    for (const folder of dateFolders) {
-      if (!folder.isDirectory()) continue;
-      try {
-        const folderPath = path.join(processedDir, folder.name);
-        const files = await fs.readdir(folderPath, { withFileTypes: true });
-        for (const file of files) {
-          if (!file.isFile() || !file.name.endsWith(".json")) continue;
-          try {
-            const raw = await fs.readFile(path.join(folderPath, file.name), "utf8");
-            const data = JSON.parse(raw) as { company?: string };
-            const stored = normalizeCompany(String(data.company ?? ""));
-            if (stored === companyNorm) return true;
-          } catch {
-            // skip unreadable/invalid files
-          }
-        }
-      } catch {
-        // skip unreadable folders
-      }
-    }
-  } catch {
-    // processed dir may not exist
-  }
+  // NOTE: Removed expensive scan of data/job directory for performance
+  // If you need to check processed jobs, use the database check instead
   
   return false;
 }
@@ -148,20 +120,20 @@ async function isDuplicateCompanyInDb(companyNorm: string): Promise<boolean> {
   if (!companyNorm) return false;
   try {
     const db = await getDb();
-    const applications = await db
+    // OPTIMIZATION: Use regex query instead of loading all documents
+    // This uses MongoDB's index if available and is much faster
+    const count = await db
       .collection(collections.applications)
-      .find({ "associatedJob.company": { $exists: true } })
-      .toArray();
-    
-    for (const app of applications) {
-      const appData = app as { associatedJob?: { company?: string } };
-      const storedCompany = normalizeCompany(String(appData.associatedJob?.company ?? ""));
-      if (storedCompany === companyNorm) return true;
-    }
-  } catch {
-    // skip on error
+      .countDocuments({
+        "associatedJob.company": { 
+          $regex: new RegExp(`^${companyNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') 
+        }
+      });
+    return count > 0;
+  } catch (err) {
+    console.error("Error checking duplicate company in DB:", err);
+    return false;
   }
-  return false;
 }
 
 /** Returns true if any existing file has the same company AND same profileId (duplicate job). */
@@ -243,20 +215,25 @@ export async function POST(request: Request) {
     }
 
     // Check for duplicate company in both JSON files and database
+    // OPTIMIZATION: Skip expensive duplicate check if skipDuplicateCheck flag is set
+    const skipDuplicateCheck = payload.skipDuplicateCheck === true;
     let duplicateCompany = false;
-    try {
-      const duplicateInFiles = await isDuplicateCompanyInStore(storageDir, companyNorm);
-      const duplicateInDb = await isDuplicateCompanyInDb(companyNorm);
-      duplicateCompany = duplicateInFiles || duplicateInDb;
-    } catch {
-      // proceed without duplicate flag
-    }
     
-    if (duplicateCompany) {
-      return NextResponse.json(
-        { error: `A job for company "${company}" already exists. Please check your saved applications or JSON files.` },
-        { status: 409 }
-      );
+    if (!skipDuplicateCheck) {
+      try {
+        const duplicateInFiles = await isDuplicateCompanyInStore(storageDir, companyNorm);
+        const duplicateInDb = await isDuplicateCompanyInDb(companyNorm);
+        duplicateCompany = duplicateInFiles || duplicateInDb;
+      } catch {
+        // proceed without duplicate flag
+      }
+      
+      if (duplicateCompany) {
+        return NextResponse.json(
+          { error: `A job for company "${company}" already exists. Please check your saved applications or JSON files.` },
+          { status: 409 }
+        );
+      }
     }
 
     const timestamp = Date.now();
