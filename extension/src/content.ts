@@ -257,25 +257,90 @@ function innerTextTrim(el: Element | null | undefined): string {
 
 /** DOM scrape for jobright.ai job detail pages (selectors match their current layout). */
 function extractJobrightJobFromDom(): { company: string; title: string; description: string; link: string; salary: string } {
-  const company = innerTextTrim(document.querySelector("h2 span"));
-  const title = innerTextTrim(document.querySelector("h1"));
+  // Filter function to avoid promotional content
+  const isPromoContent = (text: string): boolean => {
+    const promoKeywords = ['up next', 'deep dive', 'save my spot', 'register', 'webinar', 'event'];
+    return promoKeywords.some(keyword => text.toLowerCase().includes(keyword));
+  };
+
+  // Extract company - try multiple strategies
+  let company = "";
+  const companySelectors = [
+    "h2 span",
+    '[class*="company-name"]',
+    'h2[class*="company"]',
+    'div[class*="company"] h2',
+  ];
+  for (const selector of companySelectors) {
+    const text = innerTextTrim(document.querySelector(selector));
+    if (text && !isPromoContent(text) && text.length < 100 && text.length > 1) {
+      company = text.replace(/·.*$/, '').trim(); // Remove "· 5 hours ago" suffix
+      break;
+    }
+  }
+
+  // Extract title - filter out promo content
+  let title = "";
+  const titleElements = Array.from(document.querySelectorAll("h1"));
+  for (const el of titleElements) {
+    const text = innerTextTrim(el);
+    if (text && !isPromoContent(text) && text.length > 5 && text.length < 200) {
+      title = text;
+      break;
+    }
+  }
+
+  // Extract description sections
   const companySummary = innerTextTrim(document.querySelector('div[class^="index_company-summary"]'));
-  const sections = document.querySelectorAll("section");
-  const responsibilities = innerTextTrim(sections[3]);
+  
+  // Find sections with actual job content (not promo)
+  const sections = Array.from(document.querySelectorAll("section"));
+  const contentSections = sections.filter(section => {
+    const text = innerTextTrim(section);
+    return text.length > 50 && !isPromoContent(text);
+  });
+  
+  const responsibilities = contentSections.length > 0 ? innerTextTrim(contentSections[0]) : "";
   const qualification = innerTextTrim(document.querySelector("section #skills-section"));
-  const linkEl = document.querySelector('a[class^="index_origin"]') as HTMLAnchorElement | null;
-  const link = linkEl?.href?.trim() ?? "";
+
+  // Extract apply link - try multiple strategies
+  let link = "";
+  const linkSelectors = [
+    'a[class^="index_origin"]',
+    'a:has-text("Apply on Employer Site")',
+    'a[href*="apply"]',
+    'button:has-text("APPLY NOW")',
+  ];
+  for (const selector of linkSelectors) {
+    try {
+      const linkEl = document.querySelector(selector) as HTMLAnchorElement | null;
+      if (linkEl?.href && !linkEl.href.includes('jobright.ai')) {
+        link = linkEl.href.trim();
+        break;
+      }
+    } catch {
+      continue;
+    }
+  }
 
   // Extract salary/compensation
   let salary = "";
   try {
-    const salaryElements = document.querySelectorAll(
-      "span, div"
-    );
+    const salaryElements = document.querySelectorAll("span, div");
     for (const el of Array.from(salaryElements)) {
       const text = innerTextTrim(el);
       if (text && (text.includes('$') && (text.includes('/yr') || text.includes('/hr') || text.includes('K') || text.match(/\d{2,3},?\d{3}/))) && text.length < 100) {
         salary = text;
+        break;
+      }
+    }
+    
+    // Also look for experience/seniority info
+    const infoElements = document.querySelectorAll('[class*="position"], [class*="info"], span, div');
+    for (const el of Array.from(infoElements)) {
+      const text = innerTextTrim(el);
+      if (text && (text.includes('years exp') || text.includes('Level') || text.match(/\d+\+?\s*years/i)) && text.length < 150) {
+        salary = salary ? `${salary}\n${text}` : text;
         break;
       }
     }
@@ -285,6 +350,16 @@ function extractJobrightJobFromDom(): { company: string; title: string; descript
 
   const parts = [companySummary, responsibilities, qualification].filter((p) => p.length > 0);
   const description = parts.join("\n\n");
+
+  // Log warning if critical fields are missing
+  if (!company || !title || description.length < 50) {
+    console.warn("[JobRight Scraper] Incomplete extraction:", { 
+      company: company || "(empty)", 
+      title: title || "(empty)", 
+      descriptionLength: description.length,
+      link: link || "(empty)"
+    });
+  }
 
   return { company, title, description, link, salary };
 }
