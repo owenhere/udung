@@ -86,52 +86,25 @@ async function appendToGoogleSheet(
   });
 }
 
-/** Returns true if any existing file has the same company (normalized). */
-async function isDuplicateCompanyInStore(storageDir: string, companyNorm: string): Promise<boolean> {
-  if (!companyNorm) return false;
-  
-  // OPTIMIZATION: Only check active storage directory (data/job-json)
-  // Skip expensive scan of all historical data/job/* folders
-  try {
-    const entries = await fs.readdir(storageDir, { withFileTypes: true });
-    for (const e of entries) {
-      if (!e.isFile() || !e.name.endsWith(".json")) continue;
-      try {
-        const raw = await fs.readFile(path.join(storageDir, e.name), "utf8");
-        const data = JSON.parse(raw) as { company?: string };
-        const stored = normalizeCompany(String(data.company ?? ""));
-        if (stored === companyNorm) return true;
-      } catch {
-        // skip unreadable/invalid files
-      }
-    }
-  } catch {
-    // dir may not exist yet
-  }
-  
-  // NOTE: Removed expensive scan of data/job directory for performance
-  // If you need to check processed jobs, use the database check instead
-  
-  return false;
-}
-
-/** Returns true if any application in DB has the same company (normalized). */
-async function isDuplicateCompanyInDb(companyNorm: string): Promise<boolean> {
-  if (!companyNorm) return false;
+/** Returns true if any application in DB has the same company AND profileId. */
+async function isDuplicateJobInDb(
+  companyNorm: string,
+  profileIdNorm: string
+): Promise<boolean> {
+  if (!companyNorm || !profileIdNorm) return false;
   try {
     const db = await getDb();
-    // OPTIMIZATION: Use regex query instead of loading all documents
-    // This uses MongoDB's index if available and is much faster
     const count = await db
       .collection(collections.applications)
       .countDocuments({
         "associatedJob.company": { 
           $regex: new RegExp(`^${companyNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') 
-        }
+        },
+        profileId: profileIdNorm
       });
     return count > 0;
   } catch (err) {
-    console.error("Error checking duplicate company in DB:", err);
+    console.error("Error checking duplicate job in DB:", err);
     return false;
   }
 }
@@ -201,36 +174,24 @@ export async function POST(request: Request) {
     await ensureDir(storageDir);
 
     const profileIdNorm = profileId.trim();
-    let duplicateJob = false;
-    try {
-      duplicateJob = await isDuplicateJobInStore(storageDir, companyNorm, profileIdNorm);
-    } catch {
-      // proceed
-    }
-    if (duplicateJob) {
-      return NextResponse.json(
-        { error: "A job for this company and profile already exists in storage." },
-        { status: 409 }
-      );
-    }
-
-    // Check for duplicate company in both JSON files and database
+    
+    // Check for duplicate job (company + profileId) in both JSON files and database
     // OPTIMIZATION: Skip expensive duplicate check if skipDuplicateCheck flag is set
     const skipDuplicateCheck = payload.skipDuplicateCheck === true;
-    let duplicateCompany = false;
     
     if (!skipDuplicateCheck) {
+      let duplicateJob = false;
       try {
-        const duplicateInFiles = await isDuplicateCompanyInStore(storageDir, companyNorm);
-        const duplicateInDb = await isDuplicateCompanyInDb(companyNorm);
-        duplicateCompany = duplicateInFiles || duplicateInDb;
+        const duplicateInFiles = await isDuplicateJobInStore(storageDir, companyNorm, profileIdNorm);
+        const duplicateInDb = await isDuplicateJobInDb(companyNorm, profileIdNorm);
+        duplicateJob = duplicateInFiles || duplicateInDb;
       } catch {
         // proceed without duplicate flag
       }
       
-      if (duplicateCompany) {
+      if (duplicateJob) {
         return NextResponse.json(
-          { error: `A job for company "${company}" already exists. Please check your saved applications or JSON files.` },
+          { error: `A job for company "${company}" with this profile already exists. Please check your saved applications or JSON files.` },
           { status: 409 }
         );
       }
