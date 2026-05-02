@@ -93,6 +93,9 @@ async function isDuplicateJobInDb(
 ): Promise<boolean> {
   if (!companyNorm || !profileIdNorm) return false;
   try {
+    // profileIdNorm should be a valid ObjectId string
+    if (!ObjectId.isValid(profileIdNorm)) return false;
+    
     const db = await getDb();
     const count = await db
       .collection(collections.applications)
@@ -100,7 +103,7 @@ async function isDuplicateJobInDb(
         "associatedJob.company": { 
           $regex: new RegExp(`^${companyNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') 
         },
-        profileId: profileIdNorm
+        associatedProfile: new ObjectId(profileIdNorm)
       });
     return count > 0;
   } catch (err) {
