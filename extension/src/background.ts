@@ -264,7 +264,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
                   profileId: profileId || undefined,
                   templateId: templateId || undefined,
                   skipGoogleSheet: true,
-                  skipDuplicateCheck: true, // Skip expensive duplicate check for bulk operations
                 }),
               });
 

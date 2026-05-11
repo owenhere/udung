@@ -119,6 +119,8 @@ async function isDuplicateJobInStore(
   profileIdNorm: string
 ): Promise<boolean> {
   if (!companyNorm || !profileIdNorm) return false;
+  
+  // Check active storage directory (data/job-json)
   try {
     const entries = await fs.readdir(storageDir, { withFileTypes: true });
     for (const e of entries) {
@@ -136,6 +138,40 @@ async function isDuplicateJobInStore(
   } catch {
     // dir may not exist yet
   }
+  
+  // Also check processed jobs directory (data/job)
+  const processedJobDir = process.env.IMPORT_PROCESSED_JOB_DIR || "data/job";
+  const processedDir = path.isAbsolute(processedJobDir)
+    ? processedJobDir
+    : path.join(process.cwd(), processedJobDir);
+  
+  try {
+    const dateFolders = await fs.readdir(processedDir, { withFileTypes: true });
+    for (const folder of dateFolders) {
+      if (!folder.isDirectory()) continue;
+      try {
+        const folderPath = path.join(processedDir, folder.name);
+        const files = await fs.readdir(folderPath, { withFileTypes: true });
+        for (const file of files) {
+          if (!file.isFile() || !file.name.endsWith(".json")) continue;
+          try {
+            const raw = await fs.readFile(path.join(folderPath, file.name), "utf8");
+            const data = JSON.parse(raw) as { company?: string; profileId?: string };
+            const storedCompany = normalizeCompany(String(data.company ?? ""));
+            const storedProfileId = String(data.profileId ?? "").trim();
+            if (storedCompany === companyNorm && storedProfileId === profileIdNorm) return true;
+          } catch {
+            // skip unreadable/invalid files
+          }
+        }
+      } catch {
+        // skip unreadable folders
+      }
+    }
+  } catch {
+    // processed dir may not exist
+  }
+  
   return false;
 }
 
