@@ -1,0 +1,19 @@
+# MongoDB
+MONGODB_URI=mongodb://owen:Forever.410@ac-bx2xvyk-shard-00-00.c7lwigu.mongodb.net:27017,ac-bx2xvyk-shard-00-01.c7lwigu.mongodb.net:27017,ac-bx2xvyk-shard-00-02.c7lwigu.mongodb.net:27017/resume-generator?ssl=true&replicaSet=atlas-2ntck5-shard-0&authSource=admin&retryWrites=true&w=majority
+MONGODB_DB_NAME=resume-generator
+
+# NextAuth
+NEXTAUTH_URL=http://localhost:3000
+NEXTAUTH_SECRET="swxO2Ep4wB59ee0ari6b8CtwU3QR6amyjIeDjOFdHPE="
+AUTH_SECRET="swxO2Ep4wB59ee0ari6b8CtwU3QR6amyjIeDjOFdHPE="
+
+# OpenAI (for generate-resume)
+OPENAI_API_KEY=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
+
+# Extension store: directory for JSON files (relative to project root or absolute path)
+EXTENSION_STORAGE_DIR=data/job-json
+
+# Extension store: Google Sheet (optional). Add header row in Sheet1: Timestamp | Company | Title | Link | About | JD | JSON
+GOOGLE_SHEET_ID=1bOyP6cc_0buNRkzrYvQw7sxjD192pnJ3nmDNzEG4Vhg
+# Path to service account JSON file (relative to project root or absolute)
+GOOGLE_APPLICATION_CREDENTIALS=./keys/service-account-key.json
