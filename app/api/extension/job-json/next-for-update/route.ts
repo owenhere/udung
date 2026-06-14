@@ -15,7 +15,7 @@ type NextPayload = {
   error?: string;
 };
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user?.email) {
@@ -23,6 +23,14 @@ export async function GET() {
     }
 
     const storageDir = await ensureExtensionStorageDirExists();
+    const requestUrl = new URL(request.url);
+    const excludeStoredAtParam = requestUrl.searchParams.get("excludeStoredAt") || "";
+    const excludedStoredAt = new Set(
+      excludeStoredAtParam
+        .split(",")
+        .map((v) => v.trim())
+        .filter(Boolean)
+    );
     const files = await listTopLevelJsonFiles(storageDir);
 
     const pending: Array<{ filePath: string; data: Record<string, unknown> }> = [];
@@ -31,6 +39,10 @@ export async function GET() {
         console.log("Checking file for update:", filePath);
         const raw = await fs.readFile(filePath, "utf8");
         const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const storedAt = typeof parsed._storedAt === "string" ? parsed._storedAt.trim() : "";
+        if (storedAt && excludedStoredAt.has(storedAt)) {
+          continue;
+        }
         if (needsUpdateForJD(parsed)) {
           pending.push({ filePath, data: parsed });
         }

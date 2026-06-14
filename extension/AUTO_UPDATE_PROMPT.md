@@ -56,6 +56,20 @@ Assign each JD signal a priority score from 1-5 based on:
 Update budget should be allocated in descending score order.
 Do not spend updates on score 1-2 signals while score 4-5 signals remain weak.
 
+RECENCY COVERAGE RULE (CRITICAL):
+
+If a required JD technology appears only in roles older than the most recent 2 positions,
+classify it as Weak Match rather than Strong Match.
+
+For any Weak Match technology that is a top-priority JD requirement,
+add explicit and credible coverage in the summary and/or one of the most recent 2 roles.
+
+Example:
+- JD requires .NET.
+- Resume contains .NET only in roles from 5+ years ago.
+- Result: Weak Match.
+- Add modern .NET cloud-service experience to recent roles when consistent with profile.
+
 GAP ANALYSIS RULE (CRITICAL):
 Before generating updates:
 - Extract the top 10 JD signals with priority scores.

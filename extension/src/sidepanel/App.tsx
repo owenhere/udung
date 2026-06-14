@@ -620,6 +620,12 @@ export default function App() {
     return response as Record<string, unknown>;
   }, []);
 
+  const buildNextPathWithExclusions = useCallback((basePath: string, excludedStoredAt: Set<string>) => {
+    if (excludedStoredAt.size === 0) return basePath;
+    const param = encodeURIComponent(Array.from(excludedStoredAt).join(","));
+    return `${basePath}${basePath.includes("?") ? "&" : "?"}excludeStoredAt=${param}`;
+  }, []);
+
   const getChatGptTab = useCallback(async (): Promise<chrome.tabs.Tab | null> => {
     const tabs = await chrome.tabs.query({});
     const match = tabs.find((t) => {
@@ -658,6 +664,7 @@ export default function App() {
     const delayBeforePoll = Math.max(0, Number.parseInt(autoDelayBeforePollMs, 10) || 2000);
     const delayAfterDone = Math.max(0, Number.parseInt(autoDelayAfterDoneMs, 10) || 1200);
     let processedInCurrentChat = 0;
+    const failedStoredAt = new Set<string>();
 
     try {
       let tab = await getChatGptTab();
@@ -698,7 +705,7 @@ export default function App() {
         }
 
         setAutoStatus("Fetching next JSON...");
-        const nextRes = await fetchWithAuth(nextPath);
+        const nextRes = await fetchWithAuth(buildNextPathWithExclusions(nextPath, failedStoredAt));
         const nextData = (await nextRes.json()) as AutoNextResponse;
         if (!nextRes.ok || !nextData.success) {
           throw new Error(nextData.error || "Failed to fetch next JSON data.");
@@ -711,58 +718,71 @@ export default function App() {
           break;
         }
 
-        if (processedInCurrentChat === 0 || processedInCurrentChat >= batchSize) {
-          setAutoStatus("Creating new chat...");
-          const newChatRes = (await sendMessageToTab(tab.id, {
-            action: "chatgptNewChat",
-            initialPrompt: autoInitialPrompt,
-            delayMsAfterCreate: 1500,
-            timeoutMs: 90000,
-          })) as { ok: boolean; error?: string };
-          if (!newChatRes.ok) throw new Error(newChatRes.error || "Failed to create new chat.");
-          processedInCurrentChat = 0;
-        }
+        const currentStoredAt =
+          typeof (nextData.data as { _storedAt?: unknown })._storedAt === "string"
+            ? ((nextData.data as { _storedAt?: string })._storedAt || "").trim()
+            : "";
 
-        const jsonText = JSON.stringify(nextData.data);
-        setAutoCurrentJsonPreview(jsonText.slice(0, 300));
-        setAutoStatus("Sending JSON to ChatGPT...");
+        try {
+          if (processedInCurrentChat === 0 || processedInCurrentChat >= batchSize) {
+            setAutoStatus("Creating new chat...");
+            const newChatRes = (await sendMessageToTab(tab.id, {
+              action: "chatgptNewChat",
+              initialPrompt: autoInitialPrompt,
+              delayMsAfterCreate: 1500,
+              timeoutMs: 90000,
+            })) as { ok: boolean; error?: string };
+            if (!newChatRes.ok) throw new Error(newChatRes.error || "Failed to create new chat.");
+            processedInCurrentChat = 0;
+          }
 
-        const submitRes = (await sendMessageToTab(tab.id, {
-          action: "chatgptSubmitPrompt",
-          prompt: jsonText,
-          delayMsBeforePoll: delayBeforePoll,
-          delayMsAfterDone: delayAfterDone,
-          timeoutMs: 240000,
-        })) as { ok: boolean; code?: string; error?: string };
+          const jsonText = JSON.stringify(nextData.data);
+          setAutoCurrentJsonPreview(jsonText.slice(0, 300));
+          setAutoStatus("Sending JSON to ChatGPT...");
 
-        if (!submitRes.ok) throw new Error(submitRes.error || "Failed to submit prompt.");
+          const submitRes = (await sendMessageToTab(tab.id, {
+            action: "chatgptSubmitPrompt",
+            prompt: jsonText,
+            delayMsBeforePoll: delayBeforePoll,
+            delayMsAfterDone: delayAfterDone,
+            timeoutMs: 600000,
+          })) as { ok: boolean; code?: string; error?: string };
 
-        const codeText = (submitRes.code || "").trim();
-        setAutoLastCodePreview(codeText.slice(0, 300));
-        if (!codeText) {
-          setAutoStatus("No code returned, skipping update...");
-          await new Promise((resolve) => setTimeout(resolve, 500));
+          if (!submitRes.ok) throw new Error(submitRes.error || "Failed to submit prompt.");
+
+          const codeText = (submitRes.code || "").trim();
+          setAutoLastCodePreview(codeText.slice(0, 300));
+          if (!codeText) {
+            setAutoStatus("No code returned, skipping update...");
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            continue;
+          }
+
+          setAutoStatus("Updating server...");
+          const updateRes = await fetchWithAuth(updatePath, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              json: jsonText,
+              data: nextData.data,
+              code: codeText,
+            }),
+          });
+          const updateData = (await updateRes.json()) as AutoUpdateResponse;
+          if (!updateRes.ok || !updateData.success) {
+            throw new Error(updateData.error || "Failed to update processed JSON.");
+          }
+
+          processedInCurrentChat += 1;
+          setAutoProcessed((value) => value + 1);
+          setAutoStatus("Processed one JSON");
+        } catch (itemErr) {
+          const itemErrorMessage = itemErr instanceof Error ? itemErr.message : "Failed to process item.";
+          if (currentStoredAt) failedStoredAt.add(currentStoredAt);
+          setAutoLastError(itemErrorMessage);
+          setAutoStatus("Skipped one failed JSON and continuing...");
           continue;
         }
-
-        setAutoStatus("Updating server...");
-        const updateRes = await fetchWithAuth(updatePath, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            json: jsonText,
-            data: nextData.data,
-            code: codeText,
-          }),
-        });
-        const updateData = (await updateRes.json()) as AutoUpdateResponse;
-        if (!updateRes.ok || !updateData.success) {
-          throw new Error(updateData.error || "Failed to update processed JSON.");
-        }
-
-        processedInCurrentChat += 1;
-        setAutoProcessed((value) => value + 1);
-        setAutoStatus("Processed one JSON");
       }
     } catch (err) {
       setAutoLastError(err instanceof Error ? err.message : "Auto run failed");
@@ -778,6 +798,7 @@ export default function App() {
     autoInitialPrompt,
     autoNextPath,
     autoUpdatePath,
+    buildNextPathWithExclusions,
     getChatGptTab,
     sendMessageToTab,
   ]);
@@ -805,6 +826,7 @@ export default function App() {
     const delayBeforePoll = Math.max(0, Number.parseInt(autoUpdateDelayBeforePollMs, 10) || 2000);
     const delayAfterDone = Math.max(0, Number.parseInt(autoUpdateDelayAfterDoneMs, 10) || 1200);
     let processedInCurrentChat = 0;
+    const failedStoredAt = new Set<string>();
 
     try {
       let tab = await getChatGptTab();
@@ -845,7 +867,7 @@ export default function App() {
         }
 
         setAutoUpdateStatus("Fetching next JSON for update...");
-        const nextRes = await fetchWithAuth(nextPath);
+        const nextRes = await fetchWithAuth(buildNextPathWithExclusions(nextPath, failedStoredAt));
         const nextData = (await nextRes.json()) as AutoNextResponse;
         if (!nextRes.ok || !nextData.success) {
           throw new Error(nextData.error || "Failed to fetch next JSON data for update.");
@@ -858,58 +880,71 @@ export default function App() {
           break;
         }
 
-        if (processedInCurrentChat === 0 || processedInCurrentChat >= batchSize) {
-          setAutoUpdateStatus("Creating new chat...");
-          const newChatRes = (await sendMessageToTab(tab.id, {
-            action: "chatgptNewChat",
-            initialPrompt: autoUpdatePrompt,
-            delayMsAfterCreate: 1500,
-            timeoutMs: 90000,
-          })) as { ok: boolean; error?: string };
-          if (!newChatRes.ok) throw new Error(newChatRes.error || "Failed to create new chat.");
-          processedInCurrentChat = 0;
-        }
+        const currentStoredAt =
+          typeof (nextData.data as { _storedAt?: unknown })._storedAt === "string"
+            ? ((nextData.data as { _storedAt?: string })._storedAt || "").trim()
+            : "";
 
-        const jsonText = JSON.stringify(nextData.data);
-        setAutoUpdateCurrentJsonPreview(jsonText.slice(0, 300));
-        setAutoUpdateStatus("Sending JSON to ChatGPT...");
+        try {
+          if (processedInCurrentChat === 0 || processedInCurrentChat >= batchSize) {
+            setAutoUpdateStatus("Creating new chat...");
+            const newChatRes = (await sendMessageToTab(tab.id, {
+              action: "chatgptNewChat",
+              initialPrompt: autoUpdatePrompt,
+              delayMsAfterCreate: 1500,
+              timeoutMs: 90000,
+            })) as { ok: boolean; error?: string };
+            if (!newChatRes.ok) throw new Error(newChatRes.error || "Failed to create new chat.");
+            processedInCurrentChat = 0;
+          }
 
-        const submitRes = (await sendMessageToTab(tab.id, {
-          action: "chatgptSubmitPrompt",
-          prompt: jsonText,
-          delayMsBeforePoll: delayBeforePoll,
-          delayMsAfterDone: delayAfterDone,
-          timeoutMs: 240000,
-        })) as { ok: boolean; code?: string; error?: string };
+          const jsonText = JSON.stringify(nextData.data);
+          setAutoUpdateCurrentJsonPreview(jsonText.slice(0, 300));
+          setAutoUpdateStatus("Sending JSON to ChatGPT...");
 
-        if (!submitRes.ok) throw new Error(submitRes.error || "Failed to submit prompt.");
+          const submitRes = (await sendMessageToTab(tab.id, {
+            action: "chatgptSubmitPrompt",
+            prompt: jsonText,
+            delayMsBeforePoll: delayBeforePoll,
+            delayMsAfterDone: delayAfterDone,
+            timeoutMs: 600000,
+          })) as { ok: boolean; code?: string; error?: string };
 
-        const updatesText = (submitRes.code || "").trim();
-        setAutoUpdateLastUpdatesPreview(updatesText.slice(0, 300));
-        if (!updatesText) {
-          setAutoUpdateStatus("No updates returned, skipping...");
-          await new Promise((resolve) => setTimeout(resolve, 500));
+          if (!submitRes.ok) throw new Error(submitRes.error || "Failed to submit prompt.");
+
+          const updatesText = (submitRes.code || "").trim();
+          setAutoUpdateLastUpdatesPreview(updatesText.slice(0, 300));
+          if (!updatesText) {
+            setAutoUpdateStatus("No updates returned, skipping...");
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            continue;
+          }
+
+          setAutoUpdateStatus("Applying updates to server...");
+          const updateRes = await fetchWithAuth(applyPath, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              json: jsonText,
+              data: nextData.data,
+              updates: updatesText,
+            }),
+          });
+          const updateData = (await updateRes.json()) as AutoUpdateResponse;
+          if (!updateRes.ok || !updateData.success) {
+            throw new Error(updateData.error || "Failed to apply updates.");
+          }
+
+          processedInCurrentChat += 1;
+          setAutoUpdateProcessed((value) => value + 1);
+          setAutoUpdateStatus("Processed one JSON");
+        } catch (itemErr) {
+          const itemErrorMessage = itemErr instanceof Error ? itemErr.message : "Failed to process item.";
+          if (currentStoredAt) failedStoredAt.add(currentStoredAt);
+          setAutoUpdateLastError(itemErrorMessage);
+          setAutoUpdateStatus("Skipped one failed JSON and continuing...");
           continue;
         }
-
-        setAutoUpdateStatus("Applying updates to server...");
-        const updateRes = await fetchWithAuth(applyPath, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            json: jsonText,
-            data: nextData.data,
-            updates: updatesText,
-          }),
-        });
-        const updateData = (await updateRes.json()) as AutoUpdateResponse;
-        if (!updateRes.ok || !updateData.success) {
-          throw new Error(updateData.error || "Failed to apply updates.");
-        }
-
-        processedInCurrentChat += 1;
-        setAutoUpdateProcessed((value) => value + 1);
-        setAutoUpdateStatus("Processed one JSON");
       }
     } catch (err) {
       setAutoUpdateLastError(err instanceof Error ? err.message : "Auto update failed");
@@ -925,6 +960,7 @@ export default function App() {
     autoUpdatePrompt,
     autoUpdateNextPath,
     autoUpdateApplyPath,
+    buildNextPathWithExclusions,
     getChatGptTab,
     sendMessageToTab,
   ]);
