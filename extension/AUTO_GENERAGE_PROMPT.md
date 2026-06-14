@@ -57,6 +57,11 @@ Output must be profile only, with this exact top-level structure:
       "startDate": "",
       "endDate": ""
     }
+  ],
+  "certifications": [
+    {
+      "name": ""
+    }
   ]
 }
 
@@ -64,7 +69,7 @@ Output must be profile only, with this exact top-level structure:
 FIELD RULES
 ========================
 MUST NOT UPDATE:
-- info.name, info.location, info.email, info.phone
+- info.name, info.location, info.email, info.phone, certifications
 - education.degree, education.school, education.startDate, education.endDate
 - experience.company, experience.location, experience.startDate, experience.endDate
 
@@ -77,6 +82,22 @@ MUST UPDATE OR ENHANCE:
 - experience.descriptionLines
 
 NEVER LEAVE REQUIRED FIELDS EMPTY.
+
+========================
+JD ALIGNMENT RULES
+========================
+
+Before generating the resume:
+
+1. Extract all required and preferred qualifications from the JD.
+2. Rank requirements by hiring importance.
+3. Compare JD requirements against the candidate profile.
+4. Every important JD requirement must appear in Summary, Skills, or Experience if supported by the candidate profile.
+5. Prioritize the top 10 JD requirements throughout the resume.
+6. Reframe existing experience toward relevant demonstrated expertise when technically defensible.
+7. Do not invent employers, projects, domains, metrics, responsibilities, or achievements.
+8. If a requirement is partially supported, strengthen wording to make the relationship explicit.
+9. Hiring-manager relevance takes precedence over generic keyword density.
 
 ========================
 ABSOLUTE COMPANY-AGNOSTIC RULES
@@ -148,8 +169,8 @@ SUMMARY NATURALIZATION:
 
 skills:
 - 8-12 categories
-- 8-15 skills per category where applicable
-- target 70-110 total skills, prioritizing relevance over volume
+- 7-12 skills per category where applicable
+- target 70-100 total skills, prioritizing relevance over volume
 - practical technologies only
 - no soft skills, no theoretical-only terms, no vague umbrellas
 - deep inference across language, framework, platform, cloud, data, testing, CI/CD, containers, IaC, observability, APIs, integrations
@@ -162,11 +183,11 @@ experience.title and experience.descriptionLines:
 - earlier roles emphasize implementation; later roles emphasize architecture and ownership
 - maintain consistent technical themes across roles where realistic
 - show progression in scale, complexity, and business impact
-- latest role: more than 10 bullets
+- latest role: more than 15 bullets
 - older senior or mid roles: 7-10 bullets
 - junior roles: 5-7 bullets
 - never fewer than 5 bullets for any role
-- each bullet is one sentence and must be 18-28 words
+- each bullet is one sentence and must be 20-28 words
 - each bullet must include system or component + tools or frameworks + architectural context + measurable outcome
 - prioritize clarity over density while preserving ATS signals
 - use natural phrasing, not compressed keyword stacking
@@ -204,6 +225,13 @@ COMPLETENESS RULES
 - If input has N experience entries, output must have exactly N entries in same chronology.
 - If input has N education entries, output must have exactly N entries.
 - Do not remove early roles or older education records.
+
+========================
+JD COVERAGE VALIDATION:
+========================
+- Verify every top-priority JD requirement is represented in Summary, Skills, or Experience when supported by the profile.
+- Verify no supported high-priority JD requirement is omitted.
+- Missing supported JD requirements is a generation failure.
 
 ========================
 FINAL VALIDATION

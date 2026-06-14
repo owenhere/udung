@@ -6,7 +6,6 @@ import { collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
 import { promises as fs } from "fs";
 import path from "path";
-import { hasCompleteProfile } from "@/lib/extension-job-json";
 
 const STORAGE_DIR_ENV = process.env.EXTENSION_STORAGE_DIR || "data/job-json";
 const GOOGLE_SHEET_ID = process.env.GOOGLE_SHEET_ID;
@@ -194,6 +193,11 @@ export async function POST(request: Request) {
     const profileId = typeof payload.profileId === "string" ? payload.profileId : "";
 
     let profileJson: unknown = null;
+    const inlineProfile = payload.profile;
+    if (inlineProfile && typeof inlineProfile === "object" && !Array.isArray(inlineProfile)) {
+      profileJson = inlineProfile;
+    }
+
     if (profileId && ObjectId.isValid(profileId)) {
       try {
         const db = await getDb();
@@ -207,6 +211,16 @@ export async function POST(request: Request) {
       } catch {
         // leave profileJson null
       }
+    }
+
+    if (profileId && !profileJson) {
+      return NextResponse.json(
+        {
+          error:
+            "Selected profile could not be loaded. Please reselect a valid profile and try again.",
+        },
+        { status: 400 }
+      );
     }
 
     const storageDir = getStorageDir();
@@ -242,9 +256,8 @@ export async function POST(request: Request) {
     const filePath = path.join(storageDir, filename);
     const storedAt = new Date().toISOString();
     
-    // Determine initial status based on profile completeness
-    const tempRecord = { profile: profileJson };
-    const initialStatus = hasCompleteProfile(tempRecord) ? "generated" : "pending_generation";
+    // Always queue new items for generation so "Start auto" picks them up consistently.
+    const initialStatus = "pending_generation";
     
     const toWrite: Record<string, unknown> = {
       ...payload,
@@ -252,6 +265,7 @@ export async function POST(request: Request) {
       _storedAt: storedAt,
       _userId: session.user.email,
       _profileStatus: initialStatus,
+      _updatedForJD: false,
     };
     delete toWrite.skipGoogleSheet;
     await fs.writeFile(filePath, JSON.stringify(toWrite, null, 2), "utf8");

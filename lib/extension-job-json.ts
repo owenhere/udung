@@ -63,18 +63,11 @@ export function hasCompleteProfile(record: Record<string, unknown>): boolean {
 export function needsUpdateForJD(record: Record<string, unknown>): boolean {
   const status = typeof record._profileStatus === "string" ? record._profileStatus : "";
   console.log("Checking record for JD update, current status:", status);
-  
-  // If status exists, use it
-  if (status) {
-    // Only pick up jobs that are "generated" AND haven't been updated yet
-    return status === "generated" && !record._updatedForJD;
-  }
-  
-  // Fallback for old files without _profileStatus
-  // Check if profile is complete but not yet updated for specific JD
+
+  // Update flow is independent from generation status.
+  // Any complete profile that has not yet been JD-updated is eligible.
   if (!hasCompleteProfile(record)) return false;
-  
-  // Check if it already has been updated
+
   const updatedForJD = record._updatedForJD;
   return !updatedForJD;
 }

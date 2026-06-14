@@ -160,6 +160,198 @@ function findAndUpdateExperience(
   });
 }
 
+function asStringArray(value: unknown): string[] {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+function mergeUniqueStrings(base: string[], incoming: string[]): string[] {
+  const seen = new Set(base.map((item) => normalizeString(item)));
+  const result = [...base];
+  for (const item of incoming) {
+    const key = normalizeString(item);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push(item);
+  }
+  return result;
+}
+
+function findExperienceIndexByTarget(
+  experienceArray: unknown[],
+  target: Record<string, unknown>
+): number {
+  const targetTitle = readString(target.title).toLowerCase();
+  const targetCompany = readString(target.company).toLowerCase();
+
+  let bestIndex = -1;
+  let bestScore = -1;
+
+  experienceArray.forEach((expItem, index) => {
+    if (!isObject(expItem)) return;
+
+    const expTitle = readString(expItem.title).toLowerCase();
+    const expCompany = readString(expItem.company).toLowerCase();
+
+    let score = 0;
+    if (targetTitle && expTitle && targetTitle === expTitle) score += 2;
+    if (targetCompany && expCompany && targetCompany === expCompany) score += 2;
+    if (targetTitle && expTitle && expTitle.includes(targetTitle)) score += 1;
+    if (targetCompany && expCompany && expCompany.includes(targetCompany)) score += 1;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestIndex = index;
+    }
+  });
+
+  if (bestScore <= 0) {
+    return experienceArray.length > 0 ? 0 : -1;
+  }
+  return bestIndex;
+}
+
+function appendExperienceBullets(
+  currentExperience: unknown,
+  additions: unknown
+): unknown[] {
+  const experienceArray = Array.isArray(currentExperience) ? [...currentExperience] : [];
+  if (!Array.isArray(additions) || additions.length === 0) return experienceArray;
+
+  for (const addItem of additions) {
+    if (!isObject(addItem)) continue;
+
+    const target = isObject(addItem.target) ? addItem.target : addItem;
+    const lines = mergeUniqueStrings(
+      [],
+      asStringArray(addItem.descriptionLines).concat(asStringArray(addItem.description))
+    );
+    if (lines.length === 0) continue;
+
+    const targetIndex = findExperienceIndexByTarget(experienceArray, target);
+    if (targetIndex < 0) continue;
+
+    const targetExp = experienceArray[targetIndex];
+    if (!isObject(targetExp)) continue;
+
+    const currentLines = Array.isArray(targetExp.descriptionLines)
+      ? targetExp.descriptionLines.filter((line): line is string => typeof line === "string")
+      : Array.isArray(targetExp.description)
+      ? targetExp.description.filter((line): line is string => typeof line === "string")
+      : typeof targetExp.description === "string"
+      ? [targetExp.description]
+      : [];
+
+    const merged = mergeUniqueStrings(currentLines, lines);
+    experienceArray[targetIndex] = {
+      ...targetExp,
+      descriptionLines: merged,
+    };
+  }
+
+  return experienceArray;
+}
+
+type SkillAddition = {
+  category: string;
+  skills: string[];
+};
+
+function parseSkillAdditions(additions: unknown): SkillAddition[] {
+  const result: SkillAddition[] = [];
+
+  const pushEntry = (categoryRaw: unknown, skillsRaw: unknown) => {
+    const category = readString(categoryRaw);
+    const skills = mergeUniqueStrings([], asStringArray(skillsRaw));
+    if (!category || skills.length === 0) return;
+    result.push({ category, skills });
+  };
+
+  if (Array.isArray(additions)) {
+    for (const item of additions) {
+      if (!isObject(item)) continue;
+      pushEntry(item.category, item.skills);
+    }
+    return result;
+  }
+
+  if (isObject(additions)) {
+    if ("category" in additions && "skills" in additions) {
+      pushEntry(additions.category, additions.skills);
+      return result;
+    }
+
+    for (const [key, value] of Object.entries(additions)) {
+      pushEntry(key, value);
+    }
+  }
+
+  return result;
+}
+
+function appendSkillsByCategory(currentSkills: unknown, additions: unknown): unknown {
+  const additionsList = parseSkillAdditions(additions);
+  if (additionsList.length === 0) return currentSkills;
+
+  if (Array.isArray(currentSkills)) {
+    const result = [...currentSkills];
+
+    for (const addition of additionsList) {
+      const targetCategory = normalizeString(addition.category);
+      const foundIndex = result.findIndex((item) => {
+        if (!isObject(item)) return false;
+        return normalizeString(readString(item.category)) === targetCategory;
+      });
+
+      if (foundIndex >= 0) {
+        const categoryItem = result[foundIndex];
+        if (!isObject(categoryItem)) continue;
+        const existingSkills = Array.isArray(categoryItem.skills)
+          ? categoryItem.skills.filter((s): s is string => typeof s === "string")
+          : [];
+        result[foundIndex] = {
+          ...categoryItem,
+          skills: mergeUniqueStrings(existingSkills, addition.skills),
+        };
+      } else {
+        result.push({ category: addition.category, skills: addition.skills });
+      }
+    }
+
+    return result;
+  }
+
+  if (isObject(currentSkills)) {
+    const result = { ...currentSkills } as Record<string, unknown>;
+
+    for (const addition of additionsList) {
+      const targetCategory = normalizeString(addition.category);
+      const matchedKey = Object.keys(result).find(
+        (key) => normalizeString(key) === targetCategory
+      );
+      const keyToUse = matchedKey ?? addition.category;
+      const existingSkills = Array.isArray(result[keyToUse])
+        ? (result[keyToUse] as unknown[]).filter((s): s is string => typeof s === "string")
+        : [];
+      result[keyToUse] = mergeUniqueStrings(existingSkills, addition.skills);
+    }
+
+    return result;
+  }
+
+  return additionsList.map((addition) => ({
+    category: addition.category,
+    skills: addition.skills,
+  }));
+}
+
 function applyUpdatesToProfile(
   originalProfile: Record<string, unknown>,
   updates: Record<string, unknown>
@@ -173,6 +365,18 @@ function applyUpdatesToProfile(
 
     // Map "exp" to "experience" field
     const targetKey = key === "exp" ? "experience" : key;
+
+    // Additive experience support
+    if (key === "exp_add" || key === "experience_add" || key === "exps_add") {
+      result.experience = appendExperienceBullets(result.experience, value);
+      continue;
+    }
+
+    // Additive skills support
+    if (key === "skills_add") {
+      result.skills = appendSkillsByCategory(result.skills, value);
+      continue;
+    }
 
     // Handle experience/exp updates specially
     if ((key === "exp" || key === "experience") && Array.isArray(value)) {
