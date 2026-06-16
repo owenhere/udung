@@ -41,13 +41,8 @@ export function hasCompleteProfile(record: Record<string, unknown>): boolean {
   // Check if profile has basic structure
   if (Object.keys(profile).length === 0) return false;
   
-  // Check if it has a title (opposite of hasEmptyProfileTitle)
-  const profileInfo = (profile.info ?? {}) as Record<string, unknown>;
-  const titleInInfo = typeof profileInfo.title === "string" ? profileInfo.title.trim() : "";
-  const titleInProfile = typeof profile.title === "string" ? profile.title.trim() : "";
-  const hasTitle = !!(titleInInfo || titleInProfile);
-  
-  // Check if it has some content: experience (or exp), summary, or skills
+  // For JD update flow, title/summary may be intentionally empty.
+  // Consider profile complete if it has meaningful resume content.
   const exp = profile.exp;
   const experience = profile.experience;
   const summary = typeof profile.summary === "string" ? profile.summary.trim() : "";
@@ -57,7 +52,7 @@ export function hasCompleteProfile(record: Record<string, unknown>): boolean {
   const hasSummary = !!summary;
   const hasSkills = Array.isArray(skills) && skills.length > 0;
   
-  return hasTitle && (hasExp || hasSummary || hasSkills);
+  return hasExp || hasSummary || hasSkills;
 }
 
 export function needsUpdateForJD(record: Record<string, unknown>): boolean {
@@ -88,4 +83,76 @@ export function stripMarkdownCodeFences(raw: string): string {
 
 export function stableStringify(value: unknown): string {
   return JSON.stringify(value);
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asStringLines(value: unknown): string[] {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+/** Keep only descriptionLines on an experience/project entry; remove description. */
+export function normalizeExperienceEntry(entry: Record<string, unknown>): Record<string, unknown> {
+  const normalized = { ...entry };
+  const fromLines = asStringLines(normalized.descriptionLines);
+  const fromDescription = asStringLines(normalized.description);
+
+  if (fromLines.length > 0) {
+    normalized.descriptionLines = fromLines;
+  } else if (fromDescription.length > 0) {
+    normalized.descriptionLines = fromDescription;
+  } else {
+    delete normalized.descriptionLines;
+  }
+
+  delete normalized.description;
+  return normalized;
+}
+
+/** Normalize profile resume fields: exp -> experience, description -> descriptionLines only. */
+export function normalizeProfileExperienceFields(profile: Record<string, unknown>): Record<string, unknown> {
+  const normalized = { ...profile };
+
+  const profileInfo = isObject(normalized.info) ? { ...normalized.info } : null;
+  if (profileInfo) {
+    const titleOnProfile = typeof normalized.title === "string" ? normalized.title.trim() : "";
+    const titleInInfo = typeof profileInfo.title === "string" ? profileInfo.title.trim() : "";
+    if (titleOnProfile && !titleInInfo) {
+      profileInfo.title = normalized.title;
+    } else if (titleInInfo && !titleOnProfile) {
+      normalized.title = profileInfo.title;
+    }
+    normalized.info = profileInfo;
+  }
+
+  if (Array.isArray(normalized.exp)) {
+    if (!Array.isArray(normalized.experience) || normalized.experience.length === 0) {
+      normalized.experience = normalized.exp;
+    }
+    delete normalized.exp;
+  }
+
+  if (Array.isArray(normalized.experience)) {
+    normalized.experience = normalized.experience.map((item) =>
+      isObject(item) ? normalizeExperienceEntry(item) : item
+    );
+  }
+
+  if (Array.isArray(normalized.projects)) {
+    normalized.projects = normalized.projects.map((item) =>
+      isObject(item) ? normalizeExperienceEntry(item) : item
+    );
+  }
+
+  return normalized;
 }

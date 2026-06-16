@@ -5,6 +5,7 @@ import { promises as fs } from "fs";
 import {
   ensureExtensionStorageDirExists,
   listTopLevelJsonFiles,
+  normalizeProfileExperienceFields,
   stableStringify,
   stripMarkdownCodeFences,
 } from "@/lib/extension-job-json";
@@ -21,45 +22,6 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function readString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
-}
-
-function normalizeProfile(profile: Record<string, unknown>): Record<string, unknown> {
-  const normalized = { ...profile };
-  
-  // Convert exp to experience
-  if (Array.isArray(normalized.exp)) {
-    normalized.experience = normalized.exp;
-    delete normalized.exp;
-  }
-  
-  // Normalize experience entries: description → descriptionLines
-  if (Array.isArray(normalized.experience)) {
-    normalized.experience = normalized.experience.map((exp) => {
-      if (!isObject(exp)) return exp;
-      
-      const normalizedExp = { ...exp };
-      
-      // Convert description to descriptionLines
-      if (normalizedExp.description !== undefined) {
-        const desc = normalizedExp.description;
-        
-        // If it's a string, convert to array
-        if (typeof desc === "string") {
-          normalizedExp.descriptionLines = [desc];
-        }
-        // If it's already an array, rename it
-        else if (Array.isArray(desc)) {
-          normalizedExp.descriptionLines = desc;
-        }
-        
-        delete normalizedExp.description;
-      }
-      
-      return normalizedExp;
-    });
-  }
-  
-  return normalized;
 }
 
 function findMatchScore(
@@ -117,7 +79,7 @@ export async function POST(request: Request) {
     }
 
     // Normalize the profile structure
-    const normalizedProfile = normalizeProfile(generatedProfile);
+    const normalizedProfile = normalizeProfileExperienceFields(generatedProfile);
 
     const storageDir = await ensureExtensionStorageDirExists();
     const files = await listTopLevelJsonFiles(storageDir);

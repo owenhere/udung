@@ -26,7 +26,6 @@ export default function ApplicationsPage() {
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchDeleting, setBatchDeleting] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -80,8 +79,7 @@ export default function ApplicationsPage() {
   const profileMap = Object.fromEntries(profiles.map((p) => [p._id, p.profile?.info?.name ?? p._id]));
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
-  const toggleSelect = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -148,19 +146,24 @@ export default function ApplicationsPage() {
     if (selectedIds.size === 0) return;
     if (!confirm(`Delete ${selectedIds.size} selected application(s)?`)) return;
     setBatchDeleting(true);
-    const ids = Array.from(selectedIds);
-    for (const id of ids) {
-      await fetch(`/api/applications/${id}`, { method: "DELETE" });
+    try {
+      const ids = Array.from(selectedIds);
+      const res = await fetch("/api/applications", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids }),
+      });
+      if (res.ok) {
+        setSelectedIds(new Set());
+        refetch();
+      }
+    } finally {
+      setBatchDeleting(false);
     }
-    setSelectedIds(new Set());
-    setBatchMode(false);
-    setBatchDeleting(false);
-    refetch();
   };
 
   const clearSelection = () => {
     setSelectedIds(new Set());
-    setBatchMode(false);
   };
 
   if (!initialFetchDone) {
@@ -178,19 +181,22 @@ export default function ApplicationsPage() {
           Applications
         </h1>
         <div className="flex items-center gap-3">
+          {selectedIds.size > 0 && (
+            <button
+              type="button"
+              onClick={clearSelection}
+              className="rounded-md border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+            >
+              Clear selection ({selectedIds.size})
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => {
-              setBatchMode((b) => !b);
-              if (batchMode) setSelectedIds(new Set());
-            }}
-            className={`rounded-md px-4 py-2 text-sm font-medium border transition-colors ${
-              batchMode
-                ? "bg-zinc-200 text-zinc-900 border-zinc-300 dark:bg-zinc-700 dark:text-zinc-100 dark:border-zinc-600"
-                : "bg-white text-zinc-700 border-zinc-300 hover:bg-zinc-50 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-600 dark:hover:bg-zinc-700"
-            }`}
+            onClick={handleBatchDelete}
+            disabled={selectedIds.size === 0 || batchDeleting}
+            className="rounded-md bg-red-100 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-200 disabled:opacity-50 dark:bg-red-900/30 dark:text-red-400 dark:hover:bg-red-900/50"
           >
-            {batchMode ? "Cancel batch" : "Select batch"}
+            {batchDeleting ? "Deleting..." : `Delete selected${selectedIds.size > 0 ? ` (${selectedIds.size})` : ""}`}
           </button>
           <Link
             href="/applications/new"
@@ -214,7 +220,7 @@ export default function ApplicationsPage() {
         />
       </div>
 
-      {batchMode && selectedIds.size > 0 && (
+      {selectedIds.size > 0 && (
         <div className="mb-4 flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-3 dark:border-zinc-700 dark:bg-zinc-800/50">
           <span className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
             {selectedIds.size} selected
@@ -243,17 +249,15 @@ export default function ApplicationsPage() {
         <table className="w-full text-left text-sm">
           <thead className="border-b border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800">
             <tr>
-              {batchMode && (
-                <th className="w-10 px-2 py-3" onClick={(e) => e.stopPropagation()}>
-                  <input
-                    type="checkbox"
-                    ref={selectAllRef}
-                    checked={allOnPageSelected}
-                    onChange={toggleSelectAllOnPage}
-                    className="h-4 w-4 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-500 dark:border-zinc-600 dark:bg-zinc-700 dark:checked:bg-zinc-600"
-                  />
-                </th>
-              )}
+              <th className="w-10 px-2 py-3" onClick={(e) => e.stopPropagation()}>
+                <input
+                  type="checkbox"
+                  ref={selectAllRef}
+                  checked={allOnPageSelected}
+                  onChange={toggleSelectAllOnPage}
+                  className="h-4 w-4 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-500 dark:border-zinc-600 dark:bg-zinc-700 dark:checked:bg-zinc-600"
+                />
+              </th>
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Company</th>
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Job Title</th>
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Link</th>
@@ -269,19 +273,16 @@ export default function ApplicationsPage() {
               <tr
                 key={app._id}
                 className="cursor-pointer border-b border-zinc-100 transition-colors hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/50"
-                onClick={() => !batchMode && router.push(`/applications/${app._id}`)}
+                onClick={() => router.push(`/applications/${app._id}`)}
               >
-                {batchMode && (
-                  <td className="w-10 px-2 py-3" onClick={(e) => e.stopPropagation()}>
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.has(app._id)}
-                      onChange={() => {}}
-                      onClick={(e) => toggleSelect(app._id, e as unknown as React.MouseEvent)}
-                      className="h-4 w-4 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-500 dark:border-zinc-600 dark:bg-zinc-700 dark:checked:bg-zinc-600"
-                    />
-                  </td>
-                )}
+                <td className="w-10 px-2 py-3" onClick={(e) => e.stopPropagation()}>
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.has(app._id)}
+                    onChange={() => toggleSelect(app._id)}
+                    className="h-4 w-4 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-500 dark:border-zinc-600 dark:bg-zinc-700 dark:checked:bg-zinc-600"
+                  />
+                </td>
                 <td className="px-4 py-3 text-zinc-900 dark:text-zinc-100">
                   {app.associatedJob?.company ?? "—"}
                 </td>

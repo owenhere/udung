@@ -150,6 +150,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     (async () => {
       try {
         const { maxJobs = 10, profileId, templateId, baseUrl } = msg;
+        const targetSaves = Math.max(1, Math.min(100, Number.parseInt(String(maxJobs), 10) || 10));
+        const searchPoolSize = Math.min(500, Math.max(targetSaves * 4, targetSaves + 25));
         
         // Step 1: Find or create tab for /jobs/recommend
         let jobListTab = await chrome.tabs.query({ url: "*://jobright.ai/jobs/*" });
@@ -185,7 +187,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         // Step 2: Collect job URLs
         const collectRes = await chrome.tabs.sendMessage(tabId, { 
           action: "collectJobUrls",
-          maxJobs 
+          maxJobs: searchPoolSize,
         });
         
         if (!collectRes?.ok || !collectRes.jobUrls) {
@@ -199,18 +201,21 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           phase: "extracting",
           total: jobUrls.length,
           processed: 0,
-          status: `Found ${jobUrls.length} jobs. Starting extraction...`
+          success: 0,
+          status: `Found ${jobUrls.length} jobs. Saving until ${targetSaves} successful jobs...`
         }).catch(() => {});
 
         // Step 3: Create extraction tab
         const extractTab = await chrome.tabs.create({ url: jobUrls[0], active: false });
         if (!extractTab.id) throw new Error("Could not create extraction tab");
 
-        const results = [];
+        const results: { success: boolean; company?: string; title?: string; error?: string }[] = [];
         let processed = 0;
+        let successCount = 0;
 
         // Step 4: Process each job
         for (const jobUrl of jobUrls) {
+          if (successCount >= targetSaves) break;
           try {
             // Navigate to job page
             await chrome.tabs.update(extractTab.id, { url: jobUrl });
@@ -269,6 +274,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
               if (response.ok) {
                 results.push({ success: true, company: jobData.company, title: jobData.title });
+                successCount++;
                 
                 // Wait for page UI to fully render before marking as applied
                 await new Promise(resolve => setTimeout(resolve, 2000));
@@ -311,8 +317,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
               phase: "extracting",
               total: jobUrls.length,
               processed,
-              success: results.filter(r => r.success).length,
-              status: `Processed ${processed}/${jobUrls.length} jobs`
+              success: successCount,
+              status: `Saved ${successCount}/${targetSaves} jobs (processed ${processed}/${jobUrls.length})`
             }).catch(() => {});
 
             // Polite delay
@@ -335,8 +341,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           phase: "complete",
           total: jobUrls.length,
           processed,
-          success: results.filter(r => r.success).length,
-          status: `Complete! Processed ${processed} jobs, ${results.filter(r => r.success).length} successful`
+          success: successCount,
+          status:
+            successCount >= targetSaves
+              ? `Complete! Saved ${successCount}/${targetSaves} jobs after processing ${processed} searched jobs.`
+              : `Stopped after processing ${processed} searched jobs. Saved ${successCount}/${targetSaves}. Increase search pool if needed.`
         }).catch(() => {});
 
         // Wait 10 seconds, then trigger "Start auto" to work with ChatGPT

@@ -5,6 +5,8 @@ import { promises as fs } from "fs";
 import {
   ensureExtensionStorageDirExists,
   listTopLevelJsonFiles,
+  normalizeExperienceEntry,
+  normalizeProfileExperienceFields,
   stableStringify,
   stripMarkdownCodeFences,
 } from "@/lib/extension-job-json";
@@ -55,43 +57,20 @@ function normalizeString(str: string): string {
   return str.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-function normalizeProfile(profile: Record<string, unknown>): Record<string, unknown> {
-  const normalized = { ...profile };
-  
-  // Convert exp to experience
-  if (Array.isArray(normalized.exp)) {
-    normalized.experience = normalized.exp;
-    delete normalized.exp;
+function extractDescriptionText(value: unknown): string {
+  if (typeof value === "string") {
+    return value.trim();
   }
-  
-  // Normalize experience entries: description → descriptionLines
-  if (Array.isArray(normalized.experience)) {
-    normalized.experience = normalized.experience.map((exp) => {
-      if (!isObject(exp)) return exp;
-      
-      const normalizedExp = { ...exp };
-      
-      // Convert description to descriptionLines
-      if (normalizedExp.description !== undefined && normalizedExp.descriptionLines === undefined) {
-        const desc = normalizedExp.description;
-        
-        // If it's a string, convert to array
-        if (typeof desc === "string") {
-          normalizedExp.descriptionLines = [desc];
-        }
-        // If it's already an array, rename it
-        else if (Array.isArray(desc)) {
-          normalizedExp.descriptionLines = desc;
-        }
-        
-        delete normalizedExp.description;
-      }
-      
-      return normalizedExp;
-    });
+
+  if (Array.isArray(value)) {
+    const lines = value
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+    return lines.join(" ").trim();
   }
-  
-  return normalized;
+
+  return "";
 }
 
 function findAndUpdateExperience(
@@ -104,60 +83,104 @@ function findAndUpdateExperience(
 
   const originalContent = updateItem.original;
   const updatedContent = updateItem.updated;
+  const originalDescription = extractDescriptionText(originalContent.description ?? originalContent.descriptionLines);
+  const updatedDescription = extractDescriptionText(updatedContent.description ?? updatedContent.descriptionLines);
+
+  const replaceDescriptionLines = (expItem: Record<string, unknown>, nextDescription: string): Record<string, unknown> => {
+    const currentLines = Array.isArray(expItem.descriptionLines)
+      ? expItem.descriptionLines.filter((line): line is string => typeof line === "string")
+      : Array.isArray(expItem.description)
+      ? expItem.description.filter((line): line is string => typeof line === "string")
+      : typeof expItem.description === "string"
+      ? [expItem.description]
+      : [];
+
+    if (currentLines.length === 0) {
+      return normalizeExperienceEntry({ ...expItem, descriptionLines: [nextDescription] });
+    }
+
+    return normalizeExperienceEntry({
+      ...expItem,
+      descriptionLines: [nextDescription, ...currentLines.slice(1)],
+    });
+  };
 
   return experienceArray.map((expItem) => {
     if (!isObject(expItem)) return expItem;
 
-    // Get description from experience (could be 'description' or 'descriptionLines')
     const expDescription = expItem.description;
     const expDescriptionLines = expItem.descriptionLines;
-    const origDescription = originalContent.description;
 
-    // Case 1: Both are strings (simple description field)
-    if (typeof expDescription === "string" && typeof origDescription === "string") {
-      if (normalizeString(expDescription) === normalizeString(origDescription)) {
-        return {
-          ...expItem,
-          ...updatedContent,
-        };
+    if (typeof expDescription === "string" && originalDescription) {
+      if (normalizeString(expDescription) === normalizeString(originalDescription)) {
+        const { description: _removed, ...restUpdated } = updatedContent;
+        const nextItem = { ...expItem, ...restUpdated };
+        if (updatedDescription) {
+          return replaceDescriptionLines(nextItem, updatedDescription);
+        }
+        if (Array.isArray(updatedContent.descriptionLines)) {
+          return normalizeExperienceEntry({
+            ...nextItem,
+            descriptionLines: updatedContent.descriptionLines,
+          });
+        }
+        return normalizeExperienceEntry(nextItem);
       }
     }
 
-    // Case 2: descriptionLines array - match by any line in the array
-    if (Array.isArray(expDescriptionLines) && typeof origDescription === "string") {
+    if (Array.isArray(expDescriptionLines) && originalDescription) {
       const matchIndex = expDescriptionLines.findIndex(
-        (line) => typeof line === "string" && normalizeString(line) === normalizeString(origDescription)
+        (line) => typeof line === "string" && normalizeString(line) === normalizeString(originalDescription)
       );
       
-      if (matchIndex >= 0 && typeof updatedContent.description === "string") {
-        // Update that specific line in descriptionLines
+      if (matchIndex >= 0 && (updatedDescription || Array.isArray(updatedContent.descriptionLines))) {
         const newDescriptionLines = [...expDescriptionLines];
-        newDescriptionLines[matchIndex] = updatedContent.description;
-        return {
+        newDescriptionLines[matchIndex] = updatedDescription || extractDescriptionText(updatedContent.descriptionLines);
+        return normalizeExperienceEntry({
           ...expItem,
           descriptionLines: newDescriptionLines,
-        };
+        });
       }
     }
 
-    // Case 3: description array (legacy format)
-    if (Array.isArray(expDescription) && typeof origDescription === "string") {
+    if (Array.isArray(expDescription) && originalDescription) {
       const matchIndex = expDescription.findIndex(
-        (desc) => typeof desc === "string" && normalizeString(desc) === normalizeString(origDescription)
+        (desc) => typeof desc === "string" && normalizeString(desc) === normalizeString(originalDescription)
       );
       
-      if (matchIndex >= 0 && typeof updatedContent.description === "string") {
-        const newDescriptions = [...expDescription];
-        newDescriptions[matchIndex] = updatedContent.description;
-        return {
+      if (matchIndex >= 0 && (updatedDescription || Array.isArray(updatedContent.descriptionLines))) {
+        const currentLines = expDescription.filter((desc): desc is string => typeof desc === "string");
+        currentLines[matchIndex] = updatedDescription || extractDescriptionText(updatedContent.descriptionLines);
+        return normalizeExperienceEntry({
           ...expItem,
-          description: newDescriptions,
-        };
+          descriptionLines: currentLines,
+        });
       }
     }
 
-    return expItem;
+    return normalizeExperienceEntry(expItem);
   });
+}
+
+function applyInfoTitleUpdate(
+  originalProfile: Record<string, unknown>,
+  updates: Record<string, unknown>
+): Record<string, unknown> {
+  const result = { ...originalProfile };
+  const info = isObject(result.info) ? { ...result.info } : {};
+
+  const infoPatch = isObject(updates.info) ? updates.info : null;
+  const updatedTitle = readString(
+    infoPatch && isObject(infoPatch.updated) ? infoPatch.updated.title : undefined
+  );
+
+  if (updatedTitle) {
+    info.title = updatedTitle;
+    result.info = info;
+    result.title = updatedTitle;
+  }
+
+  return result;
 }
 
 function asStringArray(value: unknown): string[] {
@@ -218,12 +241,41 @@ function findExperienceIndexByTarget(
   return bestIndex;
 }
 
+function insertUniqueLinesInMiddle(
+  currentLines: string[],
+  incomingLines: string[],
+  insertAfterIndex?: number
+): string[] {
+  const seen = new Set(currentLines.map((line) => normalizeString(line)));
+  const toInsert = incomingLines.filter((line) => {
+    const key = normalizeString(line);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  if (toInsert.length === 0) return currentLines;
+  if (currentLines.length === 0) return toInsert;
+
+  let insertAt = Math.max(1, Math.floor(currentLines.length / 2));
+  if (typeof insertAfterIndex === "number" && Number.isFinite(insertAfterIndex)) {
+    insertAt = Math.min(Math.max(0, Math.floor(insertAfterIndex)), currentLines.length);
+  }
+
+  return [
+    ...currentLines.slice(0, insertAt),
+    ...toInsert,
+    ...currentLines.slice(insertAt),
+  ];
+}
+
 function appendExperienceBullets(
   currentExperience: unknown,
   additions: unknown
 ): unknown[] {
   const experienceArray = Array.isArray(currentExperience) ? [...currentExperience] : [];
   if (!Array.isArray(additions) || additions.length === 0) return experienceArray;
+
+  const linesByTargetIndex = new Map<number, { lines: string[]; insertAfterIndex?: number }>();
 
   for (const addItem of additions) {
     if (!isObject(addItem)) continue;
@@ -238,6 +290,19 @@ function appendExperienceBullets(
     const targetIndex = findExperienceIndexByTarget(experienceArray, target);
     if (targetIndex < 0) continue;
 
+    const insertAfterIndex =
+      typeof addItem.insertAfterIndex === "number" && Number.isFinite(addItem.insertAfterIndex)
+        ? Math.floor(addItem.insertAfterIndex)
+        : undefined;
+
+    const existing = linesByTargetIndex.get(targetIndex);
+    linesByTargetIndex.set(targetIndex, {
+      lines: mergeUniqueStrings(existing?.lines ?? [], lines),
+      insertAfterIndex: insertAfterIndex ?? existing?.insertAfterIndex,
+    });
+  }
+
+  for (const [targetIndex, { lines, insertAfterIndex }] of linesByTargetIndex) {
     const targetExp = experienceArray[targetIndex];
     if (!isObject(targetExp)) continue;
 
@@ -249,11 +314,11 @@ function appendExperienceBullets(
       ? [targetExp.description]
       : [];
 
-    const merged = mergeUniqueStrings(currentLines, lines);
-    experienceArray[targetIndex] = {
+    const merged = insertUniqueLinesInMiddle(currentLines, lines, insertAfterIndex);
+    experienceArray[targetIndex] = normalizeExperienceEntry({
       ...targetExp,
       descriptionLines: merged,
-    };
+    });
   }
 
   return experienceArray;
@@ -532,12 +597,13 @@ export async function POST(request: Request) {
 
     // Get the original profile
     const originalProfile = isObject(bestData.profile) ? bestData.profile : {};
-    
+
     // Apply updates to the profile
     const updatedProfile = applyUpdatesToProfile(originalProfile, updatesData);
+    const updatedProfileWithTitle = applyInfoTitleUpdate(updatedProfile, updatesData);
     
     // Normalize the final profile structure
-    const normalizedProfile = normalizeProfile(updatedProfile);
+    const normalizedProfile = normalizeProfileExperienceFields(updatedProfileWithTitle);
 
     const updated = {
       ...bestData,

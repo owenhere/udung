@@ -13,8 +13,8 @@ import path from "path";
 dotenv.config({ path: path.join(process.cwd(), ".env.local") });
 dotenv.config();
 import { ObjectId } from "mongodb";
-import { getDb } from "@/lib/db";
-import { collections } from "@/lib/db";
+import { normalizeProfileExperienceFields } from "@/lib/extension-job-json";
+import { getDb, collections } from "@/lib/db";
 import { compileResumeTemplate, buildResumeTemplateData } from "@/lib/handlebars";
 import type { ResumeData, ResumeTemplateData, AssociatedJob } from "@/types";
 
@@ -82,7 +82,7 @@ function experienceStartSortKey(startDate: string | undefined): number {
 
 function profileToResumeData(profile: unknown): ResumeData | null {
   if (!profile || typeof profile !== "object") return null;
-  const p = profile as Record<string, unknown>;
+  const p = normalizeProfileExperienceFields(profile as Record<string, unknown>);
   const info = p.info as Record<string, string> | undefined;
   if (!info || typeof info !== "object") return null;
   const infoObj = {

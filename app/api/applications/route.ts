@@ -131,3 +131,52 @@ export async function POST(request: Request) {
     );
   }
 }
+
+export async function DELETE(request: Request) {
+  try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.email) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const body = await request.json();
+    const ids = Array.isArray(body?.ids) ? (body.ids as unknown[]) : [];
+    const validIds = ids
+      .filter((id): id is string => typeof id === "string" && ObjectId.isValid(id))
+      .map((id) => new ObjectId(id));
+
+    if (validIds.length === 0) {
+      return NextResponse.json({ error: "No valid IDs provided" }, { status: 400 });
+    }
+
+    const db = await getDb();
+    const user = await db.collection(collections.users).findOne({
+      email: session.user.email,
+    });
+    if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const isAdmin = (session.user as { isAdmin?: boolean }).isAdmin;
+    const profileIds = (user.accessibleProfiles || []) as ObjectId[];
+
+    if (!isAdmin && !profileIds.length) {
+      return NextResponse.json({ deletedCount: 0 });
+    }
+
+    const filter: {
+      _id: { $in: ObjectId[] };
+      associatedProfile?: { $in: ObjectId[] };
+    } = {
+      _id: { $in: validIds },
+    };
+
+    if (!isAdmin) {
+      filter.associatedProfile = { $in: profileIds };
+    }
+
+    const result = await db.collection(collections.applications).deleteMany(filter);
+    return NextResponse.json({ deletedCount: result.deletedCount });
+  } catch (e) {
+    console.error(e);
+    return NextResponse.json({ error: "Failed to bulk delete applications" }, { status: 500 });
+  }
+}

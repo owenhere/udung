@@ -12,8 +12,18 @@ export function buildResumeTemplateData(resume: ResumeTemplateData): ResumeTempl
   if (resume.summary?.trim()) out.summary = resume.summary;
   if (resume.skills?.length) out.skills = resume.skills;
   if (resume.education?.length) out.education = resume.education;
-  if (resume.experience?.length) out.experience = resume.experience;
-  if (resume.projects?.length) out.projects = resume.projects;
+  if (resume.experience?.length) {
+    out.experience = resume.experience.map((exp) => ({
+      ...exp,
+      description: (exp.descriptionLines ?? []).join("\n"),
+    }));
+  }
+  if (resume.projects?.length) {
+    out.projects = resume.projects.map((project) => ({
+      ...project,
+      description: (project.descriptionLines ?? []).join("\n"),
+    }));
+  }
   if (resume.certifications?.length) out.certifications = resume.certifications;
   return out;
 }

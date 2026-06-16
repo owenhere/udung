@@ -10,11 +10,13 @@ const SECTION_TITLE_SIZE = 11;
 const BODY_SIZE = 10;
 const SUBTITLE_SIZE = 10;
 
-function getExpDescription(exp: ExperienceItem & { description?: string }): string {
-  const d = (exp as { description?: string }).description;
-  if (typeof d === "string" && d.trim()) return d;
+function getExpDescription(exp: ExperienceItem & { description?: string | string[] }): string {
   const lines = (exp as { descriptionLines?: string[] }).descriptionLines;
-  return Array.isArray(lines) ? lines.join("\n") : "";
+  if (Array.isArray(lines) && lines.length > 0) return lines.join("\n");
+  const d = (exp as { description?: string | string[] }).description;
+  if (typeof d === "string" && d.trim()) return d;
+  if (Array.isArray(d) && d.length > 0) return d.join("\n");
+  return "";
 }
 
 /**

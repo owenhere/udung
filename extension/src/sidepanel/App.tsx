@@ -975,7 +975,7 @@ export default function App() {
     
     setBulkRunning(true);
     setBulkPhase("starting");
-    setBulkStatus("Starting bulk extraction...");
+    setBulkStatus("Starting bulk save...");
     setBulkTotal(0);
     setBulkProcessed(0);
     setBulkSuccess(0);
@@ -1198,10 +1198,10 @@ export default function App() {
           🚀 Bulk Job Extraction (JobRight)
         </summary>
         <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
-          Automatically extracts jobs from JobRight and saves them with the selected profile. Skips LinkedIn jobs.
+          Searches JobRight and keeps processing until your target number of non-duplicate jobs are saved. Skips LinkedIn jobs.
         </p>
         <div style={{ marginBottom: "6px" }}>
-          <label>Number of jobs to extract (1-100)</label>
+          <label>Number of jobs to save (1-100)</label>
           <input
             type="number"
             min="1"
@@ -1220,7 +1220,7 @@ export default function App() {
           disabled={bulkRunning || !profileId}
           style={{ width: "100%", marginBottom: "6px" }}
         >
-          {bulkRunning ? "Extracting..." : `Get ${bulkJobCount || "10"} Jobs`}
+          {bulkRunning ? "Saving..." : `Save ${bulkJobCount || "10"} Jobs`}
         </button>
         
         {bulkRunning && (
