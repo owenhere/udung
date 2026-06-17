@@ -168,8 +168,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           throw new Error("Select a profile before bulk extraction");
         }
         const targetSaves = Math.max(1, Math.min(100, Number.parseInt(String(maxJobs), 10) || 10));
-        const searchPoolSize = Math.min(500, Math.max(targetSaves * 4, targetSaves + 25));
-        
+        const MAX_PROCESSED_ATTEMPTS = 300;
+        const MAX_COLLECT_CYCLES = 25;
+        const COLLECT_BATCH_SIZE = 25;
+
         // Step 1: Find or create tab for /jobs/recommend
         let jobListTab = await chrome.tabs.query({ url: "*://jobright.ai/jobs/*" });
         if (jobListTab.length === 0) {
@@ -181,82 +183,127 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           jobListTab = [newTab];
         }
         
-        const tabId = jobListTab[0]?.id;
-        if (!tabId) throw new Error("Could not create job list tab");
+        const listTabId = jobListTab[0]?.id;
+        if (!listTabId) throw new Error("Could not create job list tab");
 
         // Inject content script if needed
         try {
-          await chrome.tabs.sendMessage(tabId, { action: "chatgptPing" });
+          await chrome.tabs.sendMessage(listTabId, { action: "chatgptPing" });
         } catch {
           await chrome.scripting.executeScript({
-            target: { tabId },
+            target: { tabId: listTabId },
             files: ["content.js"],
           });
         }
 
-        // Notify sidepanel: starting collection
-        chrome.runtime.sendMessage({ 
-          type: "BULK_PROGRESS", 
-          phase: "collecting",
-          status: "Collecting job URLs..."
-        }).catch(() => {});
-
-        // Step 2: Collect job URLs
-        const collectRes = await chrome.tabs.sendMessage(tabId, { 
-          action: "collectJobUrls",
-          maxJobs: searchPoolSize,
-        });
-        
-        if (!collectRes?.ok || !collectRes.jobUrls) {
-          throw new Error("Failed to collect job URLs");
-        }
-
-        const jobUrls = collectRes.jobUrls as string[];
-        
-        chrome.runtime.sendMessage({ 
-          type: "BULK_PROGRESS", 
-          phase: "extracting",
-          total: jobUrls.length,
-          processed: 0,
-          success: 0,
-          status: `Found ${jobUrls.length} jobs. Saving until ${targetSaves} successful jobs...`
-        }).catch(() => {});
-
-        // Step 3: Create extraction tab
-        const extractTab = await chrome.tabs.create({ url: jobUrls[0], active: false });
-        if (!extractTab.id) throw new Error("Could not create extraction tab");
-
         const results: { success: boolean; company?: string; title?: string; error?: string; duplicate?: boolean; linkedin?: boolean }[] = [];
+        const attemptedUrls = new Set<string>();
+        const urlQueue: string[] = [];
         let processed = 0;
         let successCount = 0;
         let skippedDuplicates = 0;
         let skippedLinkedIn = 0;
+        let collectCycles = 0;
+        let extractTabId: number | null = null;
+        let stopReason = "no_more_jobs";
 
-        // Step 4: Process each job — every visited job is marked "Already Applied" on JobRight
-        for (const jobUrl of jobUrls) {
-          if (successCount >= targetSaves) break;
+        const sendProgress = (phase: string, status: string) => {
+          chrome.runtime.sendMessage({
+            type: "BULK_PROGRESS",
+            phase,
+            target: targetSaves,
+            total: targetSaves,
+            processed,
+            success: successCount,
+            skipped: skippedDuplicates,
+            skippedLinkedIn,
+            status,
+          }).catch(() => {});
+        };
+
+        sendProgress("starting", `Saving until ${targetSaves} jobs are stored...`);
+
+        const collectMoreJobUrls = async (): Promise<boolean> => {
+          collectCycles++;
+          if (collectCycles > MAX_COLLECT_CYCLES) {
+            stopReason = "collect_limit";
+            return false;
+          }
+
+          sendProgress(
+            "collecting",
+            `Collecting more jobs (cycle ${collectCycles}, saved ${successCount}/${targetSaves})...`
+          );
+
+          const collectRes = await chrome.tabs.sendMessage(listTabId, {
+            action: "collectJobUrls",
+            maxJobs: COLLECT_BATCH_SIZE,
+            excludeUrls: Array.from(attemptedUrls),
+          });
+
+          if (!collectRes?.ok || !Array.isArray(collectRes.jobUrls)) {
+            if (collectCycles === 1) {
+              throw new Error("Failed to collect job URLs");
+            }
+            stopReason = "collect_failed";
+            return false;
+          }
+
+          let added = 0;
+          for (const url of collectRes.jobUrls as string[]) {
+            const trimmed = String(url).trim();
+            if (!trimmed || attemptedUrls.has(trimmed) || urlQueue.includes(trimmed)) continue;
+            urlQueue.push(trimmed);
+            added++;
+          }
+
+          if (added === 0) {
+            stopReason = "no_more_jobs";
+            return false;
+          }
+
+          return true;
+        };
+
+        while (successCount < targetSaves && processed < MAX_PROCESSED_ATTEMPTS) {
+          if (urlQueue.length === 0) {
+            const foundMore = await collectMoreJobUrls();
+            if (!foundMore) break;
+          }
+
+          const jobUrl = urlQueue.shift();
+          if (!jobUrl || attemptedUrls.has(jobUrl)) continue;
+          attemptedUrls.add(jobUrl);
+
           try {
-            await chrome.tabs.update(extractTab.id, { url: jobUrl });
+            if (extractTabId == null) {
+              const extractTab = await chrome.tabs.create({ url: jobUrl, active: false });
+              if (!extractTab.id) throw new Error("Could not create extraction tab");
+              extractTabId = extractTab.id;
+            } else {
+              await chrome.tabs.update(extractTabId, { url: jobUrl });
+            }
+
             await new Promise((resolve) => setTimeout(resolve, 2000));
 
             try {
-              await chrome.tabs.sendMessage(extractTab.id, { action: "chatgptPing" });
+              await chrome.tabs.sendMessage(extractTabId, { action: "chatgptPing" });
             } catch {
               await chrome.scripting.executeScript({
-                target: { tabId: extractTab.id },
+                target: { tabId: extractTabId },
                 files: ["content.js"],
               });
               await new Promise((resolve) => setTimeout(resolve, 500));
             }
 
-            const jobData = await chrome.tabs.sendMessage(extractTab.id, {
+            const jobData = await chrome.tabs.sendMessage(extractTabId, {
               action: "extractAutoFillJob",
             });
 
             const applicationUrl = String(jobData?.link || jobUrl).trim();
-            const isLinkedIn = isLinkedInJob(applicationUrl, jobUrl);
+            const linkedInJob = isLinkedInJob(applicationUrl, jobUrl);
 
-            if (isLinkedIn) {
+            if (linkedInJob) {
               skippedLinkedIn++;
               results.push({
                 success: false,
@@ -322,37 +369,47 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
               error: err instanceof Error ? err.message : "Unknown error",
             });
           } finally {
-            await markJobAppliedOnTab(extractTab.id);
+            if (extractTabId != null) {
+              await markJobAppliedOnTab(extractTabId);
+            }
             processed++;
-            chrome.runtime.sendMessage({
-              type: "BULK_PROGRESS",
-              phase: "extracting",
-              total: jobUrls.length,
-              processed,
-              success: successCount,
-              skipped: skippedDuplicates,
-              skippedLinkedIn,
-              status: `Saved ${successCount}/${targetSaves} (processed ${processed}/${jobUrls.length}, ${skippedDuplicates} duplicates, ${skippedLinkedIn} LinkedIn skipped)`,
-            }).catch(() => {});
+            sendProgress(
+              "extracting",
+              `Saved ${successCount}/${targetSaves} · processed ${processed} · ${skippedDuplicates} duplicates · ${skippedLinkedIn} LinkedIn skipped`
+            );
             await new Promise((resolve) => setTimeout(resolve, 1000));
           }
         }
 
-        // Cleanup
-        await chrome.tabs.remove(extractTab.id);
+        if (successCount >= targetSaves) {
+          stopReason = "target_reached";
+        } else if (processed >= MAX_PROCESSED_ATTEMPTS) {
+          stopReason = "attempt_limit";
+        }
 
-        chrome.runtime.sendMessage({ 
-          type: "BULK_PROGRESS", 
+        if (extractTabId != null) {
+          await chrome.tabs.remove(extractTabId);
+        }
+
+        const completeStatus =
+          stopReason === "target_reached"
+            ? `Complete! Saved ${successCount}/${targetSaves} after processing ${processed} jobs (${skippedDuplicates} duplicates, ${skippedLinkedIn} LinkedIn skipped).`
+            : stopReason === "no_more_jobs"
+            ? `No more new jobs found. Saved ${successCount}/${targetSaves} after processing ${processed} jobs (${skippedDuplicates} duplicates, ${skippedLinkedIn} LinkedIn skipped).`
+            : stopReason === "attempt_limit"
+            ? `Stopped at safety limit (${MAX_PROCESSED_ATTEMPTS} processed). Saved ${successCount}/${targetSaves}.`
+            : `Stopped. Saved ${successCount}/${targetSaves} after processing ${processed} jobs.`;
+
+        chrome.runtime.sendMessage({
+          type: "BULK_PROGRESS",
           phase: "complete",
-          total: jobUrls.length,
+          target: targetSaves,
+          total: targetSaves,
           processed,
           success: successCount,
           skipped: skippedDuplicates,
           skippedLinkedIn,
-          status:
-            successCount >= targetSaves
-              ? `Complete! Saved ${successCount}/${targetSaves} (${skippedDuplicates} duplicates, ${skippedLinkedIn} LinkedIn skipped). All processed jobs marked applied on JobRight.`
-              : `Stopped after ${processed} jobs. Saved ${successCount}/${targetSaves} (${skippedDuplicates} duplicates, ${skippedLinkedIn} LinkedIn skipped). Processed jobs marked applied on JobRight.`
+          status: completeStatus,
         }).catch(() => {});
 
         // Wait 10 seconds, then trigger "Start auto" to work with ChatGPT

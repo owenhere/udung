@@ -1003,7 +1003,7 @@ export default function App() {
     setBulkRunning(true);
     setBulkPhase("starting");
     setBulkStatus("Starting bulk save...");
-    setBulkTotal(0);
+    setBulkTotal(jobCount);
     setBulkProcessed(0);
     setBulkSuccess(0);
     setError("");
@@ -1253,13 +1253,13 @@ export default function App() {
         {bulkRunning && (
           <div style={{ padding: "8px", background: "#f4f4f5", borderRadius: "4px", marginBottom: "6px" }}>
             <p style={{ margin: "0 0 4px", fontSize: "12px", fontWeight: 600 }}>
-              Progress: {bulkProcessed}/{bulkTotal}
+              Saved: {bulkSuccess}/{bulkTotal || bulkJobCount || "10"} · Processed: {bulkProcessed}
             </p>
             {bulkTotal > 0 && (
               <div style={{ width: "100%", height: "6px", background: "#e4e4e7", borderRadius: "3px", overflow: "hidden" }}>
                 <div 
                   style={{ 
-                    width: `${(bulkProcessed / bulkTotal) * 100}%`, 
+                    width: `${Math.min(100, (bulkSuccess / bulkTotal) * 100)}%`, 
                     height: "100%", 
                     background: "#22c55e", 
                     transition: "width 0.3s"
@@ -1284,7 +1284,7 @@ export default function App() {
               ✓ Bulk extraction complete!
             </p>
             <p style={{ margin: "4px 0 0", fontSize: "11px", color: "#15803d" }}>
-              Processed: {bulkProcessed} · Saved: {bulkSuccess}
+              Saved: {bulkSuccess}/{bulkTotal || bulkJobCount || "10"} · Processed: {bulkProcessed}
             </p>
           </div>
         )}

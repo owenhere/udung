@@ -1,7 +1,7 @@
 type ContentMessage =
   | { action: "getSelection" }
   | { action: "extractAutoFillJob" }
-  | { action: "collectJobUrls"; maxJobs: number }
+  | { action: "collectJobUrls"; maxJobs: number; excludeUrls?: string[] }
   | { action: "markJobApplied" }
   | { action: "chatgptPing" }
   | {
@@ -670,13 +670,21 @@ chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse
     if (msg.action === "collectJobUrls") {
       try {
         const maxJobs = typeof msg.maxJobs === "number" ? msg.maxJobs : 10;
-        const jobUrls = new Set<string>();
+        const excludeSet = new Set(
+          (Array.isArray(msg.excludeUrls) ? msg.excludeUrls : [])
+            .filter((url): url is string => typeof url === "string")
+            .map((url) => url.trim())
+            .filter(Boolean)
+        );
+        const newJobUrls = new Set<string>();
         let consecutiveNoChange = 0;
         let lastCount = 0;
         let scrollAttempts = 0;
-        const maxScrollAttempts = Math.max(50, maxJobs * 3);
+        const maxScrollAttempts = Math.max(50, maxJobs * 4);
 
-        console.log(`Starting job URL collection. Target: ${maxJobs} jobs`);
+        console.log(
+          `Starting job URL collection. Target: ${maxJobs} new jobs (${excludeSet.size} excluded)`
+        );
 
         // Find the scrollable container (JobRight uses a container, not window)
         let scrollContainer: HTMLElement | null = null;
@@ -695,8 +703,23 @@ chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse
           console.log('No scrollable container found, using window scroll');
         }
 
+        const collectVisibleJobUrls = () => {
+          const jobElements = document.querySelectorAll("a[href*='/jobs/info/']");
+          jobElements.forEach((el) => {
+            const href = el.getAttribute("href");
+            if (href && href.includes("/jobs/info/")) {
+              const fullUrl = href.startsWith("http") ? href : `https://jobright.ai${href}`;
+              if (!excludeSet.has(fullUrl)) {
+                newJobUrls.add(fullUrl);
+              }
+            }
+          });
+        };
+
+        collectVisibleJobUrls();
+
         // Scroll and collect job URLs until we reach target or max attempts
-        while (jobUrls.size < maxJobs && consecutiveNoChange < 10 && scrollAttempts < maxScrollAttempts) {
+        while (newJobUrls.size < maxJobs && consecutiveNoChange < 10 && scrollAttempts < maxScrollAttempts) {
           scrollAttempts++;
           
           // Scroll by 500px in the container or window
@@ -712,36 +735,28 @@ chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse
           // Wait for lazy loading
           await sleep(3000);
 
-          // Find all job links
-          const jobElements = document.querySelectorAll("a[href*='/jobs/info/']");
-          jobElements.forEach((el) => {
-            const href = el.getAttribute("href");
-            if (href && href.includes("/jobs/info/")) {
-              const fullUrl = href.startsWith("http") ? href : `https://jobright.ai${href}`;
-              jobUrls.add(fullUrl);
-            }
-          });
+          collectVisibleJobUrls();
 
-          console.log(`Scroll ${scrollAttempts}: Found ${jobUrls.size} unique job URLs (target: ${maxJobs})`);
+          console.log(`Scroll ${scrollAttempts}: Found ${newJobUrls.size} new job URLs (target: ${maxJobs})`);
 
           // Check progress
-          if (jobUrls.size === lastCount) {
+          if (newJobUrls.size === lastCount) {
             consecutiveNoChange++;
             console.log(`No new jobs found. Consecutive no-change: ${consecutiveNoChange}`);
           } else {
             consecutiveNoChange = 0;
-            lastCount = jobUrls.size;
+            lastCount = newJobUrls.size;
           }
 
           // If we've reached the target, stop
-          if (jobUrls.size >= maxJobs) {
-            console.log(`✓ Reached target of ${maxJobs} jobs!`);
+          if (newJobUrls.size >= maxJobs) {
+            console.log(`✓ Reached target of ${maxJobs} new jobs!`);
             break;
           }
         }
 
-        console.log(`Collection complete. Found ${jobUrls.size} total job URLs after ${scrollAttempts} scrolls`);
-        const urlArray = Array.from(jobUrls).slice(0, maxJobs);
+        console.log(`Collection complete. Found ${newJobUrls.size} new job URLs after ${scrollAttempts} scrolls`);
+        const urlArray = Array.from(newJobUrls).slice(0, maxJobs);
         sendResponse({ ok: true, jobUrls: urlArray });
       } catch (err) {
         console.error('collectJobUrls error:', err);
