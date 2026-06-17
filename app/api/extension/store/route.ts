@@ -6,21 +6,14 @@ import { collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
 import { promises as fs } from "fs";
 import path from "path";
-
-const STORAGE_DIR_ENV = process.env.EXTENSION_STORAGE_DIR || "data/job-json";
+import { findDuplicateJob, isLinkedInJobLink } from "@/lib/job-duplicate";
+import { getExtensionStorageDir } from "@/lib/extension-job-json";
 const GOOGLE_SHEET_ID = process.env.GOOGLE_SHEET_ID;
 /** Path to service account JSON file (e.g. ./keys/sheet-service-account.json) */
 const GOOGLE_APPLICATION_CREDENTIALS = process.env.GOOGLE_APPLICATION_CREDENTIALS;
 
 function getStorageDir(): string {
-  const dir = path.isAbsolute(STORAGE_DIR_ENV)
-    ? STORAGE_DIR_ENV
-    : path.join(process.cwd(), STORAGE_DIR_ENV);
-  return dir;
-}
-
-function normalizeCompany(s: string): string {
-  return (s || "").trim().toLowerCase();
+  return getExtensionStorageDir();
 }
 
 function safeFilename(company: string): string {
@@ -85,95 +78,6 @@ async function appendToGoogleSheet(
   });
 }
 
-/** Returns true if any application in DB has the same company AND profileId. */
-async function isDuplicateJobInDb(
-  companyNorm: string,
-  profileIdNorm: string
-): Promise<boolean> {
-  if (!companyNorm || !profileIdNorm) return false;
-  try {
-    // profileIdNorm should be a valid ObjectId string
-    if (!ObjectId.isValid(profileIdNorm)) return false;
-    
-    const db = await getDb();
-    const count = await db
-      .collection(collections.applications)
-      .countDocuments({
-        "associatedJob.company": { 
-          $regex: new RegExp(`^${companyNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') 
-        },
-        associatedProfile: new ObjectId(profileIdNorm)
-      });
-    return count > 0;
-  } catch (err) {
-    console.error("Error checking duplicate job in DB:", err);
-    return false;
-  }
-}
-
-/** Returns true if any existing file has the same company AND same profileId (duplicate job). */
-async function isDuplicateJobInStore(
-  storageDir: string,
-  companyNorm: string,
-  profileIdNorm: string
-): Promise<boolean> {
-  if (!companyNorm || !profileIdNorm) return false;
-  
-  // Check active storage directory (data/job-json)
-  try {
-    const entries = await fs.readdir(storageDir, { withFileTypes: true });
-    for (const e of entries) {
-      if (!e.isFile() || !e.name.endsWith(".json")) continue;
-      try {
-        const raw = await fs.readFile(path.join(storageDir, e.name), "utf8");
-        const data = JSON.parse(raw) as { company?: string; profileId?: string };
-        const storedCompany = normalizeCompany(String(data.company ?? ""));
-        const storedProfileId = String(data.profileId ?? "").trim();
-        if (storedCompany === companyNorm && storedProfileId === profileIdNorm) return true;
-      } catch {
-        // skip unreadable/invalid files
-      }
-    }
-  } catch {
-    // dir may not exist yet
-  }
-  
-  // Also check processed jobs directory (data/job)
-  const processedJobDir = process.env.IMPORT_PROCESSED_JOB_DIR || "data/job";
-  const processedDir = path.isAbsolute(processedJobDir)
-    ? processedJobDir
-    : path.join(process.cwd(), processedJobDir);
-  
-  try {
-    const dateFolders = await fs.readdir(processedDir, { withFileTypes: true });
-    for (const folder of dateFolders) {
-      if (!folder.isDirectory()) continue;
-      try {
-        const folderPath = path.join(processedDir, folder.name);
-        const files = await fs.readdir(folderPath, { withFileTypes: true });
-        for (const file of files) {
-          if (!file.isFile() || !file.name.endsWith(".json")) continue;
-          try {
-            const raw = await fs.readFile(path.join(folderPath, file.name), "utf8");
-            const data = JSON.parse(raw) as { company?: string; profileId?: string };
-            const storedCompany = normalizeCompany(String(data.company ?? ""));
-            const storedProfileId = String(data.profileId ?? "").trim();
-            if (storedCompany === companyNorm && storedProfileId === profileIdNorm) return true;
-          } catch {
-            // skip unreadable/invalid files
-          }
-        }
-      } catch {
-        // skip unreadable folders
-      }
-    }
-  } catch {
-    // processed dir may not exist
-  }
-  
-  return false;
-}
-
 export async function POST(request: Request) {
   try {
     const session = await getServerSession(authOptions);
@@ -188,9 +92,25 @@ export async function POST(request: Request) {
 
     const payload = body as Record<string, unknown>;
     const skipGoogleSheet = payload.skipGoogleSheet === true;
-    const company = typeof payload.company === "string" ? payload.company : "";
-    const companyNorm = normalizeCompany(company);
-    const profileId = typeof payload.profileId === "string" ? payload.profileId : "";
+    const company = typeof payload.company === "string" ? payload.company.trim() : "";
+    const profileId = typeof payload.profileId === "string" ? payload.profileId.trim() : "";
+    const link = typeof payload.link === "string" ? payload.link.trim() : "";
+
+    if (!company) {
+      return NextResponse.json({ error: "Company is required" }, { status: 400 });
+    }
+    if (isLinkedInJobLink(link)) {
+      return NextResponse.json(
+        { error: "LinkedIn jobs are not saved.", linkedin: true },
+        { status: 422 }
+      );
+    }
+    if (!profileId || !ObjectId.isValid(profileId)) {
+      return NextResponse.json(
+        { error: "A valid profile must be selected before storing a job." },
+        { status: 400 }
+      );
+    }
 
     let profileJson: unknown = null;
     const inlineProfile = payload.profile;
@@ -226,28 +146,32 @@ export async function POST(request: Request) {
     const storageDir = getStorageDir();
     await ensureDir(storageDir);
 
-    const profileIdNorm = profileId.trim();
-    
-    // Check for duplicate job (company + profileId) in both JSON files and database
-    // OPTIMIZATION: Skip expensive duplicate check if skipDuplicateCheck flag is set
-    const skipDuplicateCheck = payload.skipDuplicateCheck === true;
-    
-    if (!skipDuplicateCheck) {
-      let duplicateJob = false;
-      try {
-        const duplicateInFiles = await isDuplicateJobInStore(storageDir, companyNorm, profileIdNorm);
-        const duplicateInDb = await isDuplicateJobInDb(companyNorm, profileIdNorm);
-        duplicateJob = duplicateInFiles || duplicateInDb;
-      } catch {
-        // proceed without duplicate flag
-      }
-      
-      if (duplicateJob) {
-        return NextResponse.json(
-          { error: `A job for company "${company}" with this profile already exists. Please check your saved applications or JSON files.` },
-          { status: 409 }
-        );
-      }
+    let duplicateResult;
+    try {
+      duplicateResult = await findDuplicateJob({ company, profileId });
+    } catch (err) {
+      console.error("Duplicate check failed:", err);
+      return NextResponse.json(
+        { error: "Could not verify whether this job already exists. Please try again." },
+        { status: 503 }
+      );
+    }
+
+    if (duplicateResult.duplicate) {
+      const where = duplicateResult.inDb && duplicateResult.inFiles
+        ? "the database and saved job JSON files"
+        : duplicateResult.inDb
+        ? "the database"
+        : "saved job JSON files";
+      return NextResponse.json(
+        {
+          error: `A job for "${company}" with this profile already exists in ${where}.`,
+          duplicate: true,
+          inDb: duplicateResult.inDb,
+          inFiles: duplicateResult.inFiles,
+        },
+        { status: 409 }
+      );
     }
 
     const timestamp = Date.now();

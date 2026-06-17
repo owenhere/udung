@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { getBaseUrl, setBaseUrl, fetchWithAuth, checkAuth } from "../api";
+import { isLinkedInJobLink } from "../job-utils";
 // import { downloadCoverLetterPdf } from "../coverLetterPdf";
 
 interface Profile {
@@ -24,6 +25,9 @@ interface CheckResult {
   profileUsedForCompany: boolean;
   companyExistsInStore?: boolean;
   profileUsedForCompanyInStore?: boolean;
+  duplicate?: boolean;
+  duplicateInDb?: boolean;
+  duplicateInFiles?: boolean;
 }
 
 interface AutoNextResponse {
@@ -58,6 +62,8 @@ export default function App() {
   const [linkExists, setLinkExists] = useState(false);
   const [profileUsedForCompany, setProfileUsedForCompany] = useState(false);
   const [profileUsedForCompanyInStore, setProfileUsedForCompanyInStore] = useState(false);
+  const [isDuplicateJob, setIsDuplicateJob] = useState(false);
+  const isLinkedInLink = isLinkedInJobLink(link);
   // const [chatQuestions, setChatQuestions] = useState("");
   // const [chatQAList, setChatQAList] = useState<{ q: string; a: string }[]>([]);
   // const [chatLoading, setChatLoading] = useState(false);
@@ -422,6 +428,7 @@ export default function App() {
       setLinkExists(false);
       setProfileUsedForCompany(false);
       setProfileUsedForCompanyInStore(false);
+      setIsDuplicateJob(false);
       return;
     }
     try {
@@ -437,12 +444,19 @@ export default function App() {
         setLinkExists(data.linkExists ?? false);
         setProfileUsedForCompany(data.profileUsedForCompany ?? false);
         setProfileUsedForCompanyInStore(data.profileUsedForCompanyInStore ?? false);
+        setIsDuplicateJob(
+          data.duplicate ??
+            data.profileUsedForCompany ??
+            data.profileUsedForCompanyInStore ??
+            false
+        );
       } else {
         setCompanyExists(false);
         setCompanyExistsInStore(false);
         setLinkExists(false);
         setProfileUsedForCompany(false);
         setProfileUsedForCompanyInStore(false);
+        setIsDuplicateJob(false);
       }
     } catch {
       setCompanyExists(false);
@@ -450,6 +464,7 @@ export default function App() {
       setLinkExists(false);
       setProfileUsedForCompany(false);
       setProfileUsedForCompanyInStore(false);
+      setIsDuplicateJob(false);
     } finally {
     }
   }, [company, link, profileId]);
@@ -578,8 +593,20 @@ export default function App() {
 
   const handleStore = async () => {
     setError("");
+    if (!profileId) {
+      setError("Select a profile before storing.");
+      return;
+    }
     if (!company.trim() || !title.trim() || !jd.trim() || !link.trim()) {
       setError("Com, Title, JD, and Link are required.");
+      return;
+    }
+    if (isDuplicateJob) {
+      setError("This company is already saved for the selected profile (in DB or job JSON).");
+      return;
+    }
+    if (isLinkedInJobLink(link.trim())) {
+      setError("LinkedIn jobs cannot be stored.");
       return;
     }
     setStoreLoading(true);
@@ -593,7 +620,7 @@ export default function App() {
           jd: jd.trim(),
           link: link.trim(),
           about: about.trim(),
-          profileId: profileId || undefined,
+          profileId,
           templateId: templateId || undefined,
           skipGoogleSheet: true,
         }),
@@ -1179,8 +1206,8 @@ export default function App() {
             required
             placeholder="Job link"
             style={{
-              borderColor: linkExists ? "#dc2626" : undefined,
-              borderWidth: linkExists ? 2 : undefined,
+              borderColor: linkExists || isLinkedInLink ? "#dc2626" : undefined,
+              borderWidth: linkExists || isLinkedInLink ? 2 : undefined,
             }}
           />
         </div>
@@ -1198,7 +1225,7 @@ export default function App() {
           🚀 Bulk Job Extraction (JobRight)
         </summary>
         <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
-          Searches JobRight and keeps processing until your target number of non-duplicate jobs are saved. Skips LinkedIn jobs.
+          Searches JobRight until your target number of non-duplicate jobs are saved. Skips LinkedIn jobs. Every job visited is marked &quot;Already Applied&quot; on JobRight so it won&apos;t appear in the next search.
         </p>
         <div style={{ marginBottom: "6px" }}>
           <label>Number of jobs to save (1-100)</label>
@@ -1272,10 +1299,25 @@ export default function App() {
         <button
           type="button"
           className="btn-primary"
-          disabled={storeLoading || !company.trim() || !title.trim() || !jd.trim() || !link.trim()}
+          disabled={
+            storeLoading ||
+            !profileId ||
+            !company.trim() ||
+            !title.trim() ||
+            !jd.trim() ||
+            !link.trim() ||
+            isDuplicateJob ||
+            isLinkedInLink
+          }
           onClick={handleStore}
         >
-          {storeLoading ? "Storing…" : "Store to app"}
+          {storeLoading
+            ? "Storing…"
+            : isLinkedInLink
+            ? "LinkedIn — not saved"
+            : isDuplicateJob
+            ? "Already saved"
+            : "Store to app"}
         </button>
       </form>
       {/*

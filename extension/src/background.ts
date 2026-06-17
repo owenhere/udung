@@ -145,11 +145,28 @@ chrome.commands.onCommand.addListener((command: string) => {
 });
 
 // Bulk job extraction handler
+
+async function markJobAppliedOnTab(tabId: number): Promise<void> {
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await chrome.tabs.sendMessage(tabId, { action: "markJobApplied" });
+  } catch (err) {
+    console.warn("[Bulk] Failed to mark job as applied:", err);
+  }
+}
+
+function isLinkedInJob(applicationUrl: string, jobPageUrl: string): boolean {
+  return /linkedin\.com/i.test(applicationUrl) || /linkedin\.com/i.test(jobPageUrl);
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.action === "startBulkJobExtraction") {
     (async () => {
       try {
         const { maxJobs = 10, profileId, templateId, baseUrl } = msg;
+        if (!profileId || typeof profileId !== "string") {
+          throw new Error("Select a profile before bulk extraction");
+        }
         const targetSaves = Math.max(1, Math.min(100, Number.parseInt(String(maxJobs), 10) || 10));
         const searchPoolSize = Math.min(500, Math.max(targetSaves * 4, targetSaves + 25));
         
@@ -209,19 +226,19 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         const extractTab = await chrome.tabs.create({ url: jobUrls[0], active: false });
         if (!extractTab.id) throw new Error("Could not create extraction tab");
 
-        const results: { success: boolean; company?: string; title?: string; error?: string }[] = [];
+        const results: { success: boolean; company?: string; title?: string; error?: string; duplicate?: boolean; linkedin?: boolean }[] = [];
         let processed = 0;
         let successCount = 0;
+        let skippedDuplicates = 0;
+        let skippedLinkedIn = 0;
 
-        // Step 4: Process each job
+        // Step 4: Process each job — every visited job is marked "Already Applied" on JobRight
         for (const jobUrl of jobUrls) {
           if (successCount >= targetSaves) break;
           try {
-            // Navigate to job page
             await chrome.tabs.update(extractTab.id, { url: jobUrl });
-            await new Promise(resolve => setTimeout(resolve, 2000));
+            await new Promise((resolve) => setTimeout(resolve, 2000));
 
-            // Inject content script
             try {
               await chrome.tabs.sendMessage(extractTab.id, { action: "chatgptPing" });
             } catch {
@@ -229,33 +246,29 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
                 target: { tabId: extractTab.id },
                 files: ["content.js"],
               });
-              await new Promise(resolve => setTimeout(resolve, 500));
+              await new Promise((resolve) => setTimeout(resolve, 500));
             }
 
-            // Extract job data
             const jobData = await chrome.tabs.sendMessage(extractTab.id, {
-              action: "extractAutoFillJob"
+              action: "extractAutoFillJob",
             });
 
-            if (jobData?.ok) {
-              // Skip LinkedIn jobs
-              const applicationUrl = jobData.link || jobUrl;
-              if (applicationUrl && applicationUrl.includes("linkedin.com")) {
-                processed++;
-                chrome.runtime.sendMessage({ 
-                  type: "BULK_PROGRESS", 
-                  phase: "extracting",
-                  total: jobUrls.length,
-                  processed,
-                  status: `Skipped LinkedIn job (${processed}/${jobUrls.length})`
-                }).catch(() => {});
-                continue;
-              }
+            const applicationUrl = String(jobData?.link || jobUrl).trim();
+            const isLinkedIn = isLinkedInJob(applicationUrl, jobUrl);
 
-              // Send to backend
+            if (isLinkedIn) {
+              skippedLinkedIn++;
+              results.push({
+                success: false,
+                company: jobData?.company,
+                title: jobData?.title,
+                error: "Skipped LinkedIn job",
+                linkedin: true,
+              });
+            } else if (jobData?.ok) {
               const response = await fetch(`${baseUrl}/api/extension/store`, {
                 method: "POST",
-                headers: { 
+                headers: {
                   "Content-Type": "application/json",
                 },
                 credentials: "include",
@@ -266,7 +279,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
                   link: applicationUrl,
                   salary: jobData.salary?.trim() || "",
                   about: "",
-                  profileId: profileId || undefined,
+                  profileId,
                   templateId: templateId || undefined,
                   skipGoogleSheet: true,
                 }),
@@ -275,61 +288,53 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
               if (response.ok) {
                 results.push({ success: true, company: jobData.company, title: jobData.title });
                 successCount++;
-                
-                // Wait for page UI to fully render before marking as applied
-                await new Promise(resolve => setTimeout(resolve, 2000));
-                
-                // Mark job as "Already Applied" to hide from future searches
-                try {
-                  await chrome.tabs.sendMessage(extractTab.id, { action: "markJobApplied" });
-                  console.log(`[Bulk] Marked job as applied: ${jobData.company}`);
-                } catch (err) {
-                  console.warn(`[Bulk] Failed to mark as applied:`, err);
-                  // Don't fail the whole process if marking fails
-                }
               } else {
-                // Get detailed error message from response
                 let errorMsg = "Store failed";
+                let isDuplicate = false;
                 try {
                   const errorData = await response.json();
                   if (errorData.error) {
                     errorMsg = errorData.error;
-                    // For duplicates, mark as applied to skip in future
-                    if (response.status === 409) {
-                      console.log(`[Bulk] Duplicate detected for ${jobData.company}, marking as applied`);
-                      try {
-                        await chrome.tabs.sendMessage(extractTab.id, { action: "markJobApplied" });
-                      } catch (err) {
-                        console.warn(`[Bulk] Failed to mark duplicate as applied:`, err);
-                      }
+                    isDuplicate = response.status === 409 || errorData.duplicate === true;
+                    if (isDuplicate) {
+                      skippedDuplicates++;
                     }
                   }
-                } catch (e) {
+                } catch {
                   // Ignore JSON parse errors
                 }
-                results.push({ success: false, company: jobData.company, error: errorMsg });
+                results.push({
+                  success: false,
+                  company: jobData.company,
+                  error: errorMsg,
+                  duplicate: isDuplicate,
+                });
               }
+            } else {
+              results.push({
+                success: false,
+                error: jobData?.error ? String(jobData.error) : "Extraction failed",
+              });
             }
-
+          } catch (err) {
+            results.push({
+              success: false,
+              error: err instanceof Error ? err.message : "Unknown error",
+            });
+          } finally {
+            await markJobAppliedOnTab(extractTab.id);
             processed++;
-            chrome.runtime.sendMessage({ 
-              type: "BULK_PROGRESS", 
+            chrome.runtime.sendMessage({
+              type: "BULK_PROGRESS",
               phase: "extracting",
               total: jobUrls.length,
               processed,
               success: successCount,
-              status: `Saved ${successCount}/${targetSaves} jobs (processed ${processed}/${jobUrls.length})`
+              skipped: skippedDuplicates,
+              skippedLinkedIn,
+              status: `Saved ${successCount}/${targetSaves} (processed ${processed}/${jobUrls.length}, ${skippedDuplicates} duplicates, ${skippedLinkedIn} LinkedIn skipped)`,
             }).catch(() => {});
-
-            // Polite delay
-            await new Promise(resolve => setTimeout(resolve, 1000));
-
-          } catch (err) {
-            processed++;
-            results.push({ 
-              success: false, 
-              error: err instanceof Error ? err.message : "Unknown error" 
-            });
+            await new Promise((resolve) => setTimeout(resolve, 1000));
           }
         }
 
@@ -342,10 +347,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           total: jobUrls.length,
           processed,
           success: successCount,
+          skipped: skippedDuplicates,
+          skippedLinkedIn,
           status:
             successCount >= targetSaves
-              ? `Complete! Saved ${successCount}/${targetSaves} jobs after processing ${processed} searched jobs.`
-              : `Stopped after processing ${processed} searched jobs. Saved ${successCount}/${targetSaves}. Increase search pool if needed.`
+              ? `Complete! Saved ${successCount}/${targetSaves} (${skippedDuplicates} duplicates, ${skippedLinkedIn} LinkedIn skipped). All processed jobs marked applied on JobRight.`
+              : `Stopped after ${processed} jobs. Saved ${successCount}/${targetSaves} (${skippedDuplicates} duplicates, ${skippedLinkedIn} LinkedIn skipped). Processed jobs marked applied on JobRight.`
         }).catch(() => {});
 
         // Wait 10 seconds, then trigger "Start auto" to work with ChatGPT

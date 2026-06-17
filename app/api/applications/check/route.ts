@@ -4,10 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
-import { promises as fs } from "fs";
-import path from "path";
-
-const EXTENSION_STORAGE_DIR = process.env.EXTENSION_STORAGE_DIR || "data/job-json";
+import { findDuplicateJob, normalizeJobCompany } from "@/lib/job-duplicate";
 
 const CORS_ALLOWED_ORIGINS = (process.env.CORS_ALLOWED_ORIGINS ?? "https://jobright.ai")
   .split(",")
@@ -25,10 +22,6 @@ function corsHeaders(request: Request): Headers {
   h.set("Access-Control-Allow-Methods", "GET, OPTIONS");
   h.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
   return h;
-}
-
-function normalizeCompany(s: string): string {
-  return (s || "").trim().toLowerCase();
 }
 
 function normalizeLink(s: string): string {
@@ -62,10 +55,8 @@ export async function GET(request: Request) {
         }
       }
     }
-    // When unauthenticated, filter stays {} — check against all applications (public read for company/link existence)
 
     const coll = db.collection(collections.applications);
-    // Index speeds up filter by associatedProfile; projection avoids transferring resume etc.
     await coll.createIndex({ associatedProfile: 1 }).catch(() => {});
     const applications = await coll
       .find(filter, {
@@ -77,7 +68,7 @@ export async function GET(request: Request) {
       })
       .toArray();
 
-    const companyNorm = companyParam ? normalizeCompany(companyParam) : "";
+    const companyNorm = companyParam ? normalizeJobCompany(companyParam) : "";
     const linkNorm = linkParam ? normalizeLink(linkParam) : "";
     const profileId = profileIdParam && ObjectId.isValid(profileIdParam) ? profileIdParam : null;
 
@@ -86,36 +77,27 @@ export async function GET(request: Request) {
     let profileUsedForCompany = false;
     let companyExistsInStore = false;
     let profileUsedForCompanyInStore = false;
+    let duplicate = false;
+    let duplicateInDb = false;
+    let duplicateInFiles = false;
 
-    const storageDir = path.isAbsolute(EXTENSION_STORAGE_DIR)
-      ? EXTENSION_STORAGE_DIR
-      : path.join(process.cwd(), EXTENSION_STORAGE_DIR);
-    try {
-      const entries = await fs.readdir(storageDir, { withFileTypes: true });
-      for (const e of entries) {
-        if (!e.isFile() || !e.name.endsWith(".json")) continue;
-        try {
-          const raw = await fs.readFile(path.join(storageDir, e.name), "utf8");
-          const data = JSON.parse(raw) as { company?: string; profileId?: string };
-          const storedCompany = normalizeCompany(String(data.company ?? ""));
-          const storedProfileId = data.profileId ? String(data.profileId).trim() : "";
-          if (companyNorm && storedCompany === companyNorm) {
-            companyExistsInStore = true;
-            if (profileId && storedProfileId && storedProfileId === profileId) {
-              profileUsedForCompanyInStore = true;
-            }
-          }
-        } catch {
-          // skip
-        }
-      }
-    } catch {
-      // dir may not exist
+    if (companyNorm && profileId) {
+      const duplicateResult = await findDuplicateJob({
+        company: companyParam ?? "",
+        profileId,
+      });
+      duplicate = duplicateResult.duplicate;
+      duplicateInDb = duplicateResult.inDb;
+      duplicateInFiles = duplicateResult.inFiles;
+      profileUsedForCompany = duplicateResult.inDb;
+      profileUsedForCompanyInStore = duplicateResult.inFiles;
+      companyExists = duplicateResult.duplicate;
+      companyExistsInStore = duplicateResult.inFiles;
     }
 
     for (const app of applications) {
       const job = app.associatedJob as { company?: string; link?: string } | undefined;
-      const appCompany = job?.company ? normalizeCompany(job.company) : "";
+      const appCompany = job?.company ? normalizeJobCompany(job.company) : "";
       const appLink = job?.link ? normalizeLink(job.link) : "";
       const appProfileId = (app.associatedProfile as ObjectId)?.toString();
 
@@ -128,6 +110,8 @@ export async function GET(request: Request) {
         appProfileId === profileId
       ) {
         profileUsedForCompany = true;
+        duplicate = true;
+        duplicateInDb = true;
       }
     }
 
@@ -139,6 +123,9 @@ export async function GET(request: Request) {
         profileUsedForCompany,
         companyExistsInStore,
         profileUsedForCompanyInStore,
+        duplicate,
+        duplicateInDb,
+        duplicateInFiles,
       },
       { headers }
     );
