@@ -220,7 +220,7 @@ For score **3** signals repeated in JD or listed as preferred:
 - MUST add unless clearly irrelevant to role family
 - Prefer exp_add + skills_add over leaving gaps
 
-**Coverage target:** 85-95% of score 4-5 signals explicitly present in output text.
+**Coverage target:** 95-98% of score 4-5 signals explicitly present in output text.
 
 ### BURIED EVIDENCE PROMOTION (MANDATORY)
 
