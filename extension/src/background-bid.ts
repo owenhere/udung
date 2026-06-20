@@ -221,7 +221,8 @@ async function resolveBatchQuestionAnswers(
     choiceMode?: "single" | "multi" | "dropdown";
     maxLength?: number;
   }[],
-  useChatGpt: boolean
+  useChatGpt: boolean,
+  promptConditions?: string
 ): Promise<Record<string, string>> {
   const answers: Record<string, string> = {};
   const uniqueFields = dedupeScanFields(fields);
@@ -262,6 +263,7 @@ async function resolveBatchQuestionAnswers(
     title: job.title,
     jdSnippet: job.jd.slice(0, 2500),
     profile: job.profile,
+    conditions: promptConditions,
   });
 
   const qaJob = await createQaJob({
@@ -304,7 +306,12 @@ async function resolveBatchQuestionAnswers(
 
 async function applySingleJob(
   job: BidJob,
-  options: { autoSubmit: boolean; useChatGpt: boolean; onStatus?: (status: string) => void }
+  options: {
+    autoSubmit: boolean;
+    useChatGpt: boolean;
+    promptConditions?: string;
+    onStatus?: (status: string) => void;
+  }
 ): Promise<{ status: string; error?: string }> {
   const status = (msg: string) => options.onStatus?.(msg);
 
@@ -385,7 +392,12 @@ async function applySingleJob(
         ? "Waiting for ChatGPT answers (ensure worker is running)..."
         : "Filling custom answers..."
     );
-    const answers = await resolveBatchQuestionAnswers(job, scanRes.fields, options.useChatGpt);
+    const answers = await resolveBatchQuestionAnswers(
+      job,
+      scanRes.fields,
+      options.useChatGpt,
+      options.promptConditions
+    );
 
     status("Filling remaining answers...");
     let fillRes: {
@@ -480,6 +492,7 @@ export async function runSingleBidJob(options: {
   jobIndex?: number;
   autoSubmit?: boolean;
   useChatGpt?: boolean;
+  promptConditions?: string;
   onProgress?: (progress: BidBatchProgress) => void;
 }): Promise<BidBatchProgress> {
   const notify = (patch: Partial<BidBatchProgress> & { status?: string }) => {
@@ -518,6 +531,7 @@ export async function runSingleBidJob(options: {
     const result = await applySingleJob(job, {
       autoSubmit: options.autoSubmit === true,
       useChatGpt: options.useChatGpt !== false,
+      promptConditions: options.promptConditions,
       onStatus: (status) => notify({ status }),
     });
     progress.results.push({
@@ -560,6 +574,7 @@ export async function runBidBatch(options: {
   limit?: number;
   autoSubmit?: boolean;
   useChatGpt?: boolean;
+  promptConditions?: string;
   onProgress?: (progress: BidBatchProgress) => void;
 }): Promise<BidBatchProgress> {
   if (bidRunning) {
@@ -612,6 +627,7 @@ export async function runBidBatch(options: {
         const result = await applySingleJob(job, {
           autoSubmit: options.autoSubmit === true,
           useChatGpt: options.useChatGpt !== false,
+          promptConditions: options.promptConditions,
         });
         progress.results.push({
           filename: job.filename,

@@ -142,6 +142,7 @@ export default function App() {
   const [bidLimit, setBidLimit] = useState("5");
   const [bidAutoSubmit, setBidAutoSubmit] = useState(false);
   const [bidUseChatGpt, setBidUseChatGpt] = useState(true);
+  const [bidPromptConditions, setBidPromptConditions] = useState("");
   const [bidRunning, setBidRunning] = useState(false);
   const [bidStatus, setBidStatus] = useState("Idle");
   const [bidLastError, setBidLastError] = useState("");
@@ -300,6 +301,7 @@ export default function App() {
         "qaWorkerBatchSize",
         "qaWorkerDelayBeforePollMs",
         "qaWorkerDelayAfterDoneMs",
+        "bidPromptConditions",
       ],
       async (data) => {
         if (typeof data.autoInitialPrompt === "string") setAutoInitialPrompt(data.autoInitialPrompt);
@@ -318,6 +320,7 @@ export default function App() {
         if (typeof data.qaWorkerBatchSize === "string") setQaWorkerBatchSize(data.qaWorkerBatchSize);
         if (typeof data.qaWorkerDelayBeforePollMs === "string") setQaWorkerDelayBeforePollMs(data.qaWorkerDelayBeforePollMs);
         if (typeof data.qaWorkerDelayAfterDoneMs === "string") setQaWorkerDelayAfterDoneMs(data.qaWorkerDelayAfterDoneMs);
+        if (typeof data.bidPromptConditions === "string") setBidPromptConditions(data.bidPromptConditions);
         const role = await getExtensionRole();
         setExtensionRoleState(role);
       }
@@ -1193,6 +1196,10 @@ export default function App() {
     }
   }, [qaTestQuestion, company, title, jd, profileId]);
 
+  const persistBidSettings = useCallback(() => {
+    chrome.storage.local.set({ bidPromptConditions });
+  }, [bidPromptConditions]);
+
   const handleLoadBidPreview = useCallback(async () => {
     setBidLastError("");
     try {
@@ -1238,6 +1245,7 @@ export default function App() {
         jobIndex: 0,
         autoSubmit: bidAutoSubmit,
         useChatGpt: bidUseChatGpt,
+        promptConditions: bidPromptConditions.trim() || undefined,
       })) as { ok?: boolean; started?: boolean; error?: string } | undefined;
 
       if (response === undefined) {
@@ -1263,7 +1271,7 @@ export default function App() {
         handleLoadBidPreview().catch(() => {});
       }
     }
-  }, [bidRunFolder, bidAutoSubmit, bidUseChatGpt, handleLoadBidPreview]);
+  }, [bidRunFolder, bidAutoSubmit, bidUseChatGpt, bidPromptConditions, handleLoadBidPreview]);
 
   const handleStartBidBatch = useCallback(async () => {
     setBidLastError("");
@@ -1278,6 +1286,7 @@ export default function App() {
         limit: Number.parseInt(bidLimit, 10) || 5,
         autoSubmit: bidAutoSubmit,
         useChatGpt: bidUseChatGpt,
+        promptConditions: bidPromptConditions.trim() || undefined,
       })) as { ok?: boolean; started?: boolean; error?: string } | undefined;
 
       if (response === undefined) {
@@ -1308,6 +1317,7 @@ export default function App() {
     bidLimit,
     bidAutoSubmit,
     bidUseChatGpt,
+    bidPromptConditions,
     handleLoadBidPreview,
   ]);
 
@@ -1786,6 +1796,20 @@ export default function App() {
           />
           Auto-submit after fill (review first recommended)
         </label>
+        <div style={{ marginBottom: "6px" }}>
+          <label>GPT answer conditions (optional)</label>
+          <p style={{ margin: "0 0 4px", fontSize: "10px", color: "#71717a" }}>
+            Free-form text — copied verbatim into every ChatGPT prompt.
+          </p>
+          <textarea
+            value={bidPromptConditions}
+            onChange={(e) => setBidPromptConditions(e.target.value)}
+            onBlur={persistBidSettings}
+            rows={5}
+            placeholder={`I want Fully Remote.\nNot relocate and I am available travel less than 10%\nSalary expectation: $190k–$250k USD\nWork authorization: US citizen, no sponsorship needed\nWilling to relocate: No`}
+            style={{ width: "100%", fontSize: "11px", resize: "vertical" }}
+          />
+        </div>
         <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
           <button
             type="button"

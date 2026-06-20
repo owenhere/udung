@@ -336,6 +336,18 @@ export function normalizeQuestionKey(label: string): string {
     .trim();
 }
 
+function appendPromptConditions(lines: string[], conditions?: string): void {
+  const trimmed = conditions?.trim();
+  if (!trimmed) return;
+  lines.push(
+    "",
+    "Candidate answer conditions (apply to EVERY answer — remote work, relocation, travel, salary, work authorization, etc.):",
+    trimmed,
+    "",
+    "When a question relates to any condition above, choose the listed option or write text that matches these preferences. Do not contradict them."
+  );
+}
+
 export function buildSingleQuestionJsonPrompt(params: {
   questionLabel: string;
   company?: string;
@@ -344,6 +356,7 @@ export function buildSingleQuestionJsonPrompt(params: {
   resumeSummary?: string;
   maxWords?: number;
   maxLength?: number;
+  conditions?: string;
 }): string {
   const maxWords = params.maxWords ?? 180;
   const maxLengthRule = params.maxLength
@@ -361,9 +374,12 @@ export function buildSingleQuestionJsonPrompt(params: {
     `- "question" must exactly match the question below`,
     maxLengthRule,
     `- No extra keys, no explanation`,
-    "",
-    `Question: ${params.questionLabel}`,
   ];
+  if (params.conditions?.trim()) {
+    lines.push(`- Follow the candidate answer conditions below for every answer`);
+  }
+  appendPromptConditions(lines, params.conditions);
+  lines.push("", `Question: ${params.questionLabel}`);
   if (params.company) lines.push(`Company: ${params.company}`);
   if (params.title) lines.push(`Role: ${params.title}`);
   if (params.jdSnippet) lines.push("", "Job description excerpt:", params.jdSnippet.slice(0, 2000));
@@ -427,6 +443,7 @@ export function buildBatchQuestionsJsonPrompt(params: {
   jdSnippet?: string;
   profile?: Record<string, unknown> | null;
   maxWords?: number;
+  conditions?: string;
 }): string {
   const maxWords = params.maxWords ?? 150;
   const formatted = params.questions.map((q) => formatQuestionForPrompt(q));
@@ -453,10 +470,12 @@ export function buildBatchQuestionsJsonPrompt(params: {
     "- When (preferred: ...) is shown, pick the listed option that best matches that intent; still copy exact option text, not the preferred phrase",
     `- Each value is plain text only (no markdown), max ${maxWords} words unless [max N characters] is shown — then stay within N characters`,
     "- No extra keys, no explanation, no nested objects",
-    "",
-    "Questions:",
-    numbered,
   ];
+  if (params.conditions?.trim()) {
+    lines.push("- Follow the candidate answer conditions below for every answer");
+  }
+  appendPromptConditions(lines, params.conditions);
+  lines.push("", "Questions:", numbered);
   if (personalHints.length > 0) {
     lines.push(
       "",

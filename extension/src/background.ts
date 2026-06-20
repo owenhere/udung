@@ -199,12 +199,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     const jobIndex = Number.parseInt(String(msg.jobIndex ?? 0), 10) || 0;
     const autoSubmit = msg.autoSubmit === true;
     const useChatGpt = msg.useChatGpt !== false;
+    const promptConditions =
+      typeof msg.promptConditions === "string" ? msg.promptConditions : undefined;
 
     runSingleBidJob({
       runFolder,
       jobIndex,
       autoSubmit,
       useChatGpt,
+      promptConditions,
       onProgress: (progress) => {
         chrome.runtime.sendMessage({ type: "BID_PROGRESS", progress }).catch(() => {});
       },
@@ -236,12 +239,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     const limit = Number.parseInt(String(msg.limit ?? 5), 10) || 5;
     const autoSubmit = msg.autoSubmit === true;
     const useChatGpt = msg.useChatGpt !== false;
+    const promptConditions =
+      typeof msg.promptConditions === "string" ? msg.promptConditions : undefined;
 
     runBidBatch({
       runFolder,
       limit,
       autoSubmit,
       useChatGpt,
+      promptConditions,
       onProgress: (state) => {
         chrome.runtime.sendMessage({ type: "BID_PROGRESS", progress: state }).catch(() => {});
       },
