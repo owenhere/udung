@@ -16,6 +16,11 @@ import {
   fillGreenhouseBidForm,
 } from "./bid-greenhouse";
 import {
+  collectRipplingFormFields,
+  collectRipplingFormFieldsAsync,
+  fillRipplingBidForm,
+} from "./bid-rippling";
+import {
   collectLeverFormFields,
   collectLeverFormFieldsAsync,
   fillLeverBidForm,
@@ -73,6 +78,8 @@ export interface BidFormField {
   ashbyFieldPath?: string;
   /** Ashby location autocomplete field. */
   ashbyLocation?: boolean;
+  /** Rippling location autocomplete field. */
+  ripplingLocation?: boolean;
   /** HTML maxlength attribute on text/textarea inputs. */
   maxLength?: number;
 }
@@ -664,6 +671,7 @@ export function collectFormFields(platform: BidPlatform): BidFormField[] {
   if (platform === "lever") return collectLeverFormFields();
   if (platform === "ashby") return collectAshbyFormFields();
   if (platform === "greenhouse") return collectGreenhouseFormFields();
+  if (platform === "rippling") return collectRipplingFormFields();
   return dedupeFormFields(consolidateChoiceFields(collectGenericFields()));
 }
 
@@ -671,6 +679,7 @@ export async function collectFormFieldsAsync(platform: BidPlatform): Promise<Bid
   if (platform === "ashby") return collectAshbyFormFieldsAsync();
   if (platform === "lever") return collectLeverFormFieldsAsync();
   if (platform === "greenhouse") return collectGreenhouseFormFieldsAsync();
+  if (platform === "rippling") return collectRipplingFormFieldsAsync();
   const fields = collectFormFields(platform);
   for (const field of fields) {
     if (field.customSelect && field.element) {
@@ -856,6 +865,18 @@ export async function fillBidForm(params: {
       skipNavigate,
       fillMode,
       scanFields,
+    });
+  }
+
+  if (platform === "rippling") {
+    return fillRipplingBidForm({
+      profileInfo,
+      answers,
+      pdfBytes,
+      pdfFilename,
+      autoSubmit,
+      skipNavigate,
+      fillMode,
     });
   }
 

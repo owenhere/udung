@@ -6,6 +6,7 @@ import { detectPlatformFromUrl, getBidPlatformStrategy } from "./bid-platform";
 import { filterAshbyScanFields } from "./bid-ashby";
 import { filterGreenhouseScanFields } from "./bid-greenhouse";
 import { filterLeverScanFields } from "./bid-lever";
+import { filterRipplingScanFields } from "./bid-rippling";
 import { prepareBidPage } from "./bid-navigate";
 import type { BidJobProfileInfo, BidPlatform } from "./bid-api";
 
@@ -884,9 +885,11 @@ function registerMessageListener(): void {
               ? filterAshbyScanFields(scanned)
               : platform === "greenhouse"
                 ? filterGreenhouseScanFields(scanned)
-                : strategy.gptScope === "required_only"
-                  ? scanned.filter((field) => field.required || field.type === "file")
-                  : scanned;
+                : platform === "rippling"
+                  ? filterRipplingScanFields(scanned)
+                  : strategy.gptScope === "required_only"
+                    ? scanned.filter((field) => field.required || field.type === "file")
+                    : scanned;
         const fields = forScan.map((field) => ({
           label: field.label,
           key: field.key,

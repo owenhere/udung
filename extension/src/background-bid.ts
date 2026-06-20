@@ -27,6 +27,7 @@ import {
   parseBatchQaJsonResponse,
   questionLabelForMatch,
 } from "./chatgpt-parse";
+import { ripplingApplyUrl } from "./bid-rippling";
 import { isConnectionError, sendTabMessage } from "./tab-messaging";
 
 /** Keep in sync with bid-platform.ts STRATEGIES (background SW must not import bid-platform — shared chunk breaks MV3). */
@@ -42,6 +43,9 @@ function getBidPlatformStrategy(platform: BidPlatform): {
   }
   if (platform === "greenhouse") {
     return { fillScope: "required_only", gptScope: "required_only" };
+  }
+  if (platform === "rippling") {
+    return { fillScope: "required_only", gptScope: "all_required" };
   }
   return { fillScope: "required_only", gptScope: "required_only" };
 }
@@ -159,6 +163,7 @@ function shouldResolveField(
   platform: BidPlatform
 ): boolean {
   if (field.type === "file") return false;
+  if (platform === "rippling") return field.required === true;
   const scope = gptScopeForPlatform(platform);
   if (scope === "all_non_profile") return true;
   if (!field.required) return false;
@@ -294,7 +299,9 @@ async function applySingleJob(
   await updateBidJobStatusApi(job.runFolder, job.filename, "in_progress");
   status(`Opening ${job.company} apply page...`);
 
-  const tab = await chrome.tabs.create({ url: job.link, active: true });
+  const openUrl =
+    job.platform === "rippling" ? ripplingApplyUrl(job.link) : job.link;
+  const tab = await chrome.tabs.create({ url: openUrl, active: true });
   if (!tab.id) {
     return { status: "failed", error: "Could not open tab" };
   }

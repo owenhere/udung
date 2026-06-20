@@ -3,6 +3,7 @@ import type { BidPlatform } from "./bid-api";
 import { ASHBY_BID_STRATEGY } from "./bid-ashby";
 import { GREENHOUSE_BID_STRATEGY } from "./bid-greenhouse";
 import { LEVER_BID_STRATEGY } from "./bid-lever";
+import { RIPPLING_BID_STRATEGY } from "./bid-rippling";
 
 /** Detect ATS platform from job URL (extension-side). Keep in sync with lib/bid-jobs.ts */
 export function detectPlatformFromUrl(url: string): BidPlatform {
@@ -30,6 +31,7 @@ const STRATEGIES: Record<string, BidPlatformStrategy> = {
   ashby: ASHBY_BID_STRATEGY,
   lever: LEVER_BID_STRATEGY,
   greenhouse: GREENHOUSE_BID_STRATEGY,
+  rippling: RIPPLING_BID_STRATEGY,
 };
 
 const DEFAULT_STRATEGY: BidPlatformStrategy = {
