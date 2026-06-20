@@ -11,17 +11,17 @@ import { normalizeQuestionKey } from "./chatgpt-parse";
 
 /** Ashby bid policy — update here when changing Ashby auto-apply behavior. */
 export const ASHBY_BID_STRATEGY = {
-  fillScope: "all_fields" as const,
-  gptScope: "all_non_profile" as const,
+  fillScope: "required_only" as const,
+  gptScope: "all_required" as const,
 };
 
-export function ashbyShouldSendToGpt(field: { type: string }): boolean {
-  return field.type !== "file";
+export function ashbyShouldSendToGpt(field: { type: string; required?: boolean }): boolean {
+  return field.type !== "file" && field.required === true;
 }
 
-/** Ashby sends all non-file fields to GPT — no scan filtering. */
+/** Only required fields (+ resume file) go to scan/GPT. */
 export function filterAshbyScanFields(fields: BidFormField[]): BidFormField[] {
-  return fields;
+  return fields.filter((field) => field.required || field.type === "file");
 }
 
 function sleep(ms: number): Promise<void> {
@@ -123,16 +123,25 @@ export function getAshbyFieldBlocksForFill(field: {
 }
 
 function isAshbyBlockRequired(block: HTMLElement, meta?: AshbyFieldMeta): boolean {
-  if (meta?.isRequired) return true;
   const titleEl = block.querySelector(
     ".ashby-application-form-question-title, label[class*='question-title'], label[class*='_label_']"
   );
-  if (titleEl?.className && /_required_|required/i.test(titleEl.className)) return true;
+  // Ashby marks required questions with _required_ on the label (e.g. _required_f7cvd_91).
+  if (titleEl?.className && /_required_/i.test(titleEl.className)) return true;
   if (titleEl?.textContent && /[\*✱]/.test(titleEl.textContent)) return true;
-  if (block.querySelector('[class*="_required_"], [class*="required"]')) return true;
-  if (block.querySelector('[aria-required="true"], input[required], select[required], textarea[required]')) {
-    return true;
+
+  const input = block.querySelector(
+    'input:not([type="hidden"]):not([type="submit"]), textarea, select'
+  );
+  if (
+    input instanceof HTMLInputElement ||
+    input instanceof HTMLTextAreaElement ||
+    input instanceof HTMLSelectElement
+  ) {
+    if (input.required || input.getAttribute("aria-required") === "true") return true;
   }
+
+  if (meta?.isRequired === true) return true;
   return false;
 }
 
@@ -707,7 +716,21 @@ export function consolidateAshbyFields(fields: BidFormField[]): BidFormField[] {
 }
 
 export function collectAshbyFormFields(): BidFormField[] {
-  return consolidateAshbyFields(collectAshbyFields());
+  const fields = attachAshbyFieldPaths(consolidateAshbyFields(collectAshbyFields()));
+  return fields;
+}
+
+function attachAshbyFieldPaths(fields: BidFormField[]): BidFormField[] {
+  for (const field of fields) {
+    if (field.ashbyFieldPath) continue;
+    const path =
+      field.element?.getAttribute("data-field-path") ||
+      field.element
+        ?.closest("[data-field-entry-id]")
+        ?.getAttribute("data-field-path");
+    if (path) field.ashbyFieldPath = path;
+  }
+  return fields;
 }
 
 export async function collectAshbyFormFieldsAsync(): Promise<BidFormField[]> {
@@ -733,15 +756,24 @@ function ashbyAnswerForField(field: BidFormField, answers: Record<string, string
   const coreLabel = stripPromptDecorations(field.label);
   const labelKey = normalizeText(field.label);
   const normalizedKey = normalizeQuestionKey(coreLabel);
-  for (const key of [
+  const variants = [
     field.key,
+    field.ashbyFieldPath ? `ashby-${field.ashbyFieldPath}` : "",
     normalizedKey,
     normalizeQuestionKey(field.label),
     labelKey,
     field.label.toLowerCase(),
     coreLabel.toLowerCase(),
-  ]) {
+  ];
+  for (const key of variants) {
     if (key && answers[key]) return answers[key];
+  }
+  for (const [k, v] of Object.entries(answers)) {
+    if (!v?.trim()) continue;
+    const kn = normalizeQuestionKey(stripPromptDecorations(k));
+    if (kn === normalizedKey || kn.includes(normalizedKey) || normalizedKey.includes(kn)) {
+      return v;
+    }
   }
   return (
     Object.entries(answers).find(
@@ -751,6 +783,61 @@ function ashbyAnswerForField(field: BidFormField, answers: Record<string, string
         k.includes(labelKey)
     )?.[1] || ""
   );
+}
+
+function findAshbyFieldBlock(field: BidFormField): HTMLElement | null {
+  if (field.ashbyFieldPath) {
+    const byPath = document.querySelector<HTMLElement>(
+      `[data-field-path="${CSS.escape(field.ashbyFieldPath)}"]`
+    );
+    if (byPath) return byPath;
+  }
+  if (field.element?.isConnected) return field.element;
+  return null;
+}
+
+/** Re-query live input from the field block (Ashby re-renders after resume upload). */
+function resolveAshbyControl(
+  field: BidFormField
+): HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null {
+  const block = findAshbyFieldBlock(field);
+  if (block) {
+    if (field.type === "textarea") {
+      const ta = block.querySelector<HTMLTextAreaElement>("textarea");
+      if (ta) return ta;
+    }
+    if (field.type === "select" && !field.customSelect) {
+      const sel = block.querySelector<HTMLSelectElement>("select");
+      if (sel) return sel;
+    }
+    const text = findAshbyTextInput(block);
+    if (text) return text;
+    const ta = block.querySelector<HTMLTextAreaElement>("textarea");
+    if (ta) return ta;
+    const sel = block.querySelector<HTMLSelectElement>("select");
+    if (sel) return sel;
+  }
+  const input = field.input;
+  if (
+    input instanceof HTMLInputElement ||
+    input instanceof HTMLTextAreaElement ||
+    input instanceof HTMLSelectElement
+  ) {
+    return input.isConnected ? input : null;
+  }
+  return null;
+}
+
+function resolveAshbyRadioInputs(field: BidFormField): HTMLInputElement[] {
+  const block = findAshbyFieldBlock(field);
+  if (block) {
+    const radios = Array.from(block.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+    if (radios.length > 0) return radios;
+  }
+  if (field.groupInputs?.length) {
+    return field.groupInputs.filter((r) => r.isConnected);
+  }
+  return field.input instanceof HTMLInputElement ? [field.input] : [];
 }
 
 function truncateAshbyValue(value: string, maxLength?: number): string {
@@ -769,6 +856,9 @@ function setAshbyInputValue(
       (input instanceof HTMLSelectElement ? undefined : ashbyInputMaxLength(input))
   );
   input.focus();
+  if (!(input instanceof HTMLSelectElement)) {
+    input.click();
+  }
   if (input instanceof HTMLSelectElement) {
     for (const opt of input.options) {
       const label = (opt.textContent || "").trim();
@@ -936,8 +1026,12 @@ function profileValueForLabel(label: string, profile: BidJobProfileInfo): string
 }
 
 function isAshbyFieldFilled(field: BidFormField): boolean {
-  if (field.type === "radio" && field.groupInputs?.length) {
-    return field.groupInputs.some((r) => r.checked);
+  if (field.type === "radio" && field.ashbyBoolean && field.element) {
+    return isAshbyBooleanFilled(field.element);
+  }
+  if (field.type === "radio") {
+    const radios = resolveAshbyRadioInputs(field);
+    if (radios.length) return radios.some((r) => r.checked);
   }
   if (field.type === "checkbox" && field.groupInputs && field.groupInputs.length > 1) {
     return field.groupInputs.some((c) => c.checked);
@@ -948,18 +1042,23 @@ function isAshbyFieldFilled(field: BidFormField): boolean {
   if (field.customSelect && field.element) {
     return isCustomSelectFilled(field.element);
   }
-  if (field.ashbyBoolean && field.element) {
-    return isAshbyBooleanFilled(field.element);
-  }
-  if (field.ashbyLocation && field.input instanceof HTMLInputElement) {
-    return !!field.input.value?.trim();
+  if (field.ashbyLocation) {
+    const control = resolveAshbyControl(field);
+    if (control instanceof HTMLInputElement) return !!control.value?.trim();
   }
   if (field.type === "select" && field.input instanceof HTMLSelectElement) {
-    const val = field.input.value?.trim();
-    return !!val && field.input.selectedIndex > 0;
+    const sel = (resolveAshbyControl(field) as HTMLSelectElement | null) ?? field.input;
+    const val = sel.value?.trim();
+    if (!val) return false;
+    const firstOpt = sel.options[0];
+    if (firstOpt && (firstOpt.value === "" || /select|choose|pick/i.test(firstOpt.textContent || ""))) {
+      return sel.selectedIndex > 0;
+    }
+    return true;
   }
-  if (field.input instanceof HTMLInputElement || field.input instanceof HTMLTextAreaElement) {
-    return !!field.input.value?.trim();
+  const control = resolveAshbyControl(field);
+  if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) {
+    return !!control.value?.trim();
   }
   return false;
 }
@@ -1027,7 +1126,7 @@ export async function fillAshbyBidForm(params: {
     await sleep(1500);
   }
 
-  const fields = collectAshbyFormFields();
+  const fields = await collectAshbyFormFieldsAsync();
   if (fields.length === 0) {
     return {
       ok: false,
@@ -1061,6 +1160,7 @@ export async function fillAshbyBidForm(params: {
 
     if (fillMode !== "answers") continue;
     if (field.type === "file") continue;
+    if (!field.required && !fromAnswers) continue;
 
     if (field.type === "radio" && field.ashbyBoolean && field.element) {
       const blocks = getAshbyFieldBlocksForFill(field);
@@ -1074,14 +1174,10 @@ export async function fillAshbyBidForm(params: {
     }
 
     if (field.type === "radio" && field.groupInputs?.length) {
+      const radios = resolveAshbyRadioInputs(field);
       let filled = false;
-      if (fromAnswers) {
-        filled = setAshbyRadioFromAnswer(
-          field.groupInputs,
-          fromAnswers,
-          field.label,
-          field.element
-        );
+      if (fromAnswers && radios.length > 0) {
+        filled = setAshbyRadioFromAnswer(radios, fromAnswers, field.label, field.element);
       }
       if (filled) filledCount++;
       else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
@@ -1100,20 +1196,27 @@ export async function fillAshbyBidForm(params: {
       continue;
     }
 
-    if (field.type === "select" && field.input instanceof HTMLSelectElement && !field.customSelect) {
-      if (fromAnswers && setAshbyInputValue(field.input, fromAnswers)) filledCount++;
+    if (field.type === "select" && !field.customSelect) {
+      const control = resolveAshbyControl(field);
+      if (control instanceof HTMLSelectElement && fromAnswers) {
+        setAshbyInputValue(control, fromAnswers);
+        field.input = control;
+      }
+      if (isAshbyFieldFilled(field)) filledCount++;
       else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
       continue;
     }
 
     if (field.customSelect && field.element) {
-      if (fromAnswers && (await setCustomSelectValue(field.element, fromAnswers))) filledCount++;
+      const block = findAshbyFieldBlock(field) ?? field.element;
+      if (fromAnswers && (await setCustomSelectValue(block, fromAnswers))) filledCount++;
       else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
       continue;
     }
 
-    if (field.ashbyLocation && field.element && fromAnswers) {
-      if (await setAshbyLocationValue(field.element, fromAnswers)) filledCount++;
+    if (field.ashbyLocation && fromAnswers) {
+      const block = findAshbyFieldBlock(field) ?? field.element;
+      if (block && (await setAshbyLocationValue(block, fromAnswers))) filledCount++;
       else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
       continue;
     }
@@ -1124,7 +1227,13 @@ export async function fillAshbyBidForm(params: {
       continue;
     }
 
-    setAshbyInputValue(field.input, value, field.maxLength);
+    const control = resolveAshbyControl(field);
+    if (!control) {
+      if (field.required) pushAshbyUnanswered(unanswered, field, unansweredKeys);
+      continue;
+    }
+    setAshbyInputValue(control, value, field.maxLength);
+    field.input = control;
     if (isAshbyFieldFilled(field)) filledCount++;
     else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
   }
@@ -1132,8 +1241,13 @@ export async function fillAshbyBidForm(params: {
   if (fillMode === "answers") {
     await sleep(400);
     for (const field of fields) {
-      if (field.type === "file") continue;
-      if (!isAshbyFieldFilled(field)) pushAshbyUnanswered(unanswered, field, unansweredKeys);
+      if (field.type === "file" || !field.required) continue;
+      const hasAnswer =
+        !!ashbyAnswerForField(field, answers) || !!profileValueForLabel(field.label, profileInfo);
+      if (!hasAnswer) continue;
+      if (!isAshbyFieldFilled(field)) {
+        pushAshbyUnanswered(unanswered, field, unansweredKeys);
+      }
     }
   }
 

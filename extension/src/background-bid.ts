@@ -28,7 +28,7 @@ function getBidPlatformStrategy(platform: BidPlatform): {
   gptScope: "required_only" | "all_non_profile" | "all_required";
 } {
   if (platform === "ashby") {
-    return { fillScope: "all_fields", gptScope: "all_non_profile" };
+    return { fillScope: "required_only", gptScope: "all_required" };
   }
   if (platform === "lever") {
     return { fillScope: "required_only", gptScope: "all_required" };
@@ -163,6 +163,13 @@ function storeAnswer(
   answers[field.key] = trimmed;
   answers[field.label.toLowerCase()] = trimmed;
   answers[normalizeQuestionKey(field.label)] = trimmed;
+  const stripped = field.label
+    .replace(/\s*\[[^\]]*\]\s*/g, " ")
+    .replace(/\s*\(preferred:\s*[^)]*\)\s*/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  if (stripped) answers[stripped] = trimmed;
 }
 
 function gptScopeForPlatform(
