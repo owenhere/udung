@@ -1,0 +1,180 @@
+import { fetchWithAuth } from "./api";
+
+export type BidPlatform =
+  | "lever"
+  | "greenhouse"
+  | "ashby"
+  | "workday"
+  | "rippling"
+  | "workable"
+  | "pinpoint"
+  | "hirebridge"
+  | "adp"
+  | "paycom"
+  | "generic";
+
+export interface BidJobProfileInfo {
+  name: string;
+  title: string;
+  location: string;
+  email: string;
+  phone: string;
+  linkedin: string;
+}
+
+export interface BidJob {
+  filename: string;
+  runFolder: string;
+  company: string;
+  title: string;
+  link: string;
+  jd: string;
+  profileId: string;
+  templateId: string;
+  profileInfo: BidJobProfileInfo;
+  profile: Record<string, unknown> | null;
+  summary: string;
+  platform: BidPlatform;
+  pdfFilename: string | null;
+  bidStatus: string;
+  bidError?: string;
+}
+
+async function readApiJson<T>(res: Response): Promise<T> {
+  const text = await res.text();
+  const trimmed = text.trim();
+  if (!trimmed) throw new Error(`Empty response (HTTP ${res.status})`);
+  if (trimmed.startsWith("<!DOCTYPE") || trimmed.startsWith("<html")) {
+    throw new Error(`Server returned HTML (HTTP ${res.status}). Check Base URL and login.`);
+  }
+  return JSON.parse(text) as T;
+}
+
+export async function fetchBidJobs(options?: {
+  runFolder?: string;
+  limit?: number;
+}): Promise<{ runFolder: string | null; jobs: BidJob[]; remaining: number }> {
+  const params = new URLSearchParams();
+  if (options?.runFolder) params.set("runFolder", options.runFolder);
+  if (options?.limit) params.set("limit", String(options.limit));
+  const res = await fetchWithAuth(`/api/extension/bid-jobs?${params.toString()}`);
+  const data = await readApiJson<{
+    success?: boolean;
+    runFolder?: string | null;
+    jobs?: BidJob[];
+    remaining?: number;
+    error?: string;
+  }>(res);
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || "Failed to load bid jobs");
+  }
+  return {
+    runFolder: data.runFolder ?? null,
+    jobs: data.jobs ?? [],
+    remaining: data.remaining ?? 0,
+  };
+}
+
+export async function fetchBidJobPdf(
+  runFolder: string,
+  filename: string,
+  company?: string
+): Promise<ArrayBuffer> {
+  const params = new URLSearchParams({ runFolder });
+  if (company) params.set("company", company);
+  const res = await fetchWithAuth(
+    `/api/extension/bid-jobs/${encodeURIComponent(filename)}/pdf?${params.toString()}`
+  );
+  if (!res.ok) {
+    const data = await readApiJson<{ error?: string }>(res).catch(() => ({ error: "PDF not found" }));
+    throw new Error(data.error || "PDF not found");
+  }
+  return res.arrayBuffer();
+}
+
+export async function updateBidJobStatusApi(
+  runFolder: string,
+  filename: string,
+  status: string,
+  error?: string
+): Promise<void> {
+  const res = await fetchWithAuth(`/api/extension/bid-jobs/${encodeURIComponent(filename)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ runFolder, status, error }),
+  });
+  const data = await readApiJson<{ success?: boolean; error?: string }>(res);
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || "Failed to update bid status");
+  }
+}
+
+export async function deleteBidJobApi(
+  runFolder: string,
+  filename: string,
+  pdfFilename?: string | null
+): Promise<{ deletedJson: boolean; deletedPdf: boolean }> {
+  const params = new URLSearchParams({ runFolder });
+  if (pdfFilename) params.set("pdfFilename", pdfFilename);
+  const res = await fetchWithAuth(
+    `/api/extension/bid-jobs/${encodeURIComponent(filename)}?${params.toString()}`,
+    { method: "DELETE" }
+  );
+  const data = await readApiJson<{
+    success?: boolean;
+    deletedJson?: boolean;
+    deletedPdf?: boolean;
+    error?: string;
+  }>(res);
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || "Failed to delete job files");
+  }
+  if (!data.deletedJson) {
+    throw new Error(data.error || "Job JSON file was not deleted");
+  }
+  return {
+    deletedJson: data.deletedJson === true,
+    deletedPdf: data.deletedPdf === true,
+  };
+}
+
+export async function lookupAnswerBank(
+  questionLabel: string,
+  profileId?: string
+): Promise<{ found: boolean; answer: string | null; suggestedCategory: string }> {
+  const params = new URLSearchParams({ question: questionLabel });
+  if (profileId) params.set("profileId", profileId);
+  const res = await fetchWithAuth(`/api/extension/answer-bank?${params.toString()}`);
+  const data = await readApiJson<{
+    success?: boolean;
+    found?: boolean;
+    entry?: { answer?: string; suggestedCategory?: string } | null;
+    suggestedCategory?: string;
+    error?: string;
+  }>(res);
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || "Answer bank lookup failed");
+  }
+  return {
+    found: !!data.found,
+    answer: data.entry?.answer ?? null,
+    suggestedCategory: data.suggestedCategory ?? "other",
+  };
+}
+
+export async function saveAnswerBank(
+  questionLabel: string,
+  answer: string,
+  profileId?: string,
+  category?: string
+): Promise<void> {
+  const res = await fetchWithAuth("/api/extension/answer-bank", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ questionLabel, answer, profileId, category }),
+  });
+  const data = await readApiJson<{ success?: boolean; error?: string }>(res);
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || "Failed to save answer");
+  }
+}

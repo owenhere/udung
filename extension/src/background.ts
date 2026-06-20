@@ -1,3 +1,6 @@
+import { runQaWorkerLoop, stopQaWorker, isQaWorkerRunning } from "./background-qa-worker";
+import { isBidBatchRunning, runBidBatch, runSingleBidJob, stopBidBatch } from "./background-bid";
+
 function openSidePanel(windowId: number) {
   chrome.sidePanel.open({ windowId }).catch(() => {});
 }
@@ -160,6 +163,113 @@ function isLinkedInJob(applicationUrl: string, jobPageUrl: string): boolean {
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg.action === "startChatGptWorker") {
+    if (isQaWorkerRunning()) {
+      sendResponse({ ok: false, error: "ChatGPT worker already running" });
+      return false;
+    }
+    runQaWorkerLoop({
+      initialPrompt: typeof msg.initialPrompt === "string" ? msg.initialPrompt : "",
+      batchSize: Number.parseInt(String(msg.batchSize ?? 10), 10) || 10,
+      delayBeforePollMs: Number.parseInt(String(msg.delayBeforePollMs ?? 2000), 10) || 2000,
+      delayAfterDoneMs: Number.parseInt(String(msg.delayAfterDoneMs ?? 1200), 10) || 1200,
+    }).catch((err) => {
+      chrome.runtime.sendMessage({
+        type: "QA_WORKER_PROGRESS",
+        phase: "error",
+        status: err instanceof Error ? err.message : "Worker failed",
+      }).catch(() => {});
+    });
+    sendResponse({ ok: true, started: true });
+    return false;
+  }
+
+  if (msg.action === "stopChatGptWorker") {
+    stopQaWorker();
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.action === "startSingleBidJob") {
+    if (isBidBatchRunning()) {
+      sendResponse({ ok: false, error: "Bid job already running" });
+      return false;
+    }
+    const runFolder = typeof msg.runFolder === "string" ? msg.runFolder : undefined;
+    const jobIndex = Number.parseInt(String(msg.jobIndex ?? 0), 10) || 0;
+    const autoSubmit = msg.autoSubmit === true;
+    const useChatGpt = msg.useChatGpt !== false;
+
+    runSingleBidJob({
+      runFolder,
+      jobIndex,
+      autoSubmit,
+      useChatGpt,
+      onProgress: (progress) => {
+        chrome.runtime.sendMessage({ type: "BID_PROGRESS", progress }).catch(() => {});
+      },
+    }).catch((err) => {
+      chrome.runtime.sendMessage({
+        type: "BID_PROGRESS",
+        progress: {
+          running: false,
+          status: "Failed",
+          lastError: err instanceof Error ? err.message : "Single bid failed",
+          results: [],
+          currentIndex: 0,
+          total: 0,
+          currentJob: null,
+        },
+      }).catch(() => {});
+    });
+
+    sendResponse({ ok: true, started: true });
+    return false;
+  }
+
+  if (msg.action === "startBidBatch") {
+    if (isBidBatchRunning()) {
+      sendResponse({ ok: false, error: "Bid batch already running" });
+      return false;
+    }
+    const runFolder = typeof msg.runFolder === "string" ? msg.runFolder : undefined;
+    const limit = Number.parseInt(String(msg.limit ?? 5), 10) || 5;
+    const autoSubmit = msg.autoSubmit === true;
+    const useChatGpt = msg.useChatGpt !== false;
+
+    runBidBatch({
+      runFolder,
+      limit,
+      autoSubmit,
+      useChatGpt,
+      onProgress: (state) => {
+        chrome.runtime.sendMessage({ type: "BID_PROGRESS", progress: state }).catch(() => {});
+      },
+    }).catch((err) => {
+      chrome.runtime.sendMessage({
+        type: "BID_PROGRESS",
+        progress: {
+          running: false,
+          status: "Failed",
+          lastError: err instanceof Error ? err.message : "Bid batch failed",
+          results: [],
+          currentIndex: 0,
+          total: 0,
+          currentJob: null,
+        },
+      }).catch(() => {});
+    });
+
+    sendResponse({ ok: true, started: true });
+    return false;
+  }
+
+  if (msg.action === "stopBidBatch") {
+    stopBidBatch();
+    sendResponse({ ok: true });
+    return false;
+  }
+
   if (msg.action === "startBulkJobExtraction") {
     (async () => {
       try {

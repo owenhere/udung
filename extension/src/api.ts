@@ -1,4 +1,7 @@
 const BASE_URL_KEY = "resumeAppBaseUrl";
+const EXTENSION_ROLE_KEY = "extensionRole";
+
+export type ExtensionRole = "bid" | "chatgpt_worker";
 
 export function getBaseUrl(): Promise<string> {
   return new Promise((resolve) => {
@@ -11,6 +14,21 @@ export function getBaseUrl(): Promise<string> {
 export function setBaseUrl(url: string): Promise<void> {
   return new Promise((resolve) => {
     chrome.storage.local.set({ [BASE_URL_KEY]: url }, resolve);
+  });
+}
+
+export function getExtensionRole(): Promise<ExtensionRole> {
+  return new Promise((resolve) => {
+    chrome.storage.local.get([EXTENSION_ROLE_KEY], (data) => {
+      const role = data[EXTENSION_ROLE_KEY];
+      resolve(role === "chatgpt_worker" ? "chatgpt_worker" : "bid");
+    });
+  });
+}
+
+export function setExtensionRole(role: ExtensionRole): Promise<void> {
+  return new Promise((resolve) => {
+    chrome.storage.local.set({ [EXTENSION_ROLE_KEY]: role }, resolve);
   });
 }
 
