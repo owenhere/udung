@@ -1,6 +1,11 @@
 import type { BidFormField, BidFillResult } from "./bid-form";
 import type { BidJobProfileInfo } from "./bid-api";
-import { findCustomSelectControl } from "./bid-custom-select";
+import {
+  findCustomSelectControl,
+  isCustomSelectFilled,
+  readCustomSelectOptions,
+  setCustomSelectValue,
+} from "./bid-custom-select";
 import { prepareBidPage } from "./bid-navigate";
 import { normalizeQuestionKey } from "./chatgpt-parse";
 
@@ -44,6 +49,16 @@ export function finalizeLeverFields(fields: BidFormField[]): BidFormField[] {
 
 export function collectLeverFormFields(): BidFormField[] {
   return finalizeLeverFields(collectLeverFields());
+}
+
+export async function collectLeverFormFieldsAsync(): Promise<BidFormField[]> {
+  const fields = collectLeverFormFields();
+  for (const field of fields) {
+    if (field.customSelect && field.element) {
+      field.options = await readCustomSelectOptions(field.element);
+    }
+  }
+  return fields;
 }
 
 function normalizeText(value: string): string {
@@ -185,8 +200,14 @@ export function setLeverRadioFromAnswer(
   for (const input of groupInputs) {
     if (!leverOptionMatchesAnswer(input, answer)) continue;
     input.scrollIntoView({ block: "nearest" });
-    input.closest("label")?.click() || input.click();
-    return true;
+    const labelEl = input.closest("label");
+    if (labelEl instanceof HTMLElement) {
+      labelEl.click();
+    } else {
+      input.click();
+    }
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    return input.checked;
   }
   return false;
 }
@@ -401,6 +422,13 @@ function leverAnswerForField(field: BidFormField, answers: Record<string, string
   for (const key of variants) {
     if (key && answers[key]) return answers[key];
   }
+  for (const [k, v] of Object.entries(answers)) {
+    if (!v?.trim()) continue;
+    const kn = normalizeQuestionKey(stripPromptDecorations(k));
+    if (kn === normalizedKey || kn.includes(normalizedKey) || normalizedKey.includes(kn)) {
+      return v;
+    }
+  }
   const fuzzy = Object.entries(answers).find(
     ([k]) =>
       normalizeQuestionKey(stripPromptDecorations(k)) === normalizedKey ||
@@ -408,6 +436,104 @@ function leverAnswerForField(field: BidFormField, answers: Record<string, string
       k.includes(labelKey)
   );
   return fuzzy?.[1] || "";
+}
+
+function profileValueForLabel(label: string, profile: BidJobProfileInfo): string | null {
+  const key = normalizeText(label);
+  if (key.includes("full name") || key === "name") return profile.name;
+  if (/legal name/i.test(key)) return profile.name;
+  if (/preferred name/i.test(key)) {
+    const parts = profile.name.trim().split(/\s+/);
+    return parts[0] ?? profile.name;
+  }
+  if (key.includes("first name")) return profile.name.split(" ")[0] ?? profile.name;
+  if (key.includes("last name")) return profile.name.split(" ").slice(1).join(" ") || profile.name;
+  if (key.includes("email")) return profile.email;
+  if (key.includes("phone")) return profile.phone;
+  if (key.includes("linkedin")) return profile.linkedin;
+  if (key.includes("location") || key.includes("city")) return profile.location;
+  return null;
+}
+
+function setNativeSelectValue(input: HTMLSelectElement, value: string, options?: string[]): boolean {
+  const trimmed = value.trim();
+  const target = normalizeText(trimmed);
+  for (const opt of input.options) {
+    const text = (opt.textContent || "").trim();
+    if (opt.value === trimmed || text === trimmed || normalizeText(text) === target) {
+      input.value = opt.value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    }
+  }
+  if (options?.length) {
+    for (const optText of options) {
+      if (normalizeText(optText) === target || optText.trim() === trimmed) {
+        for (const opt of input.options) {
+          const text = (opt.textContent || "").trim();
+          if (text === optText || normalizeText(text) === normalizeText(optText)) {
+            input.value = opt.value;
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function setLeverCheckboxFromAnswer(
+  input: HTMLInputElement,
+  answer: string,
+  options?: string[]
+): boolean {
+  const target = normalizeText(answer);
+  if (!target) return false;
+  if (options && options.length > 1) {
+    const match = options.find(
+      (opt) =>
+        normalizeText(opt) === target ||
+        normalizeText(opt).includes(target) ||
+        target.includes(normalizeText(opt))
+    );
+    if (match) {
+      const wantYes = /yes|true|agree|accept|select/i.test(match);
+      if (wantYes && !input.checked) input.click();
+      else if (!wantYes && input.checked) input.click();
+      return true;
+    }
+  }
+  const wantChecked = /yes|true|agree|accept|checked|select/i.test(target);
+  const wantUnchecked = /no|false|decline|not/i.test(target);
+  if (wantChecked && !input.checked) {
+    input.click();
+    return true;
+  }
+  if (wantUnchecked && input.checked) {
+    input.click();
+    return true;
+  }
+  return false;
+}
+
+function setLeverCheckboxGroupFromAnswer(groupInputs: HTMLInputElement[], answer: string): boolean {
+  const parts = answer.split(/[,;|]/).map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) return false;
+  let clicked = 0;
+  for (const part of parts) {
+    for (const input of groupInputs) {
+      const label = normalizeText(leverOptionLabelForInput(input));
+      const target = normalizeText(part);
+      if (label === target || label.includes(target) || target.includes(label)) {
+        if (!input.checked) input.click();
+        clicked++;
+        break;
+      }
+    }
+  }
+  return clicked > 0;
 }
 
 function truncateLeverValue(value: string, maxLength?: number): string {
@@ -452,6 +578,24 @@ async function uploadLeverResume(input: HTMLInputElement, pdfBytes: ArrayBuffer)
 function isLeverFieldFilled(field: BidFormField): boolean {
   if (field.type === "radio" && field.groupInputs?.length) {
     return field.groupInputs.some((r) => r.checked);
+  }
+  if (field.type === "checkbox" && field.groupInputs && field.groupInputs.length > 1) {
+    return field.groupInputs.some((c) => c.checked);
+  }
+  if (field.type === "checkbox" && field.input instanceof HTMLInputElement) {
+    return field.input.checked;
+  }
+  if (field.customSelect && field.element) {
+    return isCustomSelectFilled(field.element);
+  }
+  if (field.type === "select" && field.input instanceof HTMLSelectElement) {
+    const val = field.input.value?.trim();
+    if (!val) return false;
+    const firstOpt = field.input.options[0];
+    if (firstOpt && (firstOpt.value === "" || /select|choose|pick/i.test(firstOpt.textContent || ""))) {
+      return field.input.selectedIndex > 0;
+    }
+    return true;
   }
   if (field.input instanceof HTMLInputElement || field.input instanceof HTMLTextAreaElement) {
     return !!field.input.value?.trim();
@@ -510,7 +654,15 @@ export async function fillLeverBidForm(params: {
   skipNavigate?: boolean;
   fillMode?: "all" | "profile" | "answers";
 }): Promise<BidFillResult> {
-  const { answers, pdfBytes, pdfFilename, autoSubmit, skipNavigate, fillMode = "all" } = params;
+  const {
+    profileInfo,
+    answers,
+    pdfBytes,
+    pdfFilename,
+    autoSubmit,
+    skipNavigate,
+    fillMode = "all",
+  } = params;
 
   if (!skipNavigate) {
     const prep = await prepareBidPage("lever");
@@ -528,7 +680,7 @@ export async function fillLeverBidForm(params: {
     await sleep(1500);
   }
 
-  const fields = collectLeverFormFields();
+  const fields = await collectLeverFormFieldsAsync();
   if (fields.length === 0) {
     return {
       ok: false,
@@ -546,6 +698,8 @@ export async function fillLeverBidForm(params: {
 
   for (const field of fields) {
     const fromAnswers = leverAnswerForField(field, answers);
+    const profileVal = profileValueForLabel(field.label, profileInfo);
+    const value = fromAnswers || profileVal || "";
 
     if (fillMode === "profile") {
       if (field.type === "file" && pdfBytes && pdfFilename && field.input instanceof HTMLInputElement) {
@@ -555,39 +709,77 @@ export async function fillLeverBidForm(params: {
       continue;
     }
 
-    if (fillMode !== "answers") continue;
-    if (field.type === "file") continue;
-    if (!field.required) continue;
+    if (fillMode === "answers" || fillMode === "all") {
+      if (field.type === "file") continue;
+      if (!field.required && !value) continue;
+    } else {
+      continue;
+    }
 
     if (field.type === "radio" && field.groupInputs?.length) {
-      if (fromAnswers && setLeverRadioFromAnswer(field.groupInputs, fromAnswers)) {
+      if (value && setLeverRadioFromAnswer(field.groupInputs, value)) {
         filledCount++;
-      } else if (fromAnswers || field.required) {
+      } else if (field.required || value) {
+        pushLeverUnanswered(unanswered, field, unansweredKeys);
+      }
+      continue;
+    }
+
+    if (field.type === "checkbox" && field.input instanceof HTMLInputElement) {
+      if (field.groupInputs && field.groupInputs.length > 1 && field.choiceMode === "multi") {
+        if (value && setLeverCheckboxGroupFromAnswer(field.groupInputs, value)) {
+          filledCount++;
+        } else if (field.required || value) {
+          pushLeverUnanswered(unanswered, field, unansweredKeys);
+        }
+      } else if (value && setLeverCheckboxFromAnswer(field.input, value, field.options)) {
+        filledCount++;
+      } else if (field.required || value) {
+        pushLeverUnanswered(unanswered, field, unansweredKeys);
+      }
+      continue;
+    }
+
+    if (field.type === "select" && field.input instanceof HTMLSelectElement && !field.customSelect) {
+      if (value && setNativeSelectValue(field.input, value, field.options)) {
+        filledCount++;
+      } else if (field.required || value) {
+        pushLeverUnanswered(unanswered, field, unansweredKeys);
+      }
+      continue;
+    }
+
+    if (field.customSelect && field.element) {
+      if (value && (await setCustomSelectValue(field.element, value))) {
+        filledCount++;
+      } else if (field.required || value) {
         pushLeverUnanswered(unanswered, field, unansweredKeys);
       }
       continue;
     }
 
     if (field.type === "text" || field.type === "textarea") {
-      if (!fromAnswers) {
+      if (!value) {
         if (field.required) pushLeverUnanswered(unanswered, field, unansweredKeys);
         continue;
       }
       if (field.input instanceof HTMLInputElement || field.input instanceof HTMLTextAreaElement) {
-        setLeverInputValue(field.input, fromAnswers, field.maxLength);
+        setLeverInputValue(field.input, value, field.maxLength);
         if (isLeverFieldFilled(field)) {
           filledCount++;
-        } else {
+        } else if (field.required || value) {
           pushLeverUnanswered(unanswered, field, unansweredKeys);
         }
       }
     }
   }
 
-  if (fillMode === "answers") {
+  if (fillMode === "answers" || fillMode === "all") {
     await sleep(400);
     for (const field of fields) {
-      if (field.type === "file" || !field.required) continue;
+      if (field.type === "file") continue;
+      const hasAnswer = !!leverAnswerForField(field, answers) || !!profileValueForLabel(field.label, profileInfo);
+      if (!field.required && !hasAnswer) continue;
       if (!isLeverFieldFilled(field)) {
         pushLeverUnanswered(unanswered, field, unansweredKeys);
       }

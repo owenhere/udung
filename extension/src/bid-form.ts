@@ -17,6 +17,7 @@ import {
 } from "./bid-greenhouse";
 import {
   collectLeverFormFields,
+  collectLeverFormFieldsAsync,
   fillLeverBidForm,
 } from "./bid-lever";
 import { getBidPlatformStrategy, shouldFillFieldInAnswersPass } from "./bid-platform";
@@ -668,7 +669,7 @@ export function collectFormFields(platform: BidPlatform): BidFormField[] {
 
 export async function collectFormFieldsAsync(platform: BidPlatform): Promise<BidFormField[]> {
   if (platform === "ashby") return collectAshbyFormFieldsAsync();
-  if (platform === "lever") return collectLeverFormFields();
+  if (platform === "lever") return collectLeverFormFieldsAsync();
   if (platform === "greenhouse") return collectGreenhouseFormFieldsAsync();
   const fields = collectFormFields(platform);
   for (const field of fields) {
