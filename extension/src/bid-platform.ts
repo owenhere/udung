@@ -1,5 +1,9 @@
 import type { BidPlatform } from "./bid-api";
 
+import { ASHBY_BID_STRATEGY } from "./bid-ashby";
+import { GREENHOUSE_BID_STRATEGY } from "./bid-greenhouse";
+import { LEVER_BID_STRATEGY } from "./bid-lever";
+
 /** Detect ATS platform from job URL (extension-side). Keep in sync with lib/bid-jobs.ts */
 export function detectPlatformFromUrl(url: string): BidPlatform {
   const u = (url || "").toLowerCase();
@@ -18,13 +22,14 @@ export function detectPlatformFromUrl(url: string): BidPlatform {
 
 export interface BidPlatformStrategy {
   fillScope: "required_only" | "all_fields";
-  gptScope: "required_only" | "all_non_profile";
+  /** all_non_profile: every non-file field; all_required: required fields incl. name/email; required_only: required except profile labels */
+  gptScope: "required_only" | "all_non_profile" | "all_required";
 }
 
 const STRATEGIES: Record<string, BidPlatformStrategy> = {
-  ashby: { fillScope: "all_fields", gptScope: "all_non_profile" },
-  lever: { fillScope: "required_only", gptScope: "required_only" },
-  greenhouse: { fillScope: "required_only", gptScope: "required_only" },
+  ashby: ASHBY_BID_STRATEGY,
+  lever: LEVER_BID_STRATEGY,
+  greenhouse: GREENHOUSE_BID_STRATEGY,
 };
 
 const DEFAULT_STRATEGY: BidPlatformStrategy = {

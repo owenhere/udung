@@ -6,21 +6,18 @@ import {
 } from "./bid-custom-select";
 import { prepareBidPage } from "./bid-navigate";
 import {
-  collectAshbyFields,
-  ashbyBooleanOptionsFromElement,
-  getAshbyFieldBlocksForFill,
-  findAshbySubmitButton,
-  isAshbyBooleanFilled,
-  setAshbyBooleanFromAnswer,
-  setAshbyLocationValue,
+  collectAshbyFormFields,
+  collectAshbyFormFieldsAsync,
+  fillAshbyBidForm,
 } from "./bid-ashby";
 import {
-  collectLeverFields,
-  findLeverSubmitButton,
-  isHcaptchaBlockingSubmit,
-  leverOptionLabelForInput,
-  leverQuestionLabelFromBlock,
-  setLeverRadioFromAnswer,
+  collectGreenhouseFormFields,
+  collectGreenhouseFormFieldsAsync,
+  fillGreenhouseBidForm,
+} from "./bid-greenhouse";
+import {
+  collectLeverFormFields,
+  fillLeverBidForm,
 } from "./bid-lever";
 import { getBidPlatformStrategy, shouldFillFieldInAnswersPass } from "./bid-platform";
 
@@ -200,8 +197,10 @@ function resolveChoiceGroupLabel(
   inputs: HTMLInputElement[],
   options: string[]
 ): string {
-  const block = inputs[0]?.closest(".application-question") as HTMLElement | null;
-  const fromBlock = block ? leverQuestionLabelFromBlock(block) : "";
+  const block = inputs[0]?.closest(".application-question, .field") as HTMLElement | null;
+  const fromBlock = cleanFieldLabel(
+    block?.querySelector(".application-label, legend")?.textContent?.trim() || ""
+  );
   const candidates = [fromBlock, field.label].filter(Boolean);
   for (const candidate of candidates) {
     const cleaned = cleanFieldLabel(candidate);
@@ -370,7 +369,9 @@ function fillNativeSelectField(
 }
 
 function optionLabelForInput(input: HTMLInputElement): string {
-  return leverOptionLabelForInput(input);
+  const label = input.closest("label")?.querySelector(".application-answer-alternative");
+  if (label?.textContent?.trim()) return label.textContent.trim();
+  return input.labels?.[0]?.textContent?.trim() || input.value || "Option";
 }
 
 function consolidateChoiceFields(fields: BidFormField[]): BidFormField[] {
@@ -379,16 +380,6 @@ function consolidateChoiceFields(fields: BidFormField[]): BidFormField[] {
   const checkboxByName = new Map<string, BidFormField & { groupInputs: HTMLInputElement[] }>();
 
   for (const field of fields) {
-    if (field.type === "radio" && field.ashbyBoolean) {
-      if (!field.options?.length || field.options.every((o) => /^option$/i.test(o.trim()))) {
-        const fromDom = field.element ? ashbyBooleanOptionsFromElement(field.element) : [];
-        field.options = fromDom.length >= 2 ? fromDom : ["Yes", "No"];
-      }
-      field.choiceMode = "single";
-      result.push(field);
-      continue;
-    }
-
     if (field.type === "radio") {
       const inputs = field.groupInputs?.length
         ? field.groupInputs
@@ -470,22 +461,13 @@ function consolidateChoiceFields(fields: BidFormField[]): BidFormField[] {
   return result;
 }
 
-function usesGptForAllFields(platform: BidPlatform): boolean {
-  return getBidPlatformStrategy(platform).gptScope === "all_non_profile";
-}
-
 function setRadioFromAnswer(
   groupInputs: HTMLInputElement[],
   answer: string,
-  questionLabel?: string,
-  platform?: BidPlatform
+  questionLabel?: string
 ): boolean {
   const target = normalizeText(answer);
   if (!target) return false;
-
-  if (platform === "lever" && setLeverRadioFromAnswer(groupInputs, answer)) {
-    return true;
-  }
 
   const trySelect = (input: HTMLInputElement): boolean => {
     input.scrollIntoView({ block: "nearest" });
@@ -619,102 +601,6 @@ function profileValueForLabel(label: string, profile: BidJobProfileInfo): string
   return null;
 }
 
-function collectGreenhouseFields(): BidFormField[] {
-  const fields: BidFormField[] = [];
-  const blocks = new Set<HTMLElement>();
-  document
-    .querySelectorAll<HTMLElement>(
-      "#application_form .field, form#application_form input, form#application_form textarea, form#application_form select, .application-form .field, .field"
-    )
-    .forEach((el) => {
-      const block =
-        el.classList.contains("field") || el.id === "application_form"
-          ? el
-          : (el.closest(".field, #application_form, .application-form") as HTMLElement | null);
-      if (block) blocks.add(block);
-    });
-
-  Array.from(blocks).forEach((block, index) => {
-    const labelEl = block.querySelector("label");
-    const rawLabel = (labelEl?.textContent || `Field ${index + 1}`).trim();
-    const input =
-      block.querySelector<HTMLInputElement>('input:not([type="hidden"]):not([type="submit"])') ||
-      block.querySelector<HTMLTextAreaElement>("textarea") ||
-      block.querySelector<HTMLSelectElement>("select");
-    if (!input) return;
-    const type =
-      input instanceof HTMLSelectElement
-        ? "select"
-        : input instanceof HTMLTextAreaElement
-          ? "textarea"
-          : input.type === "file"
-            ? "file"
-            : input.type === "checkbox"
-              ? "checkbox"
-              : input.type === "radio"
-                ? "radio"
-                : "text";
-    const label = cleanFieldLabel(rawLabel);
-    const maxLength =
-      input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement
-        ? readInputMaxLength(input)
-        : undefined;
-    fields.push({
-      key: `gh-${index}-${normalizeText(label)}`,
-      label,
-      type,
-      required: detectFieldRequired(labelEl, input, rawLabel),
-      element: block,
-      input,
-      options: input instanceof HTMLSelectElement ? getSelectOptions(input) : undefined,
-      maxLength,
-    });
-  });
-
-  if (fields.length === 0) {
-    document
-      .querySelectorAll<HTMLElement>(
-        'form input:not([type="hidden"]), form textarea, form select, #first_name, #email, input[name="job_application[first_name]"]'
-      )
-      .forEach((input, index) => {
-        if (!(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement || input instanceof HTMLSelectElement)) {
-          return;
-        }
-        if (fields.some((f) => f.input === input)) return;
-        const labelEl = input.labels?.[0] || input.closest(".field")?.querySelector("label");
-        const rawLabel = (labelEl?.textContent || input.name || input.id || `Field ${index + 1}`).trim();
-        const label = cleanFieldLabel(rawLabel);
-        const maxLength =
-          input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement
-            ? readInputMaxLength(input)
-            : undefined;
-        fields.push({
-          key: `gh-fallback-${index}-${normalizeText(label)}`,
-          label,
-          type:
-            input.type === "file"
-              ? "file"
-              : input instanceof HTMLTextAreaElement
-                ? "textarea"
-                : input instanceof HTMLSelectElement
-                  ? "select"
-                  : input.type === "checkbox"
-                    ? "checkbox"
-                    : input.type === "radio"
-                      ? "radio"
-                      : "text",
-          required: detectFieldRequired(labelEl ?? null, input, rawLabel),
-          element: input.closest(".field") || input,
-          input,
-          options: input instanceof HTMLSelectElement ? getSelectOptions(input) : undefined,
-          maxLength,
-        });
-      });
-  }
-
-  return fields;
-}
-
 function collectGenericFields(): BidFormField[] {
   const fields: BidFormField[] = [];
   const seen = new Set<HTMLElement>();
@@ -774,22 +660,16 @@ function dedupeFormFields(fields: BidFormField[]): BidFormField[] {
 }
 
 export function collectFormFields(platform: BidPlatform): BidFormField[] {
-  const raw =
-    platform === "lever"
-      ? collectLeverFields()
-      : platform === "greenhouse"
-        ? collectGreenhouseFields()
-        : platform === "ashby"
-          ? collectAshbyFields()
-          : collectGenericFields();
-  const consolidated = consolidateChoiceFields(raw);
-  return platform === "ashby" ? consolidated : dedupeFormFields(consolidated);
+  if (platform === "lever") return collectLeverFormFields();
+  if (platform === "ashby") return collectAshbyFormFields();
+  if (platform === "greenhouse") return collectGreenhouseFormFields();
+  return dedupeFormFields(consolidateChoiceFields(collectGenericFields()));
 }
 
 export async function collectFormFieldsAsync(platform: BidPlatform): Promise<BidFormField[]> {
-  if (platform === "ashby") {
-    await sleep(2000);
-  }
+  if (platform === "ashby") return collectAshbyFormFieldsAsync();
+  if (platform === "lever") return collectLeverFormFields();
+  if (platform === "greenhouse") return collectGreenhouseFormFieldsAsync();
   const fields = collectFormFields(platform);
   for (const field of fields) {
     if (field.customSelect && field.element) {
@@ -820,12 +700,6 @@ function isFieldFilled(field: BidFormField): boolean {
   }
   if (field.customSelect && field.element) {
     return isCustomSelectFilled(field.element);
-  }
-  if (field.ashbyBoolean && field.element) {
-    return isAshbyBooleanFilled(field.element);
-  }
-  if (field.ashbyLocation && field.input instanceof HTMLInputElement) {
-    return !!field.input.value?.trim();
   }
   if (field.type === "select" && field.input instanceof HTMLSelectElement) {
     const val = field.input.value?.trim();
@@ -880,17 +754,7 @@ function answerForField(
   );
 }
 
-function findSubmitButton(platform: BidPlatform): HTMLButtonElement | HTMLInputElement | null {
-  if (platform === "lever") {
-    return findLeverSubmitButton();
-  }
-  if (platform === "ashby") {
-    return (
-      findAshbySubmitButton() ||
-      document.querySelector<HTMLButtonElement>("button[type='submit']") ||
-      document.querySelector<HTMLInputElement>("input[type='submit']")
-    );
-  }
+function findSubmitButton(_platform: BidPlatform): HTMLButtonElement | HTMLInputElement | null {
   return (
     document.querySelector<HTMLButtonElement>("#submit_app, button[type='submit'], input[type='submit']") ||
     document.querySelector<HTMLInputElement>("input[type='submit']")
@@ -926,10 +790,6 @@ async function submitApplicationForm(
     return { submitted: true, submitClicked: true };
   }
 
-  if (platform === "lever" && isHcaptchaBlockingSubmit()) {
-    return { submitted: false, captchaRequired: true, submitClicked: true };
-  }
-
   // Page often navigates after submit — return before the content script is torn down.
   return { submitted: true, submitClicked: true };
 }
@@ -954,6 +814,42 @@ export async function fillBidForm(params: {
     skipNavigate,
     fillMode = "all",
   } = params;
+
+  if (platform === "lever") {
+    return fillLeverBidForm({
+      profileInfo,
+      answers,
+      pdfBytes,
+      pdfFilename,
+      autoSubmit,
+      skipNavigate,
+      fillMode,
+    });
+  }
+
+  if (platform === "ashby") {
+    return fillAshbyBidForm({
+      profileInfo,
+      answers,
+      pdfBytes,
+      pdfFilename,
+      autoSubmit,
+      skipNavigate,
+      fillMode,
+    });
+  }
+
+  if (platform === "greenhouse") {
+    return fillGreenhouseBidForm({
+      profileInfo,
+      answers,
+      pdfBytes,
+      pdfFilename,
+      autoSubmit,
+      skipNavigate,
+      fillMode,
+    });
+  }
 
   if (!skipNavigate) {
     const prep = await prepareBidPage(platform);
@@ -992,22 +888,6 @@ export async function fillBidForm(params: {
     const fromAnswers = answerForField(field, answers);
 
     if (fillMode === "profile") {
-      if (usesGptForAllFields(platform)) {
-        if (field.type === "file") {
-          if (pdfBytes && pdfFilename && field.input instanceof HTMLInputElement) {
-            await uploadPdfToInput(field.input, pdfBytes, pdfFilename);
-            filledCount++;
-          }
-          continue;
-        }
-        if (platform === "ashby") {
-          const profileVal = profileValueForLabel(field.label, profileInfo);
-          if (field.ashbyLocation && profileVal && field.element) {
-            if (await setAshbyLocationValue(field.element, profileVal)) filledCount++;
-          }
-        }
-        continue;
-      }
       if (
         getBidPlatformStrategy(platform).fillScope === "required_only" &&
         field.type !== "file" &&
@@ -1020,7 +900,7 @@ export async function fillBidForm(params: {
       }
     } else if (fillMode === "answers") {
       if (field.type === "file") continue;
-      if (!usesGptForAllFields(platform) && profileValueForLabel(field.label, profileInfo)) continue;
+      if (profileValueForLabel(field.label, profileInfo)) continue;
       if (!shouldFillFieldInAnswersPass(platform, field)) continue;
     }
 
@@ -1032,30 +912,11 @@ export async function fillBidForm(params: {
       continue;
     }
 
-    if (field.type === "radio" && field.ashbyBoolean && field.element) {
-      if (fillMode !== "profile") {
-        const blocks = getAshbyFieldBlocksForFill(field);
-        let filled = false;
-        if (fromAnswers && blocks.length > 0) {
-          filled = blocks.every((block) => setAshbyBooleanFromAnswer(block, fromAnswers));
-        }
-        if (filled) {
-          filledCount++;
-        } else if (field.required || fromAnswers) {
-          pushUnanswered(unanswered, field, unansweredKeys);
-        }
-      }
-      continue;
-    }
-
     if (field.type === "radio" && field.groupInputs?.length) {
       if (fillMode === "answers") {
         let filled = false;
         if (fromAnswers) {
-          filled = setRadioFromAnswer(field.groupInputs, fromAnswers, field.label, platform);
-          if (!filled && platform === "ashby" && field.element) {
-            filled = setAshbyBooleanFromAnswer(field.element, fromAnswers);
-          }
+          filled = setRadioFromAnswer(field.groupInputs, fromAnswers, field.label);
         }
         if (filled) {
           filledCount++;
@@ -1105,10 +966,6 @@ export async function fillBidForm(params: {
 
     if (fillMode === "profile") {
       const profileVal = profileValueForLabel(field.label, profileInfo);
-      if (field.ashbyLocation && profileVal && field.element) {
-        if (await setAshbyLocationValue(field.element, profileVal)) filledCount++;
-        continue;
-      }
       if (profileVal && (field.type === "text" || field.type === "textarea")) {
         setInputValue(field.input, profileVal, { maxLength: field.maxLength });
         filledCount++;
@@ -1118,18 +975,7 @@ export async function fillBidForm(params: {
 
     if (fillMode !== "answers") continue;
 
-    if (field.ashbyLocation && field.element && fromAnswers) {
-      if (await setAshbyLocationValue(field.element, fromAnswers)) {
-        filledCount++;
-      } else if (field.required || fromAnswers) {
-        pushUnanswered(unanswered, field, unansweredKeys);
-      }
-      continue;
-    }
-
-    const value = usesGptForAllFields(platform)
-      ? fromAnswers || profileValueForLabel(field.label, profileInfo)
-      : profileValueForLabel(field.label, profileInfo) || fromAnswers;
+    const value = profileValueForLabel(field.label, profileInfo) || fromAnswers;
     if (!value) {
       if (field.required) {
         pushUnanswered(unanswered, field, unansweredKeys);
@@ -1149,7 +995,7 @@ export async function fillBidForm(params: {
     await sleep(400);
     for (const field of fields) {
       if (field.type === "file") continue;
-      if (!usesGptForAllFields(platform) && profileValueForLabel(field.label, profileInfo)) continue;
+      if (profileValueForLabel(field.label, profileInfo)) continue;
       const hasAnswer = !!answerForField(field, answers);
       if (!fillAllFields && !field.required && !hasAnswer) continue;
       if (!isFieldFilled(field)) {

@@ -25,13 +25,13 @@ import { isConnectionError, sendTabMessage } from "./tab-messaging";
 /** Keep in sync with bid-platform.ts STRATEGIES (background SW must not import bid-platform — shared chunk breaks MV3). */
 function getBidPlatformStrategy(platform: BidPlatform): {
   fillScope: "required_only" | "all_fields";
-  gptScope: "required_only" | "all_non_profile";
+  gptScope: "required_only" | "all_non_profile" | "all_required";
 } {
   if (platform === "ashby") {
     return { fillScope: "all_fields", gptScope: "all_non_profile" };
   }
   if (platform === "lever") {
-    return { fillScope: "required_only", gptScope: "required_only" };
+    return { fillScope: "required_only", gptScope: "all_required" };
   }
   if (platform === "greenhouse") {
     return { fillScope: "required_only", gptScope: "required_only" };
@@ -165,7 +165,9 @@ function storeAnswer(
   answers[normalizeQuestionKey(field.label)] = trimmed;
 }
 
-function gptScopeForPlatform(platform: BidPlatform): "required_only" | "all_non_profile" {
+function gptScopeForPlatform(
+  platform: BidPlatform
+): "required_only" | "all_non_profile" | "all_required" {
   return getBidPlatformStrategy(platform).gptScope;
 }
 
@@ -179,7 +181,9 @@ function shouldResolveField(
   platform: BidPlatform
 ): boolean {
   if (field.type === "file") return false;
-  if (gptScopeForPlatform(platform) === "all_non_profile") return true;
+  const scope = gptScopeForPlatform(platform);
+  if (scope === "all_non_profile") return true;
+  if (scope === "all_required") return field.required === true;
   if (!field.required) return false;
   if (isProfileFieldLabel(field.label)) return false;
   return true;

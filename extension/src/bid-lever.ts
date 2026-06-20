@@ -1,5 +1,50 @@
-import type { BidFormField } from "./bid-form";
+import type { BidFormField, BidFillResult } from "./bid-form";
+import type { BidJobProfileInfo } from "./bid-api";
 import { findCustomSelectControl } from "./bid-custom-select";
+import { prepareBidPage } from "./bid-navigate";
+import { normalizeQuestionKey } from "./chatgpt-parse";
+
+/** Lever bid policy — update here when changing Lever auto-apply behavior. */
+export const LEVER_BID_STRATEGY = {
+  fillScope: "required_only" as const,
+  gptScope: "all_required" as const,
+};
+
+export function leverShouldSendToGpt(field: { type: string; required?: boolean }): boolean {
+  return field.type !== "file" && field.required === true;
+}
+
+export function filterLeverScanFields(fields: BidFormField[]): BidFormField[] {
+  return fields.filter((field) => field.required || field.type === "file");
+}
+
+function leverFieldKey(
+  input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+  label: string,
+  index: number,
+  groupName?: string
+): string {
+  if (groupName) return `lever-${groupName}`;
+  const named = input as HTMLInputElement;
+  if (named.name) return `lever-${named.name}`;
+  if (named.id) return `lever-${named.id}`;
+  return `lever-${index}-${normalizeText(label)}`;
+}
+
+export function finalizeLeverFields(fields: BidFormField[]): BidFormField[] {
+  const byKey = new Map<string, BidFormField>();
+  for (const field of fields) {
+    const existing = byKey.get(field.key);
+    if (!existing || (field.options?.length ?? 0) > (existing.options?.length ?? 0)) {
+      byKey.set(field.key, field);
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+export function collectLeverFormFields(): BidFormField[] {
+  return finalizeLeverFields(collectLeverFields());
+}
 
 function normalizeText(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, " ");
@@ -160,7 +205,7 @@ export function collectLeverFields(): BidFormField[] {
     if (radios.length > 0) {
       radios.forEach((r) => handledRadios.add(r));
       fields.push({
-        key: `lever-${index}-${normalizeText(label)}`,
+        key: leverFieldKey(radios[0], label, index, radios[0].name),
         label,
         type: "radio",
         required: isLeverQuestionRequired(block, radios[0]),
@@ -240,7 +285,7 @@ export function collectLeverFields(): BidFormField[] {
               ? "checkbox"
               : "text";
     fields.push({
-      key: `lever-${index}-${normalizeText(label)}`,
+      key: leverFieldKey(input, label, index),
       label,
       type,
       required: isLeverQuestionRequired(block, input),
@@ -269,7 +314,7 @@ export function collectLeverFields(): BidFormField[] {
       (block ? leverQuestionLabelFromBlock(block) : "") ||
       cleanFieldLabel(leverOptionLabelForInput(radios[0]));
     fields.push({
-      key: `lever-radio-${normalizeText(label)}-${name}`,
+      key: leverFieldKey(radios[0], label, 0, name),
       label,
       type: "radio",
       required: block ? isLeverQuestionRequired(block, radios[0]) : isGroupRequired(radios, block, label),
@@ -295,7 +340,7 @@ export function collectLeverFields(): BidFormField[] {
     if (fields.some((f) => f.input === el)) continue;
     const block = el.closest(".application-question") as HTMLElement | null;
     fields.push({
-      key: `lever-direct-${normalizeText(label)}`,
+      key: leverFieldKey(el, cleanFieldLabel(label), 0),
       label: cleanFieldLabel(label),
       type: el.type === "file" ? "file" : "text",
       required: block ? isLeverQuestionRequired(block, el) : el.required,
@@ -327,4 +372,246 @@ export function isHcaptchaBlockingSubmit(): boolean {
 
 export function isLeverApplicationPage(): boolean {
   return /jobs\.lever\.co/i.test(location.href) && /\/apply/i.test(location.pathname);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function stripPromptDecorations(label: string): string {
+  return label
+    .replace(/\s*\[[^\]]*\]\s*/g, " ")
+    .replace(/\s*\(preferred:\s*[^)]*\)\s*/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function leverAnswerForField(field: BidFormField, answers: Record<string, string>): string {
+  const coreLabel = stripPromptDecorations(field.label);
+  const labelKey = normalizeText(field.label);
+  const normalizedKey = normalizeQuestionKey(coreLabel);
+  const variants = [
+    field.key,
+    normalizedKey,
+    normalizeQuestionKey(field.label),
+    labelKey,
+    field.label.toLowerCase(),
+    coreLabel.toLowerCase(),
+  ];
+  for (const key of variants) {
+    if (key && answers[key]) return answers[key];
+  }
+  const fuzzy = Object.entries(answers).find(
+    ([k]) =>
+      normalizeQuestionKey(stripPromptDecorations(k)) === normalizedKey ||
+      labelKey.includes(k) ||
+      k.includes(labelKey)
+  );
+  return fuzzy?.[1] || "";
+}
+
+function truncateLeverValue(value: string, maxLength?: number): string {
+  if (!maxLength || maxLength <= 0 || value.length <= maxLength) return value;
+  return value.slice(0, maxLength);
+}
+
+function setLeverInputValue(
+  input: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+  maxLength?: number
+): void {
+  const text = truncateLeverValue(value, maxLength ?? leverInputMaxLength(input));
+  input.focus();
+  input.click();
+  const prototype =
+    input instanceof HTMLTextAreaElement
+      ? window.HTMLTextAreaElement.prototype
+      : window.HTMLInputElement.prototype;
+  const nativeSetter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
+  if (nativeSetter) {
+    nativeSetter.call(input, text);
+  } else {
+    input.value = text;
+  }
+  input.dispatchEvent(
+    new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText", data: text })
+  );
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  input.blur();
+}
+
+async function uploadLeverResume(input: HTMLInputElement, pdfBytes: ArrayBuffer): Promise<void> {
+  const file = new File([pdfBytes], "resume.pdf", { type: "application/pdf" });
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  input.files = dt.files;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function isLeverFieldFilled(field: BidFormField): boolean {
+  if (field.type === "radio" && field.groupInputs?.length) {
+    return field.groupInputs.some((r) => r.checked);
+  }
+  if (field.input instanceof HTMLInputElement || field.input instanceof HTMLTextAreaElement) {
+    return !!field.input.value?.trim();
+  }
+  return false;
+}
+
+function pushLeverUnanswered(
+  unanswered: BidFillResult["unanswered"],
+  field: BidFormField,
+  seen: Set<string>
+): void {
+  if (seen.has(field.key)) return;
+  seen.add(field.key);
+  unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+}
+
+function isLeverApplicationSubmitted(): boolean {
+  const body = document.body.innerText || "";
+  if (/application (has been )?submitted|thanks for applying|thank you for applying/i.test(body)) {
+    return true;
+  }
+  return /thank|success|confirm/i.test(location.href);
+}
+
+async function submitLeverApplication(): Promise<{
+  submitted: boolean;
+  captchaRequired?: boolean;
+  submitClicked?: boolean;
+}> {
+  if (isLeverApplicationSubmitted()) return { submitted: true };
+
+  const submitBtn = findLeverSubmitButton();
+  if (!submitBtn) return { submitted: false };
+
+  submitBtn.scrollIntoView({ block: "center", behavior: "instant" });
+  await sleep(200);
+  submitBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  submitBtn.click();
+
+  await sleep(500);
+  if (isLeverApplicationSubmitted()) return { submitted: true, submitClicked: true };
+  if (isHcaptchaBlockingSubmit()) {
+    return { submitted: false, captchaRequired: true, submitClicked: true };
+  }
+  return { submitted: true, submitClicked: true };
+}
+
+/** Lever-only scan + fill — all Lever auto-apply logic lives in this file. */
+export async function fillLeverBidForm(params: {
+  profileInfo: BidJobProfileInfo;
+  answers: Record<string, string>;
+  pdfBytes?: ArrayBuffer | null;
+  pdfFilename?: string | null;
+  autoSubmit?: boolean;
+  skipNavigate?: boolean;
+  fillMode?: "all" | "profile" | "answers";
+}): Promise<BidFillResult> {
+  const { answers, pdfBytes, pdfFilename, autoSubmit, skipNavigate, fillMode = "all" } = params;
+
+  if (!skipNavigate) {
+    const prep = await prepareBidPage("lever");
+    if (!prep.ok) {
+      return {
+        ok: false,
+        platform: "lever",
+        filledCount: 0,
+        unanswered: [],
+        submitted: false,
+        error: prep.error || "Could not reach application form",
+      };
+    }
+  } else {
+    await sleep(1500);
+  }
+
+  const fields = collectLeverFormFields();
+  if (fields.length === 0) {
+    return {
+      ok: false,
+      platform: "lever",
+      filledCount: 0,
+      unanswered: [],
+      submitted: false,
+      error: "No application form fields found on this page.",
+    };
+  }
+
+  let filledCount = 0;
+  const unanswered: BidFillResult["unanswered"] = [];
+  const unansweredKeys = new Set<string>();
+
+  for (const field of fields) {
+    const fromAnswers = leverAnswerForField(field, answers);
+
+    if (fillMode === "profile") {
+      if (field.type === "file" && pdfBytes && pdfFilename && field.input instanceof HTMLInputElement) {
+        await uploadLeverResume(field.input, pdfBytes);
+        filledCount++;
+      }
+      continue;
+    }
+
+    if (fillMode !== "answers") continue;
+    if (field.type === "file") continue;
+    if (!field.required) continue;
+
+    if (field.type === "radio" && field.groupInputs?.length) {
+      if (fromAnswers && setLeverRadioFromAnswer(field.groupInputs, fromAnswers)) {
+        filledCount++;
+      } else if (fromAnswers || field.required) {
+        pushLeverUnanswered(unanswered, field, unansweredKeys);
+      }
+      continue;
+    }
+
+    if (field.type === "text" || field.type === "textarea") {
+      if (!fromAnswers) {
+        if (field.required) pushLeverUnanswered(unanswered, field, unansweredKeys);
+        continue;
+      }
+      if (field.input instanceof HTMLInputElement || field.input instanceof HTMLTextAreaElement) {
+        setLeverInputValue(field.input, fromAnswers, field.maxLength);
+        if (isLeverFieldFilled(field)) {
+          filledCount++;
+        } else {
+          pushLeverUnanswered(unanswered, field, unansweredKeys);
+        }
+      }
+    }
+  }
+
+  if (fillMode === "answers") {
+    await sleep(400);
+    for (const field of fields) {
+      if (field.type === "file" || !field.required) continue;
+      if (!isLeverFieldFilled(field)) {
+        pushLeverUnanswered(unanswered, field, unansweredKeys);
+      }
+    }
+  }
+
+  let submitted = false;
+  let captchaRequired = false;
+  let submitClicked = false;
+  if (autoSubmit && unanswered.length === 0 && fillMode !== "profile") {
+    await sleep(3000);
+    const result = await submitLeverApplication();
+    submitted = result.submitted;
+    captchaRequired = result.captchaRequired === true;
+    submitClicked = result.submitClicked === true;
+  }
+
+  return {
+    ok: true,
+    platform: "lever",
+    filledCount,
+    unanswered,
+    submitted,
+    captchaRequired,
+    submitClicked,
+  };
 }

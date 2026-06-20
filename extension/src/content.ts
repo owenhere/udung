@@ -3,6 +3,9 @@ import {
   fillBidForm,
 } from "./bid-form";
 import { detectPlatformFromUrl, getBidPlatformStrategy } from "./bid-platform";
+import { filterAshbyScanFields } from "./bid-ashby";
+import { filterGreenhouseScanFields } from "./bid-greenhouse";
+import { filterLeverScanFields } from "./bid-lever";
 import { prepareBidPage } from "./bid-navigate";
 import type { BidJobProfileInfo, BidPlatform } from "./bid-api";
 
@@ -868,10 +871,17 @@ function registerMessageListener(): void {
           return;
         }
         const scanned = await collectFormFieldsAsync(platform);
-        const requiredOnly = getBidPlatformStrategy(platform).gptScope === "required_only";
-        const forScan = requiredOnly
-          ? scanned.filter((field) => field.required || field.type === "file")
-          : scanned;
+        const strategy = getBidPlatformStrategy(platform);
+        const forScan =
+          platform === "lever"
+            ? filterLeverScanFields(scanned)
+            : platform === "ashby"
+              ? filterAshbyScanFields(scanned)
+              : platform === "greenhouse"
+                ? filterGreenhouseScanFields(scanned)
+                : strategy.gptScope === "required_only"
+                  ? scanned.filter((field) => field.required || field.type === "file")
+                  : scanned;
         const fields = forScan.map((field) => ({
           label: field.label,
           key: field.key,
