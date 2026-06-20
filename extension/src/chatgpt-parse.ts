@@ -273,11 +273,12 @@ export function findBatchAnswerForLabel(
   label: string,
   options?: { index?: number; questionLabels?: string[] }
 ): string | undefined {
-  const coreLabel = stripPromptDecorations(label);
+  const coreLabel = questionLabelForMatch(label);
   const normalized = normalizeQuestionKey(coreLabel);
 
   const direct =
     batchAnswers[normalized] ||
+    batchAnswers[normalizeQuestionKey(coreLabel)] ||
     batchAnswers[normalizeQuestionKey(label)] ||
     batchAnswers[coreLabel.toLowerCase()] ||
     batchAnswers[label.toLowerCase()] ||
@@ -296,7 +297,7 @@ export function findBatchAnswerForLabel(
 
   let best: { score: number; value: string } | null = null;
   for (const [key, value] of Object.entries(batchAnswers)) {
-    const keyNorm = normalizeQuestionKey(stripPromptDecorations(key));
+    const keyNorm = normalizeQuestionKey(questionLabelForMatch(stripPromptDecorations(key)));
     if (!keyNorm) continue;
     if (keyNorm === normalized || keyNorm.includes(normalized) || normalized.includes(keyNorm)) {
       const score = Math.min(keyNorm.length, normalized.length);
@@ -327,10 +328,73 @@ export function applyBatchAnswersToFields(
   return answers;
 }
 
+/** Strip bracket hints and trailing description parentheses for answer matching. */
+export function questionLabelForMatch(label: string): string {
+  let core = stripPromptDecorations(label)
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const idx = core.indexOf(" (");
+  if (idx > 24) core = core.slice(0, idx).trim();
+  return core;
+}
+
+/** True when the label is a standard profile/contact field — not an application question that mentions phone/email. */
+export function isDirectProfileFieldLabel(label: string): boolean {
+  const key = (label || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\u200B-\u200D\uFEFF]/g, "");
+  if (!key) return false;
+
+  if (
+    key.includes("?") &&
+    (key.includes("consent") ||
+      key.includes("sms") ||
+      key.includes("text message") ||
+      key.includes("opt-in") ||
+      key.includes("opt in") ||
+      key.includes("communicat"))
+  ) {
+    return false;
+  }
+
+  if (
+    key.includes("full name") ||
+    key === "name" ||
+    /legal name/i.test(key) ||
+    /preferred name/i.test(key) ||
+    key.includes("first name") ||
+    key.includes("last name")
+  ) {
+    return true;
+  }
+
+  if (key.includes("email")) {
+    return key.length < 45 || /^e-?mail\b/.test(key) || key === "email address";
+  }
+
+  if (key.includes("phone")) {
+    return (
+      /^phone\b/.test(key) ||
+      key === "phone number" ||
+      (key.includes("phone number") && key.length < 45 && !key.includes("provided"))
+    );
+  }
+
+  if (key.includes("linkedin")) return key.length < 40;
+  if (key.includes("resume") || key.includes("cv") || key.includes("curriculum") || key.includes("attachment")) {
+    return true;
+  }
+
+  return false;
+}
+
 export function normalizeQuestionKey(label: string): string {
   return (label || "")
     .trim()
     .toLowerCase()
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
     .replace(/[^\w\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();

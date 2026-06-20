@@ -49,6 +49,11 @@ type ContentMessage =
       pdfFilename?: string | null;
       autoSubmit?: boolean;
       fillMode?: "all" | "profile" | "answers";
+      scanFields?: Array<{
+        key: string;
+        label: string;
+        options?: string[];
+      }>;
     }
   | { action: "bidPing" }
   | { action: "chatgptPing" }
@@ -920,6 +925,7 @@ function registerMessageListener(): void {
           autoSubmit: msg.autoSubmit === true,
           skipNavigate: true,
           fillMode: msg.fillMode ?? "all",
+          scanFields: Array.isArray(msg.scanFields) ? msg.scanFields : undefined,
         });
         if (!result.ok) {
           sendResponse({ ok: false, error: result.error || "Fill failed" });

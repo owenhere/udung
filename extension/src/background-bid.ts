@@ -19,7 +19,14 @@ import {
   personalAnswerIntent,
   matchPersonalAnswerToOptions,
 } from "./answer-bank-classify";
-import { applyBatchAnswersToFields, findBatchAnswerForLabel, normalizeQuestionKey, parseBatchQaJsonResponse } from "./chatgpt-parse";
+import {
+  applyBatchAnswersToFields,
+  findBatchAnswerForLabel,
+  isDirectProfileFieldLabel,
+  normalizeQuestionKey,
+  parseBatchQaJsonResponse,
+  questionLabelForMatch,
+} from "./chatgpt-parse";
 import { isConnectionError, sendTabMessage } from "./tab-messaging";
 
 /** Keep in sync with bid-platform.ts STRATEGIES (background SW must not import bid-platform — shared chunk breaks MV3). */
@@ -67,45 +74,6 @@ async function waitForTabComplete(tabId: number, timeoutMs = 45000): Promise<voi
 
 async function ensureContentScript(tabId: number): Promise<void> {
   await sendTabMessage(tabId, { action: "bidPing" }, { retries: 6 });
-}
-
-function isCurrentLocationLabel(label: string): boolean {
-  const key = label.trim().toLowerCase();
-  if (/relocation|relocate|willing to relocate|open for relocation|on-?site|hybrid|remote work|work remotely/i.test(key)) {
-    return false;
-  }
-  return (
-    key === "location" ||
-    key === "current location" ||
-    key.startsWith("current location") ||
-    key.includes("where are you located") ||
-    key.includes("your location") ||
-    (key.includes("city") && !key.includes("capacity"))
-  );
-}
-
-function isProfileFieldLabel(label: string): boolean {
-  const key = label.trim().toLowerCase();
-  return (
-    key.includes("full name") ||
-    key === "name" ||
-    /legal name/i.test(key) ||
-    /preferred name/i.test(key) ||
-    key.includes("first name") ||
-    key.includes("last name") ||
-    key.includes("email") ||
-    key.includes("phone") ||
-    key.includes("linkedin") ||
-    key.includes("resume") ||
-    key.includes("cv") ||
-    key.includes("curriculum") ||
-    key.includes("attachment") ||
-    isCurrentLocationLabel(label) ||
-    key.includes("address") ||
-    key.includes("website") ||
-    key.includes("portfolio") ||
-    key.includes("github")
-  );
 }
 
 function isChoiceField(field: { type: string; options?: string[] }): boolean {
@@ -160,10 +128,13 @@ function storeAnswer(
   value: string
 ): void {
   const trimmed = truncateAnswer(value.trim(), field.maxLength);
+  const matchLabel = questionLabelForMatch(field.label);
   answers[field.key] = trimmed;
   answers[field.label.toLowerCase()] = trimmed;
   answers[normalizeQuestionKey(field.label)] = trimmed;
-  const stripped = field.label
+  answers[normalizeQuestionKey(matchLabel)] = trimmed;
+  answers[matchLabel.toLowerCase()] = trimmed;
+  const stripped = matchLabel
     .replace(/\s*\[[^\]]*\]\s*/g, " ")
     .replace(/\s*\(preferred:\s*[^)]*\)\s*/gi, " ")
     .replace(/\s+/g, " ")
@@ -190,9 +161,10 @@ function shouldResolveField(
   if (field.type === "file") return false;
   const scope = gptScopeForPlatform(platform);
   if (scope === "all_non_profile") return true;
-  if (scope === "all_required") return field.required === true;
   if (!field.required) return false;
-  if (isProfileFieldLabel(field.label)) return false;
+  // Standard name/email/phone/resume fields — filled from profile, not GPT.
+  // Application questions that mention phone/email (e.g. SMS consent) still go to GPT.
+  if (isDirectProfileFieldLabel(field.label)) return false;
   return true;
 }
 
@@ -417,6 +389,7 @@ async function applySingleJob(
         answers,
         autoSubmit: options.autoSubmit,
         fillMode: "answers",
+        scanFields: scanRes.fields,
       });
     } catch (err) {
       if (options.autoSubmit && isConnectionError(err)) {

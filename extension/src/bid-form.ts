@@ -804,6 +804,11 @@ export async function fillBidForm(params: {
   autoSubmit?: boolean;
   skipNavigate?: boolean;
   fillMode?: "all" | "profile" | "answers";
+  scanFields?: Array<{
+    key: string;
+    label: string;
+    options?: string[];
+  }>;
 }): Promise<BidFillResult> {
   const {
     platform,
@@ -814,6 +819,7 @@ export async function fillBidForm(params: {
     autoSubmit,
     skipNavigate,
     fillMode = "all",
+    scanFields,
   } = params;
 
   if (platform === "lever") {
@@ -849,6 +855,7 @@ export async function fillBidForm(params: {
       autoSubmit,
       skipNavigate,
       fillMode,
+      scanFields,
     });
   }
 
