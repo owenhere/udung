@@ -141,8 +141,8 @@ function greenhouseLabelEl(block: HTMLElement): Element | null {
   }
 
   const inBlock =
+    block.querySelector("legend.label, legend.checkbox__description") ||
     block.querySelector("label.label, label.select__label, label.upload-label, .upload-label") ||
-    block.querySelector("legend.label") ||
     block.querySelector("label");
   if (inBlock) return inBlock;
 
@@ -211,10 +211,33 @@ function isGreenhouseBlockRequired(
   const rawLabel = greenhouseRawLabelFromBlock(block);
   if (/[\*✱]/.test(rawLabel) || /\(required\)/i.test(rawLabel)) return true;
   if (block.getAttribute("aria-required") === "true") return true;
-  if (block.querySelector(".required, span.required, abbr.required, [class*='required']")) return true;
+  if (block.querySelector(".required, span.required, abbr.required, [aria-required='true']")) return true;
   if (input?.required || input?.getAttribute("aria-required") === "true") return true;
-  if (block.querySelector('input[required], select[required], textarea[required]')) return true;
+  if (
+    block.querySelector(
+      'input:not([class*="requiredInput"])[required], select[required], textarea[required]'
+    )
+  ) {
+    return true;
+  }
   return false;
+}
+
+function isGreenhouseOptionalProfileField(field: BidFormField): boolean {
+  return !field.required && isDirectProfileFieldLabel(field.label);
+}
+
+function tryFillGreenhouseProfileField(
+  field: BidFormField,
+  profileInfo: BidJobProfileInfo,
+  resumeProfile?: Record<string, unknown> | null
+): boolean {
+  if (field.type === "file" || field.customSelect) return false;
+  if (field.type === "checkbox" || field.type === "radio") return false;
+  const value = greenhouseResumeValueForField(field, resumeProfile, profileInfo);
+  if (!value) return false;
+  setInputValue(resolveGreenhouseInput(field), value, { maxLength: field.maxLength });
+  return isFieldFilled(field);
 }
 
 function resolveGreenhouseBlock(field: BidFormField): HTMLElement {
@@ -236,9 +259,12 @@ function resolveGreenhouseBlock(field: BidFormField): HTMLElement {
 }
 
 function isGreenhouseVoluntarySurveyBlock(block: HTMLElement): boolean {
-  return !!block.closest(
+  const container = block.closest(
     "#demographic-section, .demographic--container, .eeoc__section, .eeoc__questions, .eeoc__question__wrapper"
   );
+  if (!container) return false;
+  // Required demographic / EEO fields must be scanned and filled.
+  return !isGreenhouseBlockRequired(block);
 }
 
 function collectGreenhouseQuestionBlocks(form: HTMLElement): HTMLElement[] {
@@ -280,6 +306,17 @@ function collectGreenhouseQuestionBlocks(form: HTMLElement): HTMLElement[] {
       return;
     }
     add(legacy);
+  });
+
+  form
+    .querySelectorAll<HTMLElement>(
+      "#demographic-section .select__container, .demographic--container .select__container, .eeoc__section .select__container, .eeoc__question__wrapper .select__container"
+    )
+    .forEach((container) => add(container));
+
+  form.querySelectorAll<HTMLElement>(".field-wrapper fieldset.checkbox").forEach((fieldset) => {
+    const wrapper = fieldset.closest(".field-wrapper") as HTMLElement | null;
+    add(wrapper ?? fieldset);
   });
 
   // Employment / education repeaters (Coinbase embed) are outside .field-wrapper.
@@ -1512,15 +1549,11 @@ function detectFieldRequired(
     );
   if (container) {
     if (container.querySelector(".application-field.required-field, .required-field")) return true;
-    if (
-      container.querySelector(
-        ".required, .asterisk, abbr.required, [class*='required'], [aria-required='true']"
-      )
-    ) {
+    if (container.querySelector(".required, .asterisk, abbr.required, [aria-required='true']")) {
       return true;
     }
     const cls = container.className?.toString() || "";
-    if (/required/i.test(cls)) return true;
+    if (/\brequired\b/i.test(cls)) return true;
     const appLabel = container.querySelector(".application-label");
     if (appLabel?.textContent && /[\*✱]/.test(appLabel.textContent)) return true;
     const labelRow = appLabel?.parentElement;
@@ -1597,9 +1630,129 @@ function resolveChoiceGroupLabel(
 }
 
 function optionLabelForInput(input: HTMLInputElement): string {
-  const label = input.closest("label")?.querySelector(".application-answer-alternative");
-  if (label?.textContent?.trim()) return label.textContent.trim();
+  const legacy = input.closest("label")?.querySelector(".application-answer-alternative");
+  if (legacy?.textContent?.trim()) return legacy.textContent.trim();
+  if (input.id) {
+    const byFor = document.querySelector<HTMLLabelElement>(`label[for="${CSS.escape(input.id)}"]`);
+    if (byFor?.textContent?.trim()) return byFor.textContent.trim();
+  }
   return input.labels?.[0]?.textContent?.trim() || input.value || "Option";
+}
+
+function clickGreenhouseCheckbox(input: HTMLInputElement): boolean {
+  if (input.checked) return true;
+  input.scrollIntoView({ block: "center", inline: "nearest" });
+
+  const clickTarget =
+    (input.closest(".checkbox__wrapper") as HTMLElement | null) ??
+    (input.closest(".checkbox__input") as HTMLElement | null) ??
+    (input.id
+      ? document.querySelector<HTMLLabelElement>(`label[for="${CSS.escape(input.id)}"]`)
+      : null) ??
+    input;
+
+  for (const eventName of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"] as const) {
+    clickTarget.dispatchEvent(
+      new MouseEvent(eventName, { bubbles: true, cancelable: true, view: window })
+    );
+  }
+  if (input.checked) return true;
+
+  input.focus();
+  input.click();
+  if (input.checked) return true;
+
+  input.checked = true;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  return input.checked;
+}
+
+function refreshGreenhouseCheckboxGroup(field: BidFormField): HTMLInputElement[] {
+  const seed =
+    field.groupInputs?.[0] ??
+    (field.input instanceof HTMLInputElement ? field.input : null);
+  const name = seed?.name?.trim();
+  if (!name) return field.groupInputs ?? [];
+
+  return Array.from(document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).filter(
+    (input) => input.name === name && !isGreenhouseStubInput(input)
+  );
+}
+
+function matchGreenhouseCheckboxOptions(
+  answer: string,
+  options: string[],
+  questionLabel: string
+): string[] {
+  const matched = new Set<string>();
+  const parts = answer
+    .split(/[,;|]|\band\b/i)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const candidates = parts.length > 1 ? parts : [answer, ...parts];
+
+  for (const option of options) {
+    const normalizedOption = normalizeText(option);
+    for (const part of candidates) {
+      const normalizedPart = normalizeText(part);
+      if (!normalizedPart) continue;
+      if (
+        normalizedOption === normalizedPart ||
+        normalizedOption.includes(normalizedPart) ||
+        normalizedPart.includes(normalizedOption)
+      ) {
+        matched.add(option);
+        break;
+      }
+      if (
+        /\b(us|usa|u\.s\.|united states)\b/i.test(part) &&
+        /united states|\(usa\)/i.test(option)
+      ) {
+        matched.add(option);
+        break;
+      }
+      if (/\b(canada|ca)\b/i.test(part) && /canada|\(ca\)/i.test(option)) {
+        matched.add(option);
+        break;
+      }
+      if (/\b(uk|united kingdom)\b/i.test(part) && /united kingdom|\(uk\)/i.test(option)) {
+        matched.add(option);
+        break;
+      }
+    }
+  }
+
+  if (matched.size === 0) {
+    const normalizedAnswer = normalizeText(answer);
+    for (const option of options) {
+      const normalizedOption = normalizeText(option);
+      if (
+        normalizedAnswer.includes(normalizedOption) ||
+        normalizedOption.includes(normalizedAnswer)
+      ) {
+        matched.add(option);
+      }
+    }
+  }
+
+  if (matched.size === 0) {
+    const mapped = mapFreeformAnswerToChoiceOptions(questionLabel, answer, options);
+    if (mapped) matched.add(mapped);
+  }
+
+  const labelKey = normalizeQuestionKey(questionLabel);
+  if (
+    matched.size === 0 &&
+    labelKey.includes("country") &&
+    labelKey.includes("authorization") &&
+    /us citizen|united states|u\.s\. citizen|authorized.*united states/i.test(answer)
+  ) {
+    const us = options.find((option) => /united states|\(usa\)/i.test(option));
+    if (us) matched.add(us);
+  }
+
+  return Array.from(matched);
 }
 
 function consolidateGreenhouseFields(fields: BidFormField[]): BidFormField[] {
@@ -1670,8 +1823,11 @@ function consolidateGreenhouseFields(fields: BidFormField[]): BidFormField[] {
       continue;
     }
     const options = inputs.map((input) => optionLabelForInput(input));
-    const block = inputs[0]?.closest(".application-question, .field") as HTMLElement | null;
-    const label = resolveChoiceGroupLabel(field, inputs, options);
+    const block = inputs[0]?.closest(".field-wrapper, fieldset, .application-question, .field") as HTMLElement | null;
+    const legend = block?.querySelector("legend.label, legend.checkbox__description");
+    const label = legend?.textContent?.trim()
+      ? cleanFieldLabel(legend.textContent.trim())
+      : resolveChoiceGroupLabel(field, inputs, options);
     field.label = label;
     field.options = options;
     field.groupInputs = inputs;
@@ -2084,22 +2240,29 @@ function setRadioFromAnswer(
   return false;
 }
 
-function setCheckboxGroupFromAnswer(groupInputs: HTMLInputElement[], answer: string): boolean {
-  const parts = answer.split(/[,;|]/).map((p) => p.trim()).filter(Boolean);
+function setCheckboxGroupFromAnswer(
+  groupInputs: HTMLInputElement[],
+  answer: string,
+  questionLabel = ""
+): boolean {
+  if (!answer.trim() || groupInputs.length === 0) return false;
+  const options = groupInputs.map((input) => optionLabelForInput(input));
+  const targets = matchGreenhouseCheckboxOptions(answer, options, questionLabel);
+  const parts = targets.length > 0 ? targets : answer.split(/[,;|]/).map((p) => p.trim()).filter(Boolean);
   if (parts.length === 0) return false;
+
   let clicked = 0;
   for (const part of parts) {
     for (const input of groupInputs) {
       const label = normalizeText(optionLabelForInput(input));
       const target = normalizeText(part);
       if (label === target || label.includes(target) || target.includes(label)) {
-        if (!input.checked) input.click();
-        clicked++;
+        if (clickGreenhouseCheckbox(input)) clicked++;
         break;
       }
     }
   }
-  return clicked > 0;
+  return clicked > 0 && groupInputs.some((input) => input.checked);
 }
 
 function setCheckboxFromAnswer(input: HTMLInputElement, answer: string, options?: string[]): boolean {
@@ -2644,6 +2807,37 @@ async function fillGreenhouseRequiredSelectFields(params: {
   return filled;
 }
 
+async function fillGreenhouseRequiredCheckboxFields(params: {
+  answers: Record<string, string>;
+  unanswered: BidFillResult["unanswered"];
+  unansweredKeys: Set<string>;
+  onlyUnfilled?: boolean;
+}): Promise<number> {
+  let filled = 0;
+  const fields = sortGreenhouseFieldsDocumentOrder(collectGreenhouseFormFields()).filter((field) => {
+    if (field.type !== "checkbox") return false;
+    const groupInputs = refreshGreenhouseCheckboxGroup(field);
+    if (groupInputs.length <= 1) return false;
+    if (!field.required) return false;
+    if (!params.onlyUnfilled) return true;
+    return !groupInputs.some((input) => input.checked);
+  });
+
+  for (const field of fields) {
+    const answer = greenhouseAnswerForField(field, params.answers);
+    if (!answer) continue;
+    const groupInputs = refreshGreenhouseCheckboxGroup(field);
+    if (setCheckboxGroupFromAnswer(groupInputs, answer, field.label)) {
+      filled++;
+    } else if (!params.onlyUnfilled) {
+      pushUnanswered(params.unanswered, field, params.unansweredKeys);
+    }
+    await sleep(GH.betweenFields);
+  }
+
+  return filled;
+}
+
 function findSubmitButton(): HTMLButtonElement | HTMLInputElement | null {
   return (
     document.querySelector<HTMLButtonElement>(
@@ -2753,7 +2947,14 @@ export async function fillGreenhouseBidForm(params: {
       if (field.type !== "file") continue;
     } else if (fillMode === "answers") {
       if (field.type === "file") continue;
-      if (!field.required) continue;
+      if (!field.required) {
+        if (isGreenhouseOptionalProfileField(field)) {
+          if (tryFillGreenhouseProfileField(field, profileInfo, resumeProfile)) {
+            filledCount++;
+          }
+        }
+        continue;
+      }
     }
 
     if (field.type === "file") {
@@ -2787,8 +2988,9 @@ export async function fillGreenhouseBidForm(params: {
 
     if (field.type === "checkbox" && field.input instanceof HTMLInputElement) {
       if (fillMode === "answers") {
-        if (field.groupInputs && field.groupInputs.length > 1 && field.choiceMode === "multi") {
-          if (fromAnswers && setCheckboxGroupFromAnswer(field.groupInputs, fromAnswers)) {
+        const groupInputs = refreshGreenhouseCheckboxGroup(field);
+        if (groupInputs.length > 1) {
+          if (fromAnswers && setCheckboxGroupFromAnswer(groupInputs, fromAnswers, field.label)) {
             filledCount++;
           } else if (field.required || fromAnswers) {
             pushUnanswered(unanswered, field, unansweredKeys);
@@ -2866,12 +3068,23 @@ export async function fillGreenhouseBidForm(params: {
     filledCount += await fillGreenhouseRequiredSelectFields(selectParams);
     await sleep(GH.retryGap);
     filledCount += await fillGreenhouseRequiredSelectFields({ ...selectParams, onlyUnfilled: true });
+    filledCount += await fillGreenhouseRequiredCheckboxFields({
+      answers,
+      unanswered,
+      unansweredKeys,
+    });
+    await sleep(GH.retryGap);
+    filledCount += await fillGreenhouseRequiredCheckboxFields({
+      answers,
+      unanswered,
+      unansweredKeys,
+      onlyUnfilled: true,
+    });
 
     await sleep(GH.medium);
     for (const field of sortGreenhouseFieldsDocumentOrder(collectGreenhouseFormFields())) {
       if (field.type === "file") continue;
-      const hasAnswer = !!greenhouseAnswerForField(field, answers);
-      if (!field.required && !hasAnswer) continue;
+      if (!field.required) continue;
       if (!isFieldFilled(field)) {
         pushUnanswered(unanswered, field, unansweredKeys);
       }
