@@ -31,6 +31,7 @@ import {
   questionLabelForMatch,
 } from "./chatgpt-parse";
 import { ripplingApplyUrl } from "./bid-rippling";
+import { isLeverCurrentLocationLabel } from "./bid-lever";
 import { workableApplyUrl } from "./bid-workable";
 import { isConnectionError, sendTabMessage } from "./tab-messaging";
 
@@ -190,6 +191,7 @@ function shouldResolveField(
   // Application questions that mention phone/email (e.g. SMS consent) still go to GPT.
   if (isDirectProfileFieldLabel(field.label)) return false;
   if (platform === "greenhouse" && isGreenhouseAsyncLocationLabel(field.label)) return false;
+  if (platform === "lever" && isLeverCurrentLocationLabel(field.label)) return false;
   return true;
 }
 

@@ -351,6 +351,7 @@ export function collectLeverFields(): BidFormField[] {
     ["Full name", 'input[name="name"]'],
     ["Email", 'input[name="email"]'],
     ["Phone", 'input[name="phone"]'],
+    ["Current location", 'input.location-input, input#location-input, input[data-qa="location-input"]'],
     ["Resume", 'input[type="file"]'],
     ["LinkedIn", 'input[name="urls[LinkedIn]"], input[name="urls[LinkedIn]"], input[name*="linkedin" i]'],
     ["Website", 'input[name="urls[Portfolio]"], input[name="urls[Website]"]'],
@@ -451,8 +452,298 @@ function profileValueForLabel(label: string, profile: BidJobProfileInfo): string
   if (key.includes("email")) return profile.email;
   if (key.includes("phone")) return profile.phone;
   if (key.includes("linkedin")) return profile.linkedin;
-  if (key.includes("location") || key.includes("city")) return profile.location;
+  if (isLeverCurrentLocationLabel(label)) return profile.location;
+  if (key.includes("where will you reside") && key.includes("city")) return profile.location;
   return null;
+}
+
+function isLeverLocationUrlLabel(label: string): boolean {
+  const key = normalizeText(label);
+  return key.includes("location") && key.includes("url");
+}
+
+export function isLeverCurrentLocationLabel(label: string): boolean {
+  const key = normalizeText(label);
+  if (isLeverLocationUrlLabel(label)) return false;
+  if (/relocation|relocate|willing to relocate/i.test(key)) return false;
+  return (
+    key === "current location" ||
+    key.startsWith("current location") ||
+    key.includes("where are you located") ||
+    (key.includes("location") && !key.includes("website") && !key.includes("portfolio"))
+  );
+}
+
+function leverLocationBlock(field: BidFormField): HTMLElement | null {
+  if (field.element instanceof HTMLElement) return field.element;
+  if (field.input instanceof HTMLElement) {
+    return field.input.closest(".application-question") as HTMLElement | null;
+  }
+  return null;
+}
+
+export function isLeverAsyncLocationField(field: BidFormField): boolean {
+  if (!(field.input instanceof HTMLInputElement)) return false;
+  const input = field.input;
+  if (isLeverLocationInputElement(input)) return true;
+  const block = leverLocationBlock(field);
+  if (block?.matches('[data-qa="structured-contact-location-question"]')) return true;
+  if (block?.querySelector(".dropdown-results")) return true;
+  return isLeverCurrentLocationLabel(field.label);
+}
+
+function leverLocationSearchText(location: string): string {
+  const trimmed = location.trim();
+  return trimmed.split(",")[0]?.trim() || trimmed;
+}
+
+function isLeverLocationInputElement(input: HTMLInputElement): boolean {
+  if (input.classList.contains("location-input")) return true;
+  if (input.id === "location-input" || input.dataset.qa === "location-input") return true;
+  return !!input.closest('[data-qa="structured-contact-location-question"]');
+}
+
+function isElementVisible(el: HTMLElement): boolean {
+  if (!el.isConnected) return false;
+  const style = window.getComputedStyle(el);
+  if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+    return false;
+  }
+  return true;
+}
+
+function isLeverOptionVisible(el: HTMLElement): boolean {
+  if (!isElementVisible(el)) return false;
+  let node: HTMLElement | null = el;
+  while (node) {
+    if (node.classList.contains("dropdown-container")) break;
+    node = node.parentElement;
+  }
+  return isLeverLocationOptionText(leverLocationOptionText(el));
+}
+
+function setReactInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  input.focus({ preventScroll: true });
+  const prototype =
+    input instanceof HTMLTextAreaElement
+      ? window.HTMLTextAreaElement.prototype
+      : window.HTMLInputElement.prototype;
+  const nativeSetter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
+  if (nativeSetter) nativeSetter.call(input, value);
+  else input.value = value;
+  input.dispatchEvent(
+    new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText", data: value })
+  );
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+async function typeIntoLeverLocationInput(input: HTMLInputElement, text: string): Promise<void> {
+  input.focus({ preventScroll: true });
+  input.click();
+  await sleep(100);
+
+  setReactInputValue(input, "");
+  input.dispatchEvent(
+    new InputEvent("input", { bubbles: true, cancelable: true, inputType: "deleteContentBackward" })
+  );
+  await sleep(50);
+
+  for (const char of text) {
+    const next = `${input.value}${char}`;
+    setReactInputValue(input, next);
+    input.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: char,
+      })
+    );
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: char, bubbles: true, cancelable: true })
+    );
+    input.dispatchEvent(
+      new KeyboardEvent("keyup", { key: char, bubbles: true, cancelable: true })
+    );
+    await sleep(20);
+  }
+
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function leverLocationResultsForInput(
+  block: HTMLElement,
+  input: HTMLInputElement
+): HTMLElement | null {
+  const field = input.closest(".application-field");
+  const local = field?.querySelector<HTMLElement>(".dropdown-results");
+  if (local) return local;
+
+  const inBlock = block.querySelector<HTMLElement>(".dropdown-results");
+  if (inBlock) return inBlock;
+
+  for (const container of document.querySelectorAll<HTMLElement>(".dropdown-container")) {
+    if (!isElementVisible(container)) continue;
+    const results = container.querySelector<HTMLElement>(".dropdown-results");
+    if (results) return results;
+  }
+  return null;
+}
+
+function leverLocationOptionText(el: HTMLElement): string {
+  return (el.textContent || "").replace(/\s+/g, " ").trim();
+}
+
+function isLeverLocationOptionText(text: string): boolean {
+  return !!text && !/^loading$/i.test(text) && !/no location found/i.test(text);
+}
+
+function leverLocationOptions(block: HTMLElement, input: HTMLInputElement): HTMLElement[] {
+  const container = leverLocationResultsForInput(block, input);
+  if (!container) return [];
+
+  const directChildren = Array.from(container.children).filter(
+    (el): el is HTMLElement => el instanceof HTMLElement
+  );
+  const fromDirect = directChildren.filter((el) => isLeverOptionVisible(el));
+  if (fromDirect.length > 0) return fromDirect;
+
+  const candidates = Array.from(
+    container.querySelectorAll<HTMLElement>("[role='option'], li, button, div")
+  ).filter((el) => isLeverOptionVisible(el));
+
+  const leafOptions = candidates.filter(
+    (el) => !candidates.some((other) => other !== el && el.contains(other))
+  );
+  return leafOptions.length > 0 ? leafOptions : candidates;
+}
+
+async function waitForLeverLocationOptions(
+  block: HTMLElement,
+  input: HTMLInputElement,
+  timeoutMs = 10000
+): Promise<HTMLElement[]> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const options = leverLocationOptions(block, input);
+    if (options.length > 0) return options;
+    await sleep(120);
+  }
+  return leverLocationOptions(block, input);
+}
+
+function isLeverLocationFilled(block: HTMLElement): boolean {
+  const selected = block.querySelector<HTMLInputElement>(
+    "#selected-location, input[name='selectedLocation']"
+  );
+  return !!selected?.value?.trim();
+}
+
+function clickLeverLocationOption(option: HTMLElement): void {
+  const targets = [option];
+  if (option.firstElementChild instanceof HTMLElement) {
+    targets.push(option.firstElementChild);
+  }
+  for (const target of targets) {
+    target.scrollIntoView({ block: "nearest", behavior: "instant" });
+    const rect = target.getBoundingClientRect();
+    const eventInit: MouseEventInit = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: rect.left + Math.max(1, rect.width / 2),
+      clientY: rect.top + Math.max(1, rect.height / 2),
+    };
+    target.dispatchEvent(new MouseEvent("pointerdown", eventInit));
+    target.dispatchEvent(new MouseEvent("mousedown", eventInit));
+    target.dispatchEvent(new MouseEvent("pointerup", eventInit));
+    target.dispatchEvent(new MouseEvent("mouseup", eventInit));
+    target.click();
+  }
+}
+
+async function selectLeverLocationWithKeyboard(input: HTMLInputElement): Promise<void> {
+  input.focus({ preventScroll: true });
+  for (const key of ["ArrowDown", "Enter"] as const) {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key,
+        code: key,
+        keyCode: key === "ArrowDown" ? 40 : 13,
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+    input.dispatchEvent(
+      new KeyboardEvent("keyup", {
+        key,
+        code: key,
+        keyCode: key === "ArrowDown" ? 40 : 13,
+        bubbles: true,
+      })
+    );
+    await sleep(key === "ArrowDown" ? 200 : 250);
+  }
+}
+
+async function tryFillLeverLocationOnce(
+  block: HTMLElement,
+  input: HTMLInputElement,
+  searchText: string
+): Promise<boolean> {
+  input.scrollIntoView({ block: "center", behavior: "instant" });
+  await sleep(150);
+  await typeIntoLeverLocationInput(input, searchText);
+
+  // Lever loads options from the server after typing — wait before selecting.
+  await sleep(1500);
+
+  let options = await waitForLeverLocationOptions(block, input);
+  if (options.length === 0) {
+    input.focus({ preventScroll: true });
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true, cancelable: true })
+    );
+    await sleep(300);
+    options = await waitForLeverLocationOptions(block, input, 5000);
+  }
+
+  if (options.length > 0) {
+    clickLeverLocationOption(options[0]);
+    await sleep(500);
+    if (isLeverLocationFilled(block)) {
+      input.blur();
+      return true;
+    }
+  }
+
+  await selectLeverLocationWithKeyboard(input);
+  await sleep(400);
+  if (isLeverLocationFilled(block)) {
+    input.blur();
+    return true;
+  }
+  return false;
+}
+
+async function fillLeverLocationField(
+  block: HTMLElement,
+  input: HTMLInputElement,
+  answer: string
+): Promise<boolean> {
+  const trimmed = answer.trim();
+  if (!trimmed) return false;
+  if (isLeverLocationFilled(block)) return true;
+
+  const cityState = trimmed.split(",").slice(0, 2).join(", ").trim();
+  const attempts = [leverLocationSearchText(trimmed), cityState, trimmed].filter(
+    (value, index, all) => !!value && all.indexOf(value) === index
+  );
+
+  for (const searchText of attempts) {
+    if (await tryFillLeverLocationOnce(block, input, searchText)) return true;
+  }
+  return false;
 }
 
 function setNativeSelectValue(input: HTMLSelectElement, value: string, options?: string[]): boolean {
@@ -598,9 +889,24 @@ function isLeverFieldFilled(field: BidFormField): boolean {
     return true;
   }
   if (field.input instanceof HTMLInputElement || field.input instanceof HTMLTextAreaElement) {
+    const block = leverLocationBlock(field);
+    if (block && isLeverAsyncLocationField(field)) {
+      return isLeverLocationFilled(block);
+    }
     return !!field.input.value?.trim();
   }
   return false;
+}
+
+function removeLeverUnanswered(
+  unanswered: BidFillResult["unanswered"],
+  field: BidFormField,
+  seen: Set<string>
+): void {
+  if (!seen.has(field.key)) return;
+  seen.delete(field.key);
+  const idx = unanswered.findIndex((u) => u.key === field.key);
+  if (idx >= 0) unanswered.splice(idx, 1);
 }
 
 function pushLeverUnanswered(
@@ -711,7 +1017,7 @@ export async function fillLeverBidForm(params: {
 
     if (fillMode === "answers" || fillMode === "all") {
       if (field.type === "file") continue;
-      if (!field.required && !value) continue;
+      if (!field.required) continue;
     } else {
       continue;
     }
@@ -763,7 +1069,30 @@ export async function fillLeverBidForm(params: {
         if (field.required) pushLeverUnanswered(unanswered, field, unansweredKeys);
         continue;
       }
+      if (field.input instanceof HTMLInputElement && isLeverAsyncLocationField(field)) {
+        const block = leverLocationBlock(field);
+        if (block && (await fillLeverLocationField(block, field.input, value))) {
+          filledCount++;
+        } else if (field.required || value) {
+          pushLeverUnanswered(unanswered, field, unansweredKeys);
+        }
+        continue;
+      }
       if (field.input instanceof HTMLInputElement || field.input instanceof HTMLTextAreaElement) {
+        if (
+          field.input instanceof HTMLInputElement &&
+          isLeverLocationInputElement(field.input)
+        ) {
+          const block =
+            leverLocationBlock(field) ||
+            (field.input.closest(".application-question") as HTMLElement | null);
+          if (block && (await fillLeverLocationField(block, field.input, value))) {
+            filledCount++;
+          } else if (field.required || value) {
+            pushLeverUnanswered(unanswered, field, unansweredKeys);
+          }
+          continue;
+        }
         setLeverInputValue(field.input, value, field.maxLength);
         if (isLeverFieldFilled(field)) {
           filledCount++;
@@ -777,11 +1106,23 @@ export async function fillLeverBidForm(params: {
   if (fillMode === "answers" || fillMode === "all") {
     await sleep(400);
     for (const field of fields) {
-      if (field.type === "file") continue;
-      const hasAnswer = !!leverAnswerForField(field, answers) || !!profileValueForLabel(field.label, profileInfo);
-      if (!field.required && !hasAnswer) continue;
-      if (!isLeverFieldFilled(field)) {
+      if (field.type === "file" || !field.required) continue;
+      if (isLeverFieldFilled(field)) continue;
+      const fromAnswers = leverAnswerForField(field, answers);
+      const profileVal = profileValueForLabel(field.label, profileInfo);
+      const value = fromAnswers || profileVal || "";
+      if (!value) {
         pushLeverUnanswered(unanswered, field, unansweredKeys);
+        continue;
+      }
+      if (field.input instanceof HTMLInputElement && isLeverAsyncLocationField(field)) {
+        const block = leverLocationBlock(field);
+        if (block && (await fillLeverLocationField(block, field.input, value))) {
+          filledCount++;
+          removeLeverUnanswered(unanswered, field, unansweredKeys);
+        } else {
+          pushLeverUnanswered(unanswered, field, unansweredKeys);
+        }
       }
     }
   }
