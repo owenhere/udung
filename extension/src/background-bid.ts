@@ -18,6 +18,8 @@ import {
   profileChoiceIntent,
   personalAnswerIntent,
   matchPersonalAnswerToOptions,
+  mapFreeformAnswerToChoiceOptions,
+  isGreenhouseAsyncLocationLabel,
 } from "./answer-bank-classify";
 import {
   applyBatchAnswersToFields,
@@ -28,6 +30,7 @@ import {
   questionLabelForMatch,
 } from "./chatgpt-parse";
 import { ripplingApplyUrl } from "./bid-rippling";
+import { workableApplyUrl } from "./bid-workable";
 import { isConnectionError, sendTabMessage } from "./tab-messaging";
 
 /** Keep in sync with bid-platform.ts STRATEGIES (background SW must not import bid-platform — shared chunk breaks MV3). */
@@ -45,6 +48,9 @@ function getBidPlatformStrategy(platform: BidPlatform): {
     return { fillScope: "required_only", gptScope: "required_only" };
   }
   if (platform === "rippling") {
+    return { fillScope: "required_only", gptScope: "all_required" };
+  }
+  if (platform === "workable") {
     return { fillScope: "required_only", gptScope: "all_required" };
   }
   return { fillScope: "required_only", gptScope: "required_only" };
@@ -109,6 +115,11 @@ function resolveFieldWithoutGpt(
   const matched = matchPersonalAnswerToOptions(field.label, field.options);
   if (matched) return matched;
 
+  if (isChoiceField(field) && profileAns) {
+    const mapped = mapFreeformAnswerToChoiceOptions(field.label, profileAns, field.options);
+    if (mapped) return mapped;
+  }
+
   if (profileAns && isChoiceField(field)) {
     const fromOptions = matchPersonalAnswerToOptions(field.label, [
       profileAns,
@@ -160,31 +171,38 @@ function shouldResolveField(
     type: string;
     required?: boolean;
   },
-  platform: BidPlatform
+  platform: BidPlatform,
+  useChatGpt = false
 ): boolean {
   if (field.type === "file") return false;
+  if (useChatGpt) {
+    if (platform === "rippling") return field.required === true;
+    if (platform === "workable") return field.required === true;
+    return field.required === true;
+  }
   if (platform === "rippling") return field.required === true;
+  if (platform === "workable") return field.required === true;
   const scope = gptScopeForPlatform(platform);
   if (scope === "all_non_profile") return true;
   if (!field.required) return false;
   // Standard name/email/phone/resume fields — filled from profile, not GPT.
   // Application questions that mention phone/email (e.g. SMS consent) still go to GPT.
   if (isDirectProfileFieldLabel(field.label)) return false;
+  if (platform === "greenhouse" && isGreenhouseAsyncLocationLabel(field.label)) return false;
   return true;
 }
 
 function dedupeScanFields<
   T extends { label: string; key: string; options?: string[] }
 >(fields: T[]): T[] {
-  const byLabel = new Map<string, T>();
+  const byKey = new Map<string, T>();
   for (const field of fields) {
-    const k = normalizeQuestionKey(field.label);
-    const existing = byLabel.get(k);
+    const existing = byKey.get(field.key);
     if (!existing || (field.options?.length ?? 0) > (existing.options?.length ?? 0)) {
-      byLabel.set(k, field);
+      byKey.set(field.key, field);
     }
   }
-  return Array.from(byLabel.values());
+  return Array.from(byKey.values());
 }
 
 async function resolveBatchQuestionAnswers(
@@ -206,24 +224,41 @@ async function resolveBatchQuestionAnswers(
   const platform = job.platform;
 
   for (const field of uniqueFields) {
-    if (!shouldResolveField(field, platform)) continue;
-
-    if (isPersonalQuestion(field.label)) {
-      const bank = await lookupAnswerBank(field.label, job.profileId);
-      if (bank.found && bank.answer) {
-        storeAnswer(answers, field, bank.answer);
-        continue;
-      }
-    }
+    if (!shouldResolveField(field, platform, useChatGpt)) continue;
 
     if (!useChatGpt) {
+      const profileBacked = resolveFieldWithoutGpt(field, job.profile);
+      if (profileBacked) {
+        const normalized = isChoiceField(field)
+          ? mapFreeformAnswerToChoiceOptions(field.label, profileBacked, field.options) ??
+            profileBacked
+          : profileBacked;
+        storeAnswer(answers, field, normalized);
+        continue;
+      }
+
+      if (isPersonalQuestion(field.label)) {
+        const bank = await lookupAnswerBank(field.label, job.profileId);
+        if (bank.found && bank.answer) {
+          const normalized = isChoiceField(field)
+            ? mapFreeformAnswerToChoiceOptions(field.label, bank.answer, field.options) ??
+              bank.answer
+            : bank.answer;
+          storeAnswer(answers, field, normalized);
+          continue;
+        }
+      }
+
       const resolved = resolveFieldWithoutGpt(field, job.profile);
       if (resolved) storeAnswer(answers, field, resolved);
     }
   }
 
   const pending = uniqueFields.filter(
-    (field) => shouldResolveField(field, platform) && !answers[field.key]
+    (field) =>
+      shouldResolveField(field, platform, useChatGpt) &&
+      !answers[field.key] &&
+      !answers[normalizeQuestionKey(field.label)]
   );
   if (pending.length === 0 || !useChatGpt) return answers;
 
@@ -263,7 +298,7 @@ async function resolveBatchQuestionAnswers(
   const raw = answered.rawChatGptResponse || answered.answer || "";
   const questionLabels = pending.map((field) => field.label);
   const batchAnswers = parseBatchQaJsonResponse(raw, { questionLabels });
-  const gptFields = fields.filter((field) => shouldResolveField(field, platform));
+  const gptFields = fields.filter((field) => shouldResolveField(field, platform, useChatGpt));
   Object.assign(answers, applyBatchAnswersToFields(gptFields, batchAnswers, answers));
 
   for (const field of gptFields) {
@@ -300,7 +335,11 @@ async function applySingleJob(
   status(`Opening ${job.company} apply page...`);
 
   const openUrl =
-    job.platform === "rippling" ? ripplingApplyUrl(job.link) : job.link;
+    job.platform === "rippling"
+      ? ripplingApplyUrl(job.link)
+      : job.platform === "workable"
+        ? workableApplyUrl(job.link)
+        : job.link;
   const tab = await chrome.tabs.create({ url: openUrl, active: true });
   if (!tab.id) {
     return { status: "failed", error: "Could not open tab" };
@@ -344,7 +383,7 @@ async function applySingleJob(
       return { status: "failed", error: scanRes?.error || "Could not scan application form" };
     }
 
-    status("Filling profile and uploading resume...");
+    status("Uploading resume...");
     const profileFillRes = await sendTabMessage<{
       ok?: boolean;
       filledCount?: number;
@@ -353,6 +392,7 @@ async function applySingleJob(
       action: "fillBidForm",
       platform: job.platform,
       profileInfo: job.profileInfo,
+      resumeProfile: job.profile,
       answers: {},
       pdfBytes: Array.from(new Uint8Array(pdfBytes)),
       pdfFilename: "resume.pdf",
@@ -393,6 +433,7 @@ async function applySingleJob(
         action: "fillBidForm",
         platform: job.platform,
         profileInfo: job.profileInfo,
+        resumeProfile: job.profile,
         answers,
         autoSubmit: options.autoSubmit,
         fillMode: "answers",

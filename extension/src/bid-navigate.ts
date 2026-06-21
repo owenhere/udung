@@ -1,6 +1,7 @@
 import type { BidPlatform } from "./bid-api";
 import { collectFormFields } from "./bid-form";
 import { prepareRipplingApplyPage } from "./bid-rippling";
+import { prepareWorkableApplyPage } from "./bid-workable";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -71,6 +72,11 @@ function scoreApplyCandidate(el: Element, platform: BidPlatform): number {
     if (text === "apply now") score += 12;
     if (href.includes("/apply")) score += 10;
   }
+  if (platform === "workable") {
+    if (text === "apply for this job") score += 15;
+    if (text === "apply") score += 10;
+    if (href.includes("/apply")) score += 10;
+  }
 
   if (text.includes("save job") || text.includes("share") || text.includes("linkedin")) score -= 8;
   if (text.includes("sign in") || text.includes("log in")) score -= 4;
@@ -130,6 +136,16 @@ export async function prepareBidPage(platform: BidPlatform): Promise<PrepareBidP
 
   if (platform === "rippling") {
     const prep = await prepareRipplingApplyPage();
+    return {
+      ok: prep.ok,
+      steps: prep.steps,
+      formReady: prep.ok,
+      error: prep.error,
+    };
+  }
+
+  if (platform === "workable") {
+    const prep = await prepareWorkableApplyPage();
     return {
       ok: prep.ok,
       steps: prep.steps,

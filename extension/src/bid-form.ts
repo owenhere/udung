@@ -21,6 +21,11 @@ import {
   fillRipplingBidForm,
 } from "./bid-rippling";
 import {
+  collectWorkableFormFields,
+  collectWorkableFormFieldsAsync,
+  fillWorkableBidForm,
+} from "./bid-workable";
+import {
   collectLeverFormFields,
   collectLeverFormFieldsAsync,
   fillLeverBidForm,
@@ -672,6 +677,7 @@ export function collectFormFields(platform: BidPlatform): BidFormField[] {
   if (platform === "ashby") return collectAshbyFormFields();
   if (platform === "greenhouse") return collectGreenhouseFormFields();
   if (platform === "rippling") return collectRipplingFormFields();
+  if (platform === "workable") return collectWorkableFormFields();
   return dedupeFormFields(consolidateChoiceFields(collectGenericFields()));
 }
 
@@ -680,6 +686,7 @@ export async function collectFormFieldsAsync(platform: BidPlatform): Promise<Bid
   if (platform === "lever") return collectLeverFormFieldsAsync();
   if (platform === "greenhouse") return collectGreenhouseFormFieldsAsync();
   if (platform === "rippling") return collectRipplingFormFieldsAsync();
+  if (platform === "workable") return collectWorkableFormFieldsAsync();
   const fields = collectFormFields(platform);
   for (const field of fields) {
     if (field.customSelect && field.element) {
@@ -807,6 +814,7 @@ async function submitApplicationForm(
 export async function fillBidForm(params: {
   platform: BidPlatform;
   profileInfo: BidJobProfileInfo;
+  resumeProfile?: Record<string, unknown> | null;
   answers: Record<string, string>;
   pdfBytes?: ArrayBuffer | null;
   pdfFilename?: string | null;
@@ -822,6 +830,7 @@ export async function fillBidForm(params: {
   const {
     platform,
     profileInfo,
+    resumeProfile,
     answers,
     pdfBytes,
     pdfFilename,
@@ -858,6 +867,7 @@ export async function fillBidForm(params: {
   if (platform === "greenhouse") {
     return fillGreenhouseBidForm({
       profileInfo,
+      resumeProfile: resumeProfile ?? null,
       answers,
       pdfBytes,
       pdfFilename,
@@ -880,6 +890,19 @@ export async function fillBidForm(params: {
     });
   }
 
+  if (platform === "workable") {
+    return fillWorkableBidForm({
+      profileInfo,
+      answers,
+      pdfBytes,
+      pdfFilename,
+      autoSubmit,
+      skipNavigate,
+      fillMode,
+      scanFields,
+    });
+  }
+
   if (!skipNavigate) {
     const prep = await prepareBidPage(platform);
     if (!prep.ok) {
@@ -893,7 +916,7 @@ export async function fillBidForm(params: {
       };
     }
   } else {
-    await sleep(1500);
+    await sleep(150);
   }
 
   const fields = collectFormFields(platform);
@@ -917,19 +940,9 @@ export async function fillBidForm(params: {
     const fromAnswers = answerForField(field, answers);
 
     if (fillMode === "profile") {
-      if (
-        getBidPlatformStrategy(platform).fillScope === "required_only" &&
-        field.type !== "file" &&
-        !field.required
-      ) {
-        continue;
-      }
-      if (field.type !== "file" && !profileValueForLabel(field.label, profileInfo)) {
-        continue;
-      }
+      if (field.type !== "file") continue;
     } else if (fillMode === "answers") {
       if (field.type === "file") continue;
-      if (profileValueForLabel(field.label, profileInfo)) continue;
       if (!shouldFillFieldInAnswersPass(platform, field)) continue;
     }
 
@@ -993,18 +1006,9 @@ export async function fillBidForm(params: {
       continue;
     }
 
-    if (fillMode === "profile") {
-      const profileVal = profileValueForLabel(field.label, profileInfo);
-      if (profileVal && (field.type === "text" || field.type === "textarea")) {
-        setInputValue(field.input, profileVal, { maxLength: field.maxLength });
-        filledCount++;
-      }
-      continue;
-    }
-
     if (fillMode !== "answers") continue;
 
-    const value = profileValueForLabel(field.label, profileInfo) || fromAnswers;
+    const value = fromAnswers || profileValueForLabel(field.label, profileInfo);
     if (!value) {
       if (field.required) {
         pushUnanswered(unanswered, field, unansweredKeys);
@@ -1021,10 +1025,9 @@ export async function fillBidForm(params: {
   }
 
   if (fillMode === "answers") {
-    await sleep(400);
+    await sleep(150);
     for (const field of fields) {
       if (field.type === "file") continue;
-      if (profileValueForLabel(field.label, profileInfo)) continue;
       const hasAnswer = !!answerForField(field, answers);
       if (!fillAllFields && !field.required && !hasAnswer) continue;
       if (!isFieldFilled(field)) {

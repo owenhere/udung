@@ -2,6 +2,7 @@ import type { BidFormField, BidFillResult } from "./bid-form";
 import type { BidJobProfileInfo } from "./bid-api";
 import { prepareBidPage } from "./bid-navigate";
 import { isDirectProfileFieldLabel, normalizeQuestionKey, questionLabelForMatch } from "./chatgpt-parse";
+import { mapFreeformAnswerToChoiceOptions, isGreenhouseAsyncLocationLabel } from "./answer-bank-classify";
 
 /** Greenhouse bid policy — update here when changing Greenhouse auto-apply behavior. */
 export const GREENHOUSE_BID_STRATEGY = {
@@ -20,6 +21,41 @@ export function filterGreenhouseScanFields(fields: BidFormField[]): BidFormField
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+/** Greenhouse UI timing — tuned for fill speed while keeping React Select reliable. */
+const GH = {
+  micro: 35,
+  short: 70,
+  medium: 110,
+  menuPoll: 45,
+  menuPollMax: 14,
+  openAttempts: 2,
+  afterSelectClick: 180,
+  afterTypeaheadPick: 180,
+  typeaheadDebounce: 650,
+  typeaheadCharDelay: 18,
+  typeaheadWait: 5500,
+  betweenFields: 35,
+  scroll: 75,
+  retryGap: 150,
+  staticOpenAttempts: 3,
+  staticMenuPollMax: 18,
+} as const;
+
+const GREENHOUSE_MONTH_OPTIONS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
 
 function normalizeText(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, " ");
@@ -62,6 +98,12 @@ function greenhouseFieldKey(
   if (input.id && !input.id.startsWith("react-select-")) return `gh-${input.id}`;
   const named = input as HTMLInputElement;
   if (named.name) return `gh-${named.name}`;
+  const ariaLabel =
+    input instanceof HTMLInputElement ? input.getAttribute("aria-labelledby") : null;
+  if (ariaLabel) {
+    const token = ariaLabel.split(/\s+/).find(Boolean);
+    if (token) return `gh-${token.replace(/-label$/i, "")}`;
+  }
   return `gh-${index}-${normalizeText(label)}`;
 }
 
@@ -81,14 +123,60 @@ function isGreenhouseStubInput(input: HTMLInputElement): boolean {
 }
 
 function greenhouseLabelEl(block: HTMLElement): Element | null {
-  return (
+  const combobox = block.querySelector<HTMLElement>('[role="combobox"]');
+  if (combobox) {
+    const labelledBy = combobox.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      for (const id of labelledBy.split(/\s+/)) {
+        const token = id.trim();
+        if (!token) continue;
+        const el = document.getElementById(token);
+        if (el) return el;
+      }
+    }
+    if (combobox.id) {
+      const byFor = document.querySelector(`label[for="${CSS.escape(combobox.id)}"]`);
+      if (byFor) return byFor;
+    }
+  }
+
+  const inBlock =
     block.querySelector("label.label, label.select__label, label.upload-label, .upload-label") ||
     block.querySelector("legend.label") ||
-    block.querySelector("label") ||
-    (block.getAttribute("aria-labelledby")
-      ? document.getElementById(block.getAttribute("aria-labelledby")!)
-      : null)
-  );
+    block.querySelector("label");
+  if (inBlock) return inBlock;
+
+  const wrapper = block.closest(".field-wrapper, .field, .application-question");
+  if (wrapper && wrapper !== block && combobox) {
+    if (combobox.id) {
+      const byFor = wrapper.querySelector(`label[for="${CSS.escape(combobox.id)}"]`);
+      if (byFor) return byFor;
+    }
+    const labelledBy = combobox.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      for (const id of labelledBy.split(/\s+/)) {
+        const token = id.trim();
+        if (!token) continue;
+        const inWrapper = wrapper.querySelector(`#${CSS.escape(token)}`);
+        if (inWrapper) return inWrapper;
+      }
+    }
+  }
+
+  if (block.closest(".phone-input__country")) {
+    const countryLabel =
+      block.closest(".field-wrapper, fieldset.phone-input")?.querySelector<HTMLElement>(
+        '.phone-input__country label, label[for*="country"], label.select__label'
+      );
+    if (countryLabel) return countryLabel;
+  }
+
+  if (block.getAttribute("aria-labelledby")) {
+    const el = document.getElementById(block.getAttribute("aria-labelledby")!);
+    if (el) return el;
+  }
+
+  return null;
 }
 
 function greenhouseRawLabelFromBlock(block: HTMLElement): string {
@@ -194,7 +282,358 @@ function collectGreenhouseQuestionBlocks(form: HTMLElement): HTMLElement[] {
     add(legacy);
   });
 
+  // Employment / education repeaters (Coinbase embed) are outside .field-wrapper.
+  form
+    .querySelectorAll<HTMLElement>(
+      ".employment-form, .employment--container, .education--form, .education--container"
+    )
+    .forEach((section) => {
+      section.querySelectorAll<HTMLElement>(".select__container").forEach((container) => add(container));
+      section.querySelectorAll<HTMLElement>(".input-wrapper").forEach((wrapper) => add(wrapper));
+      section.querySelectorAll<HTMLElement>('input[type="checkbox"]').forEach((checkbox) => {
+        const row = checkbox.closest(".checkbox-row, .field-wrapper, label, .input-wrapper") as HTMLElement | null;
+        add(row ?? checkbox);
+      });
+    });
+
   return blocks;
+}
+
+function isGreenhouseCoverLetterField(field: BidFormField): boolean {
+  const key = normalizeText(field.label);
+  return /cover letter|coverletter|motivation letter/i.test(key);
+}
+
+function isGreenhouseResumeField(field: BidFormField): boolean {
+  if (field.type !== "file") return false;
+  if (isGreenhouseCoverLetterField(field)) return false;
+  const key = normalizeText(field.label);
+  if (/resume|cv\b|curriculum vitae/i.test(key)) return true;
+  const inputName = (field.input?.name || field.input?.id || "").toLowerCase();
+  return /resume|cv/.test(inputName);
+}
+
+/** Options load from the server only after typing (location, school). */
+function isGreenhouseAsyncTypeaheadSelect(field: BidFormField): boolean {
+  if (!field.customSelect) return false;
+  const inputId = field.input?.id || "";
+  if (inputId === "candidate-location") return true;
+  if (/^school(--\d+|-\d+)?$/i.test(inputId)) return true;
+  if (isGreenhouseAsyncLocationLabel(field.label)) return true;
+  const key = normalizeText(field.label);
+  return key === "school";
+}
+
+function isGreenhouseMonthSelectField(field: BidFormField): boolean {
+  return /date month/i.test(field.label);
+}
+
+function greenhouseMonthOptions(): string[] {
+  return GREENHOUSE_MONTH_OPTIONS;
+}
+
+function isGreenhouseLocationField(field: BidFormField): boolean {
+  return isGreenhouseAsyncTypeaheadSelect(field);
+}
+
+function greenhouseTypeaheadSearchText(field: BidFormField, answer: string): string {
+  if (isGreenhouseLocationField(field)) return greenhouseLocationSearchText(answer);
+  const key = normalizeText(field.label);
+  if (key === "school") {
+    const trimmed = answer.trim();
+    return trimmed.split(",")[0]?.trim() || trimmed;
+  }
+  return answer.trim();
+}
+
+async function typeIntoGreenhouseAsyncCombobox(combobox: HTMLInputElement, text: string): Promise<void> {
+  combobox.focus({ preventScroll: true });
+  combobox.click();
+  await sleep(GH.short);
+
+  setReactInputValue(combobox, "");
+  combobox.dispatchEvent(
+    new InputEvent("input", { bubbles: true, cancelable: true, inputType: "deleteContentBackward" })
+  );
+  await sleep(GH.micro);
+
+  for (const char of text) {
+    const next = `${combobox.value}${char}`;
+    setReactInputValue(combobox, next);
+    combobox.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: char,
+      })
+    );
+    combobox.dispatchEvent(
+      new KeyboardEvent("keydown", { key: char, bubbles: true, cancelable: true })
+    );
+    combobox.dispatchEvent(
+      new KeyboardEvent("keyup", { key: char, bubbles: true, cancelable: true })
+    );
+    await sleep(GH.typeaheadCharDelay);
+  }
+}
+
+async function waitForGreenhouseAsyncSelectOptions(
+  block: HTMLElement,
+  timeoutMs: number = GH.typeaheadWait
+): Promise<HTMLElement[]> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const menu = getGreenhouseMenuForBlock(block);
+    const options = greenhouseMenuOptions(menu);
+    if (options.length > 0) return options;
+    await sleep(GH.menuPoll);
+  }
+  return greenhouseMenuOptions(getGreenhouseMenuForBlock(block));
+}
+
+async function fillGreenhouseTypeaheadSelect(
+  block: HTMLElement,
+  answer: string,
+  options?: { otherFallback?: boolean; searchText?: string }
+): Promise<boolean> {
+  const trimmed = answer.trim();
+  if (!trimmed) return false;
+
+  if (isGreenhouseSelectFilled(block)) {
+    const current = greenhouseSelectDisplayValue(block);
+    if (current && greenhouseOptionMatches(trimmed, current)) return true;
+  }
+
+  const combobox = greenhouseCombobox(block);
+  if (!combobox) return false;
+
+  const tryFill = async (searchValue: string): Promise<boolean> => {
+    await dismissOpenGreenhouseMenus();
+    await closeGreenhouseSelectMenu(block);
+    await scrollGreenhouseSelectIntoView(block);
+    await typeIntoGreenhouseAsyncCombobox(combobox, searchValue);
+    await sleep(GH.typeaheadDebounce);
+
+    let menuOptions = await waitForGreenhouseAsyncSelectOptions(block);
+    if (menuOptions.length === 0) {
+      combobox.focus({ preventScroll: true });
+      combobox.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true })
+      );
+      await sleep(GH.medium);
+      menuOptions = await waitForGreenhouseAsyncSelectOptions(block, 3500);
+    }
+
+    if (menuOptions.length === 0) {
+      await finalizeGreenhouseSelectFill(block);
+      return false;
+    }
+
+    clickGreenhouseSelectOption(menuOptions[0]);
+    await sleep(GH.afterTypeaheadPick);
+    await finalizeGreenhouseSelectFill(block);
+    return isGreenhouseSelectFilled(block);
+  };
+
+  const searchText = options?.searchText ?? trimmed;
+  if (await tryFill(searchText)) return true;
+
+  if (options?.otherFallback) {
+    return tryFill("Other");
+  }
+  return false;
+}
+
+function greenhouseLocationSearchText(location: string): string {
+  const trimmed = location.trim();
+  const cityPart = trimmed.split(",")[0]?.trim();
+  return cityPart || trimmed;
+}
+
+function isGreenhouseEducationSelectField(field: BidFormField): boolean {
+  const key = normalizeText(field.label);
+  return (
+    /^school$/.test(key) ||
+    /^university$/.test(key) ||
+    /^college$/.test(key) ||
+    /^degree$/.test(key) ||
+    /discipline/.test(key) ||
+    /field of study/.test(key) ||
+    /\bmajor\b/.test(key)
+  );
+}
+
+function greenhouseFindOtherOptionText(options: string[]): string | null {
+  for (const opt of options) {
+    const trimmed = opt.trim();
+    if (!trimmed) continue;
+    const n = normalizeText(trimmed);
+    if (n === "other" || n.startsWith("other ") || n.startsWith("other-") || n.startsWith("other,")) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+function isGreenhousePhoneTelInput(input: HTMLElement | null | undefined): input is HTMLInputElement {
+  if (!(input instanceof HTMLInputElement)) return false;
+  if (input.id === "phone" || input.type === "tel") return true;
+  return input.classList.contains("iti__tel-input");
+}
+
+function isGreenhousePhoneTelBlock(block: HTMLElement): boolean {
+  return !!block.querySelector('#phone[type="tel"], input.iti__tel-input[type="tel"]');
+}
+
+function isGreenhousePhoneTelField(field: BidFormField): boolean {
+  const input = field.input;
+  if (isGreenhousePhoneTelInput(input)) return true;
+  return isGreenhousePhoneTelBlock(resolveGreenhouseBlock(field));
+}
+
+function greenhousePhoneNationalNumber(phone: string): string {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length === 11 && digits.startsWith("1")) return digits.slice(1);
+  return digits;
+}
+
+function fillGreenhousePhoneField(field: BidFormField, phone: string): void {
+  const input = resolveGreenhouseInput(field);
+  if (!(input instanceof HTMLInputElement)) return;
+  const national = greenhousePhoneNationalNumber(phone);
+  if (!national) return;
+  setReactInputValue(input, national);
+  input.blur();
+}
+
+function greenhouseFieldRepeaterIndex(field: BidFormField): number {
+  const id = `${field.input?.id || ""} ${field.input?.name || ""} ${field.key}`;
+  let match = id.match(/(?:employments|educations)(?:_attributes)?(?:\[(\d+)\]|_(\d+))/i);
+  if (match) return parseInt(match[1] || match[2], 10);
+  match = id.match(/--(\d+)\b/);
+  if (match) return parseInt(match[1], 10);
+  match = id.match(/-(\d+)\s*$/);
+  if (match) return parseInt(match[1], 10);
+  return 0;
+}
+
+function greenhouseFieldSection(field: BidFormField): "employment" | "education" | null {
+  const id = `${field.input?.id || ""} ${field.input?.name || ""}`.toLowerCase();
+  if (/employment|employer|company[-_]?name|employments|start-date|end-date|current[-_]?role/.test(id)) {
+    return "employment";
+  }
+  if (/education|school|degree|discipline|educations/.test(id)) return "education";
+
+  const block = resolveGreenhouseBlock(field);
+  let el: HTMLElement | null = block;
+  for (let depth = 0; depth < 12 && el; depth++) {
+    const heading = el.querySelector("h2, h3, legend, .body--medium, .header-row p");
+    const text = (heading?.textContent || "").toLowerCase();
+    if (/\bemployment\b/.test(text)) return "employment";
+    if (/\beducation\b/.test(text)) return "education";
+    el = el.parentElement;
+  }
+
+  const key = normalizeText(field.label);
+  if (/company name|^title$|start date|end date|current role/.test(key)) return "employment";
+  if (/^school$|^degree$|discipline/.test(key)) return "education";
+  return null;
+}
+
+function experienceAt(
+  profile: Record<string, unknown> | null | undefined,
+  index: number
+): { company?: string; title?: string; startDate?: string; endDate?: string } | null {
+  const exp = profile?.experience;
+  if (!Array.isArray(exp) || !exp[index] || typeof exp[index] !== "object") return null;
+  return exp[index] as { company?: string; title?: string; startDate?: string; endDate?: string };
+}
+
+function educationAt(
+  profile: Record<string, unknown> | null | undefined,
+  index: number
+): { school?: string; degree?: string; major?: string; startDate?: string; endDate?: string } | null {
+  const edu = profile?.education;
+  if (!Array.isArray(edu) || !edu[index] || typeof edu[index] !== "object") return null;
+  return edu[index] as {
+    school?: string;
+    degree?: string;
+    major?: string;
+    startDate?: string;
+    endDate?: string;
+  };
+}
+
+function greenhouseResumeValueForField(
+  field: BidFormField,
+  resumeProfile: Record<string, unknown> | null | undefined,
+  profileInfo: BidJobProfileInfo,
+  opts?: { includeProfile?: boolean }
+): string | null {
+  if (opts?.includeProfile !== false) {
+    const profileVal = profileValueForLabel(field.label, profileInfo);
+    if (profileVal) return profileVal;
+  }
+
+  if (!resumeProfile) return null;
+
+  const key = normalizeText(field.label);
+  const index = greenhouseFieldRepeaterIndex(field);
+  const section = greenhouseFieldSection(field);
+
+  if (section === "employment") {
+    const exp = experienceAt(resumeProfile, index);
+    if (!exp) return null;
+    if (/company name|^company$/.test(key) && exp.company?.trim()) return exp.company.trim();
+    if (key === "title" && exp.title?.trim()) return exp.title.trim();
+    const start = exp.startDate ? parseResumeMonthYear(exp.startDate) : null;
+    const end = exp.endDate ? parseResumeMonthYear(exp.endDate) : null;
+    if (/start date month/.test(key) && start) return start.month;
+    if (/start date year/.test(key) && start) return start.year;
+    if (/end date month/.test(key) && end) return end.month;
+    if (/end date year/.test(key) && end) return end.year;
+  }
+
+  if (section === "education") {
+    const edu = educationAt(resumeProfile, index);
+    if (!edu) return null;
+    if (key === "school" && edu.school?.trim()) return edu.school.trim();
+    if (key === "degree" && edu.degree?.trim()) return edu.degree.trim();
+    if (/discipline/.test(key)) {
+      const value = edu.major?.trim() || edu.degree?.trim();
+      if (value) return value;
+    }
+  }
+
+  if (key === "country") {
+    return "United States";
+  }
+
+  return null;
+}
+
+function parseResumeMonthYear(date: string): { month: string; year: string } | null {
+  const trimmed = date.trim();
+  const match = trimmed.match(/(\d{1,2})[.\/-](\d{4})/);
+  if (!match) return null;
+  const monthNum = parseInt(match[1], 10);
+  if (monthNum < 1 || monthNum > 12) return null;
+  const monthLabels = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+  ];
+  return { month: monthLabels[monthNum - 1], year: match[2] };
 }
 
 function isGreenhouseMenuVisible(el: HTMLElement): boolean {
@@ -646,13 +1085,13 @@ async function scrollGreenhouseSelectIntoView(block: HTMLElement): Promise<HTMLE
   if (!clickTarget) return null;
 
   clickTarget.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-  await sleep(350);
+  await sleep(GH.scroll);
 
   if (!isGreenhouseElementMostlyVisible(clickTarget)) {
     const rect = clickTarget.getBoundingClientRect();
     const top = window.scrollY + rect.top - window.innerHeight / 2 + rect.height / 2;
     window.scrollTo({ top: Math.max(0, top), behavior: "instant" });
-    await sleep(350);
+    await sleep(GH.scroll);
   }
 
   return clickTarget;
@@ -674,7 +1113,7 @@ async function clickGreenhouseSelectOpen(block: HTMLElement): Promise<void> {
     if (!el) return false;
     if (useNativeClick && "click" in el) el.click();
     else dispatchGreenhouseClick(el);
-    await sleep(280);
+    await sleep(GH.medium);
     if (isGreenhouseSelectExpanded(block)) return true;
     const menu = getGreenhouseVisibleMenu(block);
     return !!(menu && greenhouseMenuOptions(menu).length > 0);
@@ -690,7 +1129,7 @@ async function clickGreenhouseSelectOpen(block: HTMLElement): Promise<void> {
     combobox.dispatchEvent(
       new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true })
     );
-    await sleep(300);
+    await sleep(GH.medium);
     if (isGreenhouseSelectExpanded(block)) return;
   }
 
@@ -698,6 +1137,13 @@ async function clickGreenhouseSelectOpen(block: HTMLElement): Promise<void> {
 }
 
 function findGreenhouseSelectControl(container: HTMLElement): HTMLElement | null {
+  if (
+    isGreenhousePhoneTelBlock(container) &&
+    !container.closest(".phone-input__country") &&
+    !container.querySelector(".select__container")
+  ) {
+    return null;
+  }
   const reactSelect = container.querySelector<HTMLElement>('[class*="select__control"]');
   if (reactSelect) return reactSelect;
   const combobox = container.querySelector<HTMLElement>('[role="combobox"]');
@@ -711,25 +1157,25 @@ async function closeGreenhouseSelectMenu(block: HTMLElement): Promise<void> {
   const toggle = block.querySelector<HTMLButtonElement>('button[aria-label="Toggle flyout"]');
   if (toggle) {
     toggle.click();
-    await sleep(180);
+    await sleep(GH.micro);
     if (!isGreenhouseSelectExpanded(block)) return;
   }
 
   greenhouseCombobox(block)?.dispatchEvent(
     new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true })
   );
-  await sleep(180);
+  await sleep(GH.micro);
 }
 
 async function dismissOpenGreenhouseMenus(): Promise<void> {
-  for (const combobox of document.querySelectorAll<HTMLElement>(
-    '[role="combobox"][aria-expanded="true"]'
-  )) {
+  const open = document.querySelectorAll<HTMLElement>('[role="combobox"][aria-expanded="true"]');
+  if (open.length === 0) return;
+  for (const combobox of open) {
     combobox.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true })
     );
   }
-  await sleep(200);
+  await sleep(GH.micro);
 }
 
 function closeGreenhouseSelectMenus(): void {
@@ -742,7 +1188,20 @@ function getGreenhouseMenuForBlock(block: HTMLElement): HTMLElement | null {
 
   for (const id of greenhouseListboxCandidates(block, combobox)) {
     const el = document.getElementById(id);
-    if (el instanceof HTMLElement && isGreenhouseMenuVisible(el)) return el;
+    if (el instanceof HTMLElement && isGreenhouseMenuVisible(el)) {
+      if (greenhouseMenuOptions(el).length > 0) return el;
+    }
+  }
+
+  const localMenu = block.querySelector<HTMLElement>(
+    '.select__menu, [class*="select__menu"], [role="listbox"]'
+  );
+  if (
+    localMenu &&
+    isGreenhouseMenuVisible(localMenu) &&
+    greenhouseMenuOptions(localMenu).length > 0
+  ) {
+    return localMenu;
   }
 
   if (combobox.getAttribute("aria-expanded") !== "true") return null;
@@ -775,7 +1234,7 @@ function getGreenhouseMenuForBlock(block: HTMLElement): HTMLElement | null {
 async function finalizeGreenhouseSelectFill(block: HTMLElement): Promise<void> {
   await closeGreenhouseSelectMenu(block);
   greenhouseCombobox(block)?.blur();
-  await sleep(200);
+  await sleep(GH.micro);
 }
 
 function greenhouseMenuOptions(menu: HTMLElement | null): HTMLElement[] {
@@ -794,13 +1253,13 @@ async function openGreenhouseSelectMenu(block: HTMLElement): Promise<HTMLElement
 
   await closeGreenhouseSelectMenu(block);
 
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < GH.staticOpenAttempts; attempt++) {
     await clickGreenhouseSelectOpen(block);
 
-    for (let i = 0; i < 20; i++) {
-      await sleep(100);
+    for (let i = 0; i < GH.staticMenuPollMax; i++) {
       const menu = getGreenhouseMenuForBlock(block);
       if (menu && greenhouseMenuOptions(menu).length > 0) return menu;
+      await sleep(GH.menuPoll);
     }
 
     await closeGreenhouseSelectMenu(block);
@@ -827,12 +1286,12 @@ async function waitForGreenhouseSelectAccepts(
   block: HTMLElement,
   answer: string,
   knownOptions?: string[],
-  timeoutMs = 2500
+  timeoutMs = 1200
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (greenhouseSelectAcceptsSelection(block, answer, knownOptions)) return true;
-    await sleep(120);
+    await sleep(GH.menuPoll);
   }
   return greenhouseSelectAcceptsSelection(block, answer, knownOptions);
 }
@@ -910,7 +1369,7 @@ async function greenhouseSelectMenuWithOptions(block: HTMLElement): Promise<{
 async function readGreenhouseSelectOptions(block: HTMLElement): Promise<string[]> {
   const { options } = await greenhouseSelectMenuWithOptions(block);
   closeGreenhouseSelectMenus();
-  await sleep(150);
+  await sleep(GH.micro);
   return [...new Set(options.map((item) => item.text))];
 }
 
@@ -954,7 +1413,8 @@ function greenhouseFindLiveSelectOption(
 async function pickGreenhouseSelectOption(
   block: HTMLElement,
   answer: string,
-  knownOptions?: string[]
+  knownOptions?: string[],
+  otherFallback = false
 ): Promise<boolean> {
   const trimmed = answer.trim();
   if (!trimmed) return false;
@@ -968,27 +1428,38 @@ async function pickGreenhouseSelectOption(
   const liveTexts = liveOptions.map((item) => item.text);
   const matchPool = [...new Set([...(knownOptions ?? []), ...liveTexts])];
   const { targets } = greenhouseMatchSelectAnswer(trimmed, matchPool);
-  const optionEl = greenhouseFindLiveSelectOption(liveOptions, targets);
+  let optionEl = greenhouseFindLiveSelectOption(liveOptions, targets);
+
+  if (!optionEl && otherFallback) {
+    const otherText =
+      greenhouseFindOtherOptionText(matchPool) ??
+      liveTexts.find((text) => /^other\b/i.test(text.trim())) ??
+      null;
+    if (otherText) {
+      optionEl = greenhouseFindLiveSelectOption(liveOptions, [otherText]);
+    }
+  }
 
   if (!optionEl) {
     closeGreenhouseSelectMenus();
-    await sleep(150);
+    await sleep(GH.micro);
     return false;
   }
 
   clickGreenhouseSelectOption(optionEl);
-  await sleep(450);
+  await sleep(GH.afterSelectClick);
   closeGreenhouseSelectMenus();
-  await sleep(150);
+  await sleep(GH.micro);
 
-  if (await waitForGreenhouseSelectAccepts(block, trimmed, matchPool, 2000)) return true;
+  if (await waitForGreenhouseSelectAccepts(block, trimmed, matchPool, 1200)) return true;
   return isGreenhouseSelectFilled(block);
 }
 
 async function setGreenhouseSelectValue(
   block: HTMLElement,
   value: string,
-  knownOptions?: string[]
+  knownOptions?: string[],
+  otherFallback = false
 ): Promise<boolean> {
   const trimmed = value.trim();
   if (!trimmed) return false;
@@ -1004,9 +1475,19 @@ async function setGreenhouseSelectValue(
   }
 
   try {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (await pickGreenhouseSelectOption(block, trimmed, knownOptions)) return true;
-      await sleep(300);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (await pickGreenhouseSelectOption(block, trimmed, knownOptions, otherFallback)) return true;
+      await sleep(GH.medium);
+    }
+    if (otherFallback) {
+      const other =
+        greenhouseFindOtherOptionText(knownOptions ?? []) ?? "Other";
+      if (normalizeText(other) !== normalizeText(trimmed)) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (await pickGreenhouseSelectOption(block, other, knownOptions, false)) return true;
+          await sleep(GH.medium);
+        }
+      }
     }
     return false;
   } finally {
@@ -1300,6 +1781,30 @@ function collectGreenhouseFields(): BidFormField[] {
       return;
     }
 
+    const phoneTel = block.querySelector<HTMLInputElement>(
+      '#phone[type="tel"], input.iti__tel-input[type="tel"]'
+    );
+    if (phoneTel) {
+      if (!handledInputs.has(phoneTel)) {
+        handledInputs.add(phoneTel);
+        const phoneLabel = cleanFieldLabel(
+          block.querySelector('label[for="phone"]')?.textContent ||
+            document.querySelector('label[for="phone"]')?.textContent ||
+            label ||
+            "Phone"
+        );
+        fields.push({
+          key: greenhouseFieldKey(phoneTel, phoneLabel, index),
+          label: phoneLabel,
+          type: "text",
+          required: isGreenhouseBlockRequired(block, phoneTel),
+          element: block,
+          input: phoneTel,
+        });
+      }
+      return;
+    }
+
     const customControl = findGreenhouseSelectControl(block);
     if (customControl) {
       const combobox = block.querySelector<HTMLInputElement>(
@@ -1308,9 +1813,14 @@ function collectGreenhouseFields(): BidFormField[] {
       const stubInput = combobox ?? document.createElement("input");
       if (combobox) handledInputs.add(combobox);
       const isMulti = !!block.querySelector('[class*="value-container--is-multi"]');
+      const selectLabel = block.closest(".phone-input__country")
+        ? cleanFieldLabel(
+            block.querySelector(".select__label, label")?.textContent || "Country"
+          )
+        : label;
       fields.push({
-        key: greenhouseFieldKey(stubInput, label, index),
-        label,
+        key: greenhouseFieldKey(stubInput, selectLabel, index),
+        label: selectLabel,
         type: "select",
         required: isGreenhouseBlockRequired(block, combobox),
         element: block,
@@ -1386,11 +1896,12 @@ function appendGreenhouseFallbackFields(
         return;
       }
       if (input instanceof HTMLInputElement && isGreenhouseStubInput(input)) return;
+      if (input instanceof HTMLInputElement && input.classList.contains("select__input")) return;
       if (handledInputs.has(input)) return;
 
       const block =
         (input.closest(
-          ".field-wrapper, .file-upload, .field, .application-question, fieldset, .select__container"
+          ".field-wrapper, .file-upload, .field, .application-question, fieldset, .select__container, .employment-form, .education--form, .input-wrapper"
         ) as HTMLElement | null) || input;
       if (isGreenhouseVoluntarySurveyBlock(block)) return;
 
@@ -1460,16 +1971,25 @@ export async function collectGreenhouseFormFieldsAsync(options?: {
     if (!field.customSelect || !field.required) continue;
     const block = resolveGreenhouseBlock(field);
     field.element = block;
+    if (isGreenhouseAsyncTypeaheadSelect(field)) {
+      field.options = undefined;
+      continue;
+    }
+    if (isGreenhouseMonthSelectField(field)) {
+      field.options = field.options?.length ? field.options : greenhouseMonthOptions();
+      continue;
+    }
     const remixOptions = greenhouseRemixOptionsForField(field);
     if (remixOptions?.length) {
       field.options = remixOptions;
       continue;
     }
+    await scrollGreenhouseSelectIntoView(block);
     const clickedOptions = await readGreenhouseSelectOptions(block);
     if (clickedOptions.length) {
       field.options = clickedOptions;
     }
-    await sleep(300);
+    await sleep(GH.betweenFields);
   }
   return fields;
 }
@@ -1627,6 +2147,7 @@ function isCurrentLocationLabel(label: string): boolean {
 }
 
 function profileValueForLabel(label: string, profile: BidJobProfileInfo): string | null {
+  if (isCurrentLocationLabel(label)) return profile.location;
   if (!isDirectProfileFieldLabel(label)) return null;
   const key = normalizeText(label);
   if (key.includes("full name") || key === "name") return profile.name;
@@ -1640,7 +2161,6 @@ function profileValueForLabel(label: string, profile: BidJobProfileInfo): string
   if (key.includes("email")) return profile.email;
   if (key.includes("phone")) return profile.phone;
   if (key.includes("linkedin")) return profile.linkedin;
-  if (isCurrentLocationLabel(label)) return profile.location;
   if (key.includes("current title") || key.includes("job title")) return profile.title;
   return null;
 }
@@ -1699,6 +2219,41 @@ function resolveSelectOptionText(desired: string, options: string[]): string | n
 
   const yesNo = extractYesNoFromAnswer(desired, options);
   if (yesNo) return yesNo;
+
+  const monthLabels = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+  ];
+  const monthIndex = monthLabels.findIndex((m) => normalizeText(m) === target);
+  if (monthIndex >= 0) {
+    const num = String(monthIndex + 1);
+    const padded = num.padStart(2, "0");
+    for (const opt of options) {
+      const n = normalizeText(opt);
+      if (n === normalizeText(monthLabels[monthIndex]) || n === num || n === padded) return opt;
+    }
+  }
+  const numericMonth = target.match(/^0?(\d{1,2})$/);
+  if (numericMonth) {
+    const num = parseInt(numericMonth[1], 10);
+    if (num >= 1 && num <= 12) {
+      const padded = String(num).padStart(2, "0");
+      for (const opt of options) {
+        const n = normalizeText(opt);
+        if (n === padded || n === String(num) || n === normalizeText(monthLabels[num - 1])) return opt;
+      }
+    }
+  }
 
   for (const opt of options) {
     if (normalizeText(opt) === target || opt.trim() === desired.trim()) return opt;
@@ -1925,10 +2480,11 @@ function greenhouseAnswerForField(field: BidFormField, answers: Record<string, s
 async function fillGreenhouseCustomSelect(
   field: BidFormField,
   answer: string,
-  knownOptions?: string[]
+  knownOptions?: string[],
+  otherFallback = false
 ): Promise<boolean> {
   const block = resolveGreenhouseBlock(field);
-  return setGreenhouseSelectValue(block, answer, knownOptions ?? field.options);
+  return setGreenhouseSelectValue(block, answer, knownOptions ?? field.options, otherFallback);
 }
 
 type GreenhouseScanField = {
@@ -1941,6 +2497,16 @@ function greenhouseScanOptionsForField(
   field: BidFormField,
   scanFields?: GreenhouseScanField[]
 ): string[] | undefined {
+  if (isGreenhouseMonthSelectField(field)) {
+    const fromScan = scanFields?.find(
+      (sf) =>
+        sf.key === field.key ||
+        normalizeQuestionKey(sf.label) === normalizeQuestionKey(field.label)
+    )?.options;
+    if (fromScan?.length) return fromScan;
+    if (field.options?.length) return field.options;
+    return greenhouseMonthOptions();
+  }
   const remix = greenhouseRemixOptionsForField(field);
   if (remix?.length) return remix;
   if (!scanFields?.length) return field.options;
@@ -1956,36 +2522,123 @@ function greenhouseScanOptionsForField(
   return match?.options?.length ? match.options : field.options;
 }
 
+function matchLiveGreenhouseField(template: BidFormField, pool: BidFormField[]): BidFormField {
+  const byKey = pool.find((f) => f.key === template.key);
+  if (byKey) return byKey;
+
+  const inputId = template.input?.id;
+  if (inputId && !inputId.startsWith("react-select-")) {
+    const byId = pool.find((f) => f.input?.id === inputId);
+    if (byId) return byId;
+  }
+
+  const labelKey = normalizeQuestionKey(template.label);
+  const byLabel = pool.filter((f) => normalizeQuestionKey(f.label) === labelKey);
+  if (byLabel.length === 1) return byLabel[0];
+
+  if (byLabel.length > 1 && template.element) {
+    const templateTop = template.element.getBoundingClientRect().top;
+    let best: BidFormField | null = null;
+    let bestDist = Infinity;
+    for (const candidate of byLabel) {
+      const block = resolveGreenhouseBlock(candidate);
+      const dist = Math.abs(block.getBoundingClientRect().top - templateTop);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = candidate;
+      }
+    }
+    if (best) return best;
+  }
+
+  return template;
+}
+
 async function fillGreenhouseRequiredSelectFields(params: {
   answers: Record<string, string>;
   profileInfo: BidJobProfileInfo;
+  resumeProfile?: Record<string, unknown> | null;
   scanFields?: GreenhouseScanField[];
   unanswered: BidFillResult["unanswered"];
   unansweredKeys: Set<string>;
+  onlyUnfilled?: boolean;
 }): Promise<number> {
   let filled = 0;
-  const liveFields = sortGreenhouseFieldsDocumentOrder(
-    collectGreenhouseFormFields().filter((f) => f.customSelect && f.required)
+  let liveFields = collectGreenhouseFormFields();
+  const templates = sortGreenhouseFieldsDocumentOrder(
+    liveFields.filter((f) => {
+      if (!f.customSelect || !f.required || isGreenhousePhoneTelField(f)) return false;
+      if (!params.onlyUnfilled) return true;
+
+      const answer =
+        greenhouseAnswerForField(f, params.answers) ||
+        greenhouseResumeValueForField(f, params.resumeProfile, params.profileInfo, {
+          includeProfile: false,
+        }) ||
+        "";
+      if (!answer) return false;
+
+      const block = resolveGreenhouseBlock(f);
+      if (!isGreenhouseSelectFilled(block)) return true;
+      const current = greenhouseSelectDisplayValue(block);
+      return !(current && greenhouseOptionMatches(answer, current));
+    })
   );
 
-  for (const field of liveFields) {
-    const answer = greenhouseAnswerForField(field, params.answers);
+  for (const template of templates) {
+    const field = matchLiveGreenhouseField(template, liveFields);
+    if (isGreenhousePhoneTelField(field)) continue;
+
+    const answer =
+      greenhouseAnswerForField(field, params.answers) ||
+      greenhouseResumeValueForField(field, params.resumeProfile, params.profileInfo, {
+        includeProfile: false,
+      }) ||
+      "";
     if (!answer) continue;
 
     const block = resolveGreenhouseBlock(field);
+    const otherFallback = isGreenhouseEducationSelectField(field);
     if (isGreenhouseSelectFilled(block)) {
       const current = greenhouseSelectDisplayValue(block);
       if (current && greenhouseOptionMatches(answer, current)) continue;
     }
 
-    const options = greenhouseScanOptionsForField(field, params.scanFields);
-    if (await fillGreenhouseCustomSelect(field, answer, options)) {
+    if (isGreenhouseAsyncTypeaheadSelect(field)) {
+      const searchText = greenhouseTypeaheadSearchText(field, answer);
+      if (
+        await fillGreenhouseTypeaheadSelect(block, answer, {
+          otherFallback,
+          searchText,
+        })
+      ) {
+        filled++;
+        liveFields = collectGreenhouseFormFields();
+      } else {
+        pushUnanswered(params.unanswered, field, params.unansweredKeys);
+      }
+      await sleep(GH.betweenFields);
+      continue;
+    }
+
+    let options = greenhouseScanOptionsForField(field, params.scanFields);
+    if (!options?.length) {
+      options = await readGreenhouseSelectOptions(block);
+    }
+
+    let resolvedAnswer = answer;
+    if (options?.length) {
+      const mapped = mapFreeformAnswerToChoiceOptions(field.label, answer, options);
+      if (mapped) resolvedAnswer = mapped;
+    }
+
+    if (await fillGreenhouseCustomSelect(field, resolvedAnswer, options, otherFallback)) {
       filled++;
     } else {
       pushUnanswered(params.unanswered, field, params.unansweredKeys);
     }
 
-    await sleep(250);
+    await sleep(GH.betweenFields);
   }
 
   return filled;
@@ -2035,6 +2688,7 @@ async function submitGreenhouseApplication(): Promise<{
 /** Greenhouse-only scan + fill — all Greenhouse auto-apply logic lives in this file. */
 export async function fillGreenhouseBidForm(params: {
   profileInfo: BidJobProfileInfo;
+  resumeProfile?: Record<string, unknown> | null;
   answers: Record<string, string>;
   pdfBytes?: ArrayBuffer | null;
   pdfFilename?: string | null;
@@ -2045,6 +2699,7 @@ export async function fillGreenhouseBidForm(params: {
 }): Promise<BidFillResult> {
   const {
     profileInfo,
+    resumeProfile,
     answers,
     pdfBytes,
     pdfFilename,
@@ -2067,7 +2722,7 @@ export async function fillGreenhouseBidForm(params: {
       };
     }
   } else {
-    await sleep(1500);
+    await sleep(400);
   }
 
   await waitForGreenhouseApplicationReady();
@@ -2095,31 +2750,15 @@ export async function fillGreenhouseBidForm(params: {
     const fromAnswers = greenhouseAnswerForField(field, answers);
 
     if (fillMode === "profile") {
-      if (field.type !== "file" && !field.required) continue;
-      if (field.type !== "file" && !profileValueForLabel(field.label, profileInfo)) continue;
+      if (field.type !== "file") continue;
     } else if (fillMode === "answers") {
       if (field.type === "file") continue;
       if (!field.required) continue;
-      // Profile contact fields are filled in the profile pass; skip if already populated.
-      if (
-        isDirectProfileFieldLabel(field.label) &&
-        !field.customSelect &&
-        field.type !== "select" &&
-        field.type !== "radio"
-      ) {
-        const live = resolveGreenhouseInput(field);
-        if (
-          (live instanceof HTMLInputElement || live instanceof HTMLTextAreaElement) &&
-          live.value?.trim()
-        ) {
-          continue;
-        }
-      }
     }
 
     if (field.type === "file") {
       const block = resolveGreenhouseBlock(field);
-      if (fillMode === "profile" && pdfBytes && pdfFilename) {
+      if (fillMode === "profile" && pdfBytes && pdfFilename && isGreenhouseResumeField(field)) {
         if (!isGreenhouseFileFilled(block)) {
           const fileInput = block.querySelector<HTMLInputElement>('input[type="file"]');
           if (fileInput) {
@@ -2182,18 +2821,24 @@ export async function fillGreenhouseBidForm(params: {
       continue;
     }
 
-    if (fillMode === "profile") {
-      const profileVal = profileValueForLabel(field.label, profileInfo);
-      if (profileVal && (field.type === "text" || field.type === "textarea")) {
-        setInputValue(resolveGreenhouseInput(field), profileVal, { maxLength: field.maxLength });
-        filledCount++;
+    if (isGreenhousePhoneTelField(field)) {
+      if (fillMode !== "answers") continue;
+      const value = fromAnswers;
+      if (value) {
+        fillGreenhousePhoneField(field, value);
+        if (isFieldFilled(field)) filledCount++;
+        else if (field.required) pushUnanswered(unanswered, field, unansweredKeys);
+      } else if (field.required) {
+        pushUnanswered(unanswered, field, unansweredKeys);
       }
       continue;
     }
 
     if (fillMode !== "answers") continue;
 
-    const value = fromAnswers || profileValueForLabel(field.label, profileInfo);
+    const value =
+      fromAnswers ||
+      greenhouseResumeValueForField(field, resumeProfile, profileInfo, { includeProfile: false });
     if (!value) {
       if (field.required) {
         pushUnanswered(unanswered, field, unansweredKeys);
@@ -2210,24 +2855,19 @@ export async function fillGreenhouseBidForm(params: {
   }
 
   if (fillMode === "answers") {
-    filledCount += await fillGreenhouseRequiredSelectFields({
+    const selectParams = {
       answers,
       profileInfo,
+      resumeProfile,
       scanFields,
       unanswered,
       unansweredKeys,
-    });
+    };
+    filledCount += await fillGreenhouseRequiredSelectFields(selectParams);
+    await sleep(GH.retryGap);
+    filledCount += await fillGreenhouseRequiredSelectFields({ ...selectParams, onlyUnfilled: true });
 
-    await sleep(500);
-    filledCount += await fillGreenhouseRequiredSelectFields({
-      answers,
-      profileInfo,
-      scanFields,
-      unanswered,
-      unansweredKeys,
-    });
-
-    await sleep(400);
+    await sleep(GH.medium);
     for (const field of sortGreenhouseFieldsDocumentOrder(collectGreenhouseFormFields())) {
       if (field.type === "file") continue;
       const hasAnswer = !!greenhouseAnswerForField(field, answers);

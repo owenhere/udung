@@ -7,6 +7,7 @@ import { filterAshbyScanFields } from "./bid-ashby";
 import { filterGreenhouseScanFields } from "./bid-greenhouse";
 import { filterLeverScanFields } from "./bid-lever";
 import { filterRipplingScanFields } from "./bid-rippling";
+import { filterWorkableScanFields } from "./bid-workable";
 import { prepareBidPage } from "./bid-navigate";
 import type { BidJobProfileInfo, BidPlatform } from "./bid-api";
 
@@ -45,6 +46,7 @@ type ContentMessage =
       action: "fillBidForm";
       platform: BidPlatform;
       profileInfo: BidJobProfileInfo;
+      resumeProfile?: Record<string, unknown> | null;
       answers: Record<string, string>;
       pdfBytes?: number[];
       pdfFilename?: string | null;
@@ -887,7 +889,9 @@ function registerMessageListener(): void {
                 ? filterGreenhouseScanFields(scanned)
                 : platform === "rippling"
                   ? filterRipplingScanFields(scanned)
-                  : strategy.gptScope === "required_only"
+                  : platform === "workable"
+                    ? filterWorkableScanFields(scanned)
+                    : strategy.gptScope === "required_only"
                     ? scanned.filter((field) => field.required || field.type === "file")
                     : scanned;
         const fields = forScan.map((field) => ({
@@ -922,6 +926,7 @@ function registerMessageListener(): void {
         const result = await fillBidForm({
           platform: msg.platform,
           profileInfo: msg.profileInfo,
+          resumeProfile: msg.resumeProfile ?? null,
           answers: msg.answers ?? {},
           pdfBytes,
           pdfFilename: msg.pdfFilename ?? null,
