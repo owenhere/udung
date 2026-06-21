@@ -148,7 +148,7 @@ export default function App() {
   const [bidLastError, setBidLastError] = useState("");
   const [bidPreviewJobs, setBidPreviewJobs] = useState<BidJob[]>([]);
   const [bidResults, setBidResults] = useState<
-    Array<{ filename: string; company: string; status: string; error?: string }>
+    Array<{ filename: string; company: string; status: string; error?: string; pdfLog?: string }>
   >([]);
 
   const clearForm = useCallback(() => {
@@ -417,7 +417,13 @@ export default function App() {
           running?: boolean;
           status?: string;
           lastError?: string;
-          results?: Array<{ filename: string; company: string; status: string; error?: string }>;
+          results?: Array<{
+            filename: string;
+            company: string;
+            status: string;
+            error?: string;
+            pdfLog?: string;
+          }>;
         };
       },
       _sender: chrome.runtime.MessageSender
@@ -459,7 +465,13 @@ export default function App() {
           running?: boolean;
           status?: string;
           lastError?: string;
-          results?: Array<{ filename: string; company: string; status: string; error?: string }>;
+          results?: Array<{
+            filename: string;
+            company: string;
+            status: string;
+            error?: string;
+            pdfLog?: string;
+          }>;
         };
         if (typeof progress.status === "string") setBidStatus(progress.status);
         if (typeof progress.lastError === "string") setBidLastError(progress.lastError);
@@ -1920,6 +1932,9 @@ export default function App() {
               <li key={r.filename}>
                 {r.company}: {r.status}
                 {r.error ? ` — ${r.error}` : ""}
+                {r.pdfLog ? (
+                  <div style={{ marginTop: "2px", color: "#3f3f46" }}>{r.pdfLog}</div>
+                ) : null}
               </li>
             ))}
           </ul>

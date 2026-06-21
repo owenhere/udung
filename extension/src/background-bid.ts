@@ -65,7 +65,13 @@ export interface BidBatchProgress {
   currentJob: BidJob | null;
   status: string;
   lastError: string;
-  results: Array<{ filename: string; company: string; status: string; error?: string }>;
+  results: Array<{
+    filename: string;
+    company: string;
+    status: string;
+    error?: string;
+    pdfLog?: string;
+  }>;
 }
 
 let bidAbort = false;
@@ -319,6 +325,14 @@ async function resolveBatchQuestionAnswers(
   return answers;
 }
 
+function formatLoadedPdfLog(name: string, bytes: number): string {
+  return `Loaded PDF: ${name} (${bytes} bytes)`;
+}
+
+function bidStatusWithPdfLog(base: string, pdfLog?: string): string {
+  return pdfLog ? `${base} — ${pdfLog}` : base;
+}
+
 async function applySingleJob(
   job: BidJob,
   options: {
@@ -327,8 +341,12 @@ async function applySingleJob(
     promptConditions?: string;
     onStatus?: (status: string) => void;
   }
-): Promise<{ status: string; error?: string }> {
+): Promise<{ status: string; error?: string; pdfLog?: string }> {
   const status = (msg: string) => options.onStatus?.(msg);
+  let pdfLog: string | undefined;
+
+  const finish = (result: { status: string; error?: string }) =>
+    pdfLog ? { ...result, pdfLog } : result;
 
   if (!job.pdfFilename) {
     return { status: "failed", error: "Resume PDF not found in data/auto/pdf for this company." };
@@ -364,6 +382,10 @@ async function applySingleJob(
       };
     }
 
+    const loadedPdfName =
+      job.pdfFilename?.trim() || job.filename.replace(/\.json$/i, ".pdf");
+    pdfLog = formatLoadedPdfLog(loadedPdfName, pdfBytes.byteLength);
+
     status("Scanning application form...");
     const scanRes = await sendTabMessage<{
       ok?: boolean;
@@ -383,7 +405,7 @@ async function applySingleJob(
     });
 
     if (!scanRes?.ok || !scanRes.fields?.length) {
-      return { status: "failed", error: scanRes?.error || "Could not scan application form" };
+      return finish({ status: "failed", error: scanRes?.error || "Could not scan application form" });
     }
 
     status("Uploading resume...");
@@ -406,7 +428,7 @@ async function applySingleJob(
     if (!profileFillRes?.ok) {
       const err = profileFillRes?.error || "Failed to fill profile/resume";
       await updateBidJobStatusApi(job.runFolder, job.filename, "failed", err);
-      return { status: "failed", error: err };
+      return finish({ status: "failed", error: err });
     }
 
     status(
@@ -447,36 +469,36 @@ async function applySingleJob(
         status("Submit likely succeeded (page navigated) — cleaning up...");
         try {
           await deleteBidJobApi(job.runFolder, job.filename, job.pdfFilename);
-          return { status: "submitted" };
+          return finish({ status: "submitted" });
         } catch (cleanupErr) {
           const msg =
             cleanupErr instanceof Error ? cleanupErr.message : "Cleanup failed after submit";
           await updateBidJobStatusApi(job.runFolder, job.filename, "submitted", msg).catch(() => {});
-          return { status: "submitted", error: msg };
+          return finish({ status: "submitted", error: msg });
         }
       }
       const errMsg = err instanceof Error ? err.message : "Fill failed";
       await updateBidJobStatusApi(job.runFolder, job.filename, "failed", errMsg);
-      return { status: "failed", error: errMsg };
+      return finish({ status: "failed", error: errMsg });
     }
 
     if (!fillRes?.ok) {
       const err = fillRes?.error || "Fill failed";
       await updateBidJobStatusApi(job.runFolder, job.filename, "failed", err);
-      return { status: "failed", error: err };
+      return finish({ status: "failed", error: err });
     }
 
     const unanswered = fillRes.unanswered ?? [];
     if (unanswered.length > 0) {
       const err = `Needs manual answers: ${unanswered.map((u) => u.label).slice(0, 3).join(", ")}`;
       await updateBidJobStatusApi(job.runFolder, job.filename, "filled", err);
-      return { status: "filled", error: err };
+      return finish({ status: "filled", error: err });
     }
 
     if (fillRes.captchaRequired) {
       const err = "Form filled and submit clicked — solve hCaptcha on the page to finish.";
       await updateBidJobStatusApi(job.runFolder, job.filename, "filled", err);
-      return { status: "filled", error: err };
+      return finish({ status: "filled", error: err });
     }
 
     if (fillRes.submitted) {
@@ -487,9 +509,9 @@ async function applySingleJob(
         const msg =
           cleanupErr instanceof Error ? cleanupErr.message : "Cleanup failed after submit";
         await updateBidJobStatusApi(job.runFolder, job.filename, "submitted", msg).catch(() => {});
-        return { status: "submitted", error: msg };
+        return finish({ status: "submitted", error: msg });
       }
-      return { status: "submitted" };
+      return finish({ status: "submitted" });
     }
 
     const submitNote =
@@ -497,7 +519,7 @@ async function applySingleJob(
         ? "Auto-submit clicked but confirmation not detected — review the form."
         : undefined;
     await updateBidJobStatusApi(job.runFolder, job.filename, "filled", submitNote);
-    return { status: "filled", error: submitNote };
+    return finish({ status: "filled", error: submitNote });
   } finally {
     // Keep tab open for review when not auto-submitted
   }
@@ -563,9 +585,10 @@ export async function runSingleBidJob(options: {
       company: job.company,
       status: result.status,
       error: result.error,
+      pdfLog: result.pdfLog,
     });
     if (result.error) progress.lastError = result.error;
-    progress.status =
+    const baseStatus =
       result.status === "submitted"
         ? "Submitted — job and resume removed"
         : result.status === "filled"
@@ -573,6 +596,7 @@ export async function runSingleBidJob(options: {
           : result.status === "failed"
             ? "Failed"
             : "Done";
+    progress.status = bidStatusWithPdfLog(baseStatus, result.pdfLog);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error";
     progress.lastError = message;
@@ -658,8 +682,10 @@ export async function runBidBatch(options: {
           company: job.company,
           status: result.status,
           error: result.error,
+          pdfLog: result.pdfLog,
         });
         if (result.error) progress.lastError = result.error;
+        progress.status = bidStatusWithPdfLog(`${job.company}: ${result.status}`, result.pdfLog);
       } catch (err) {
         const message = err instanceof Error ? err.message : "Unknown error";
         progress.lastError = message;
