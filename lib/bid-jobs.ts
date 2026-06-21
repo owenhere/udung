@@ -91,6 +91,11 @@ export function getPdfBucketRoot(bucket: JobBucket): string {
   return path.join(getBucketBase(bucket), "pdf");
 }
 
+/** Imported apply links: data/{auto|manually}/links.json */
+export function getBucketLinksPath(bucket: JobBucket): string {
+  return path.join(getBucketBase(bucket), "links.json");
+}
+
 function getJobRoot(): string {
   return getJobBucketRoot("auto");
 }

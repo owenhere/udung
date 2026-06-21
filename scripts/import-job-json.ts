@@ -3,6 +3,7 @@
  * then generate resume PDFs and save to data/pdf/{auto|manually}.
  * Processed JSONs move into data/{auto|manually}/job/{runFolder} by platform.
  * PDFs save to data/{auto|manually}/pdf/{runFolder}.
+ * Apply links append to data/{auto|manually}/links.json by platform.
  *
  * Usage: npm run import-job-json
  * Env: MONGODB_URI (required), EXTENSION_STORAGE_DIR (optional, default data/job-json)
@@ -17,6 +18,7 @@ import { ObjectId } from "mongodb";
 import { normalizeProfileExperienceFields } from "@/lib/extension-job-json";
 import {
   classifyJobBucket,
+  getBucketLinksPath,
   getJobBucketRoot,
   getPdfBucketRoot,
   type JobBucket,
@@ -26,17 +28,41 @@ import { compileResumeTemplate, buildResumeTemplateData } from "@/lib/handlebars
 import type { ResumeData, ResumeTemplateData, AssociatedJob } from "@/types";
 
 const JOB_JSON_DIR = process.env.EXTENSION_STORAGE_DIR || "data/job-json";
-const LINKS_JSON_PATH = "data/links.json";
 
-/** links.json shape: { [timestamp]: { [profileName]: link[] } } */
+/** links.json shape: { [runFolder]: { [profileName]: link[] } } */
 type LinksData = Record<string, Record<string, string[]>>;
 
 function getJobJsonDir(): string {
   return path.isAbsolute(JOB_JSON_DIR) ? JOB_JSON_DIR : path.join(process.cwd(), JOB_JSON_DIR);
 }
 
-function getLinksJsonPath(): string {
-  return path.join(process.cwd(), LINKS_JSON_PATH);
+async function appendLinksForBucket(
+  bucket: JobBucket,
+  entries: { timestamp: string; profileName: string; link: string }[]
+): Promise<void> {
+  if (entries.length === 0) return;
+
+  const linksPath = getBucketLinksPath(bucket);
+  let linksData: LinksData = {};
+  try {
+    const raw = await fs.readFile(linksPath, "utf8");
+    linksData = JSON.parse(raw) as LinksData;
+    if (typeof linksData !== "object" || linksData === null) linksData = {};
+  } catch {
+    // file missing or invalid; start fresh
+  }
+
+  for (const { timestamp, profileName, link } of entries) {
+    if (!linksData[timestamp]) linksData[timestamp] = {};
+    if (!linksData[timestamp][profileName]) linksData[timestamp][profileName] = [];
+    if (!linksData[timestamp][profileName].includes(link)) {
+      linksData[timestamp][profileName].push(link);
+    }
+  }
+
+  await fs.mkdir(path.dirname(linksPath), { recursive: true });
+  await fs.writeFile(linksPath, JSON.stringify(linksData, null, 2), "utf8");
+  console.log("Updated:", path.relative(process.cwd(), linksPath));
 }
 
 /** Run folder name: YYYY-MM-DD_HH-MM */
@@ -202,7 +228,7 @@ async function main() {
   console.log(`Found ${entries.length} job JSON file(s). Run folder: ${runFolderName}`);
 
   const processedFiles: { sourceName: string; destName: string; bucket: JobBucket }[] = [];
-  const linkEntries: { timestamp: string; profileName: string; link: string }[] = [];
+  const linkEntries: { timestamp: string; profileName: string; link: string; bucket: JobBucket }[] = [];
   const bucketCounts: Record<JobBucket, number> = { auto: 0, manually: 0 };
 
   for (const { name } of entries) {
@@ -293,7 +319,7 @@ async function main() {
       await fs.writeFile(pdfPath, pdfBuffer);
       processedFiles.push({ sourceName: name, destName: jsonDestName, bucket });
       bucketCounts[bucket]++;
-      if (jobLink) linkEntries.push({ timestamp: runFolderName, profileName, link: jobLink });
+      if (jobLink) linkEntries.push({ timestamp: runFolderName, profileName, link: jobLink, bucket });
       console.log("OK:", company, `[${bucket}]`, "->", pdfFilename, "| appId:", insertedId.toString());
     } catch (e) {
       console.error("PDF failed for", name, e);
@@ -301,27 +327,13 @@ async function main() {
     }
   }
 
-  const linksPath = getLinksJsonPath();
   if (linkEntries.length > 0) {
     try {
-      let linksData: LinksData = {};
-      try {
-        const raw = await fs.readFile(linksPath, "utf8");
-        linksData = JSON.parse(raw) as LinksData;
-        if (typeof linksData !== "object" || linksData === null) linksData = {};
-      } catch {
-        // file missing or invalid; start fresh
+      const buckets: JobBucket[] = ["auto", "manually"];
+      for (const bucket of buckets) {
+        const bucketLinks = linkEntries.filter((entry) => entry.bucket === bucket);
+        await appendLinksForBucket(bucket, bucketLinks);
       }
-      for (const { timestamp, profileName, link } of linkEntries) {
-        if (!linksData[timestamp]) linksData[timestamp] = {};
-        if (!linksData[timestamp][profileName]) linksData[timestamp][profileName] = [];
-        if (!linksData[timestamp][profileName].includes(link)) {
-          linksData[timestamp][profileName].push(link);
-        }
-      }
-      await fs.mkdir(path.dirname(linksPath), { recursive: true });
-      await fs.writeFile(linksPath, JSON.stringify(linksData, null, 2), "utf8");
-      console.log("Updated:", LINKS_JSON_PATH);
     } catch (e) {
       console.error("Failed to write links.json:", e);
     }
