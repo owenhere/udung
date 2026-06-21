@@ -138,7 +138,7 @@ export default function App() {
   const [qaTestLoading, setQaTestLoading] = useState(false);
   const [qaTestAnswer, setQaTestAnswer] = useState("");
 
-  const [bidRunFolder, setBidRunFolder] = useState("2026-06-19_10-27");
+  const [bidRunFolder, setBidRunFolder] = useState("");
   const [bidLimit, setBidLimit] = useState("5");
   const [bidAutoSubmit, setBidAutoSubmit] = useState(false);
   const [bidUseChatGpt, setBidUseChatGpt] = useState(true);
@@ -1225,7 +1225,15 @@ export default function App() {
       });
       if (data.runFolder) setBidRunFolder(data.runFolder);
       setBidPreviewJobs(data.jobs);
-      setBidStatus(data.jobs.length ? `Loaded ${data.jobs.length} job(s)` : "No pending jobs");
+      if (data.jobs.length) {
+        setBidStatus(`Loaded ${data.jobs.length} job(s) from ${data.runFolder}`);
+      } else if (data.runFolderFallback) {
+        setBidStatus(`No jobs in ${data.requestedRunFolder}; using ${data.runFolder}`);
+      } else if (data.folders?.length) {
+        setBidStatus(`No pending jobs. Available folders: ${data.folders.join(", ")}`);
+      } else {
+        setBidStatus("No jobs in data/auto/job");
+      }
     } catch (err) {
       setBidLastError(err instanceof Error ? err.message : "Failed to load bid jobs");
       setBidStatus("Load failed");
@@ -1887,7 +1895,7 @@ export default function App() {
         )}
         {loggedIn && bidPreviewJobs.length === 0 && (
           <p style={{ margin: "0 0 6px", fontSize: "11px", color: "#b45309" }}>
-            No jobs loaded — click Reload queue. Check run folder matches data/auto/job.
+            No jobs loaded — click Reload queue. Jobs live under data/auto/job/{"{runFolder}"} (e.g. 2026-06-21_15-36).
           </p>
         )}
         <p style={{ margin: "0 0 4px", fontSize: "11px", color: "#3f3f46" }}>Status: {bidStatus}</p>

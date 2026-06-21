@@ -151,6 +151,22 @@ export async function getLatestRunFolder(): Promise<string | null> {
   return folders[0] ?? null;
 }
 
+export async function runFolderExists(runFolder: string): Promise<boolean> {
+  try {
+    const stat = await fs.stat(path.join(getJobRoot(), runFolder));
+    return stat.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Use preferred run folder when it exists under data/auto/job; otherwise latest. */
+export async function resolveRunFolder(preferred?: string | null): Promise<string | null> {
+  const trimmed = preferred?.trim();
+  if (trimmed && (await runFolderExists(trimmed))) return trimmed;
+  return getLatestRunFolder();
+}
+
 function pdfFilenameFromJobFilename(jobFilename: string): string {
   return jobFilename.replace(/\.json$/i, ".pdf");
 }
@@ -230,7 +246,7 @@ export async function loadBidJobs(options?: {
   limit?: number;
   skipSubmitted?: boolean;
 }): Promise<BidJobRecord[]> {
-  const runFolder = options?.runFolder ?? (await getLatestRunFolder());
+  const runFolder = (await resolveRunFolder(options?.runFolder)) ?? undefined;
   if (!runFolder) return [];
 
   const limit = Math.max(1, Math.min(100, options?.limit ?? 5));

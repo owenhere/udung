@@ -5,6 +5,7 @@ import {
   getLatestRunFolder,
   listRunFolders,
   loadBidJobs,
+  resolveRunFolder,
 } from "@/lib/bid-jobs";
 
 export async function GET(request: Request) {
@@ -26,22 +27,29 @@ export async function GET(request: Request) {
       return NextResponse.json({ success: true, folders, latest });
     }
 
-    const runFolder = runFolderParam?.trim() || (await getLatestRunFolder());
+    const requestedRunFolder = runFolderParam?.trim() || null;
+    const runFolder = await resolveRunFolder(requestedRunFolder);
     if (!runFolder) {
       return NextResponse.json({
         success: true,
         runFolder: null,
         jobs: [],
         remaining: 0,
+        folders: await listRunFolders(),
       });
     }
 
     const jobs = await loadBidJobs({ runFolder, limit, skipSubmitted });
     const allPending = await loadBidJobs({ runFolder, limit: 100, skipSubmitted: true });
+    const runFolderFallback =
+      requestedRunFolder !== null && requestedRunFolder !== runFolder;
 
     return NextResponse.json({
       success: true,
       runFolder,
+      runFolderFallback,
+      requestedRunFolder,
+      folders: await listRunFolders(),
       jobs,
       remaining: allPending.length,
     });

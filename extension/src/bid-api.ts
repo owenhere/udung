@@ -62,7 +62,14 @@ export function parseBidJobLimit(value: string | number | undefined, fallback = 
 export async function fetchBidJobs(options?: {
   runFolder?: string;
   limit?: number;
-}): Promise<{ runFolder: string | null; jobs: BidJob[]; remaining: number }> {
+}): Promise<{
+  runFolder: string | null;
+  jobs: BidJob[];
+  remaining: number;
+  folders?: string[];
+  runFolderFallback?: boolean;
+  requestedRunFolder?: string | null;
+}> {
   const params = new URLSearchParams();
   if (options?.runFolder) params.set("runFolder", options.runFolder);
   params.set("limit", String(parseBidJobLimit(options?.limit, 5)));
@@ -72,6 +79,9 @@ export async function fetchBidJobs(options?: {
     runFolder?: string | null;
     jobs?: BidJob[];
     remaining?: number;
+    folders?: string[];
+    runFolderFallback?: boolean;
+    requestedRunFolder?: string | null;
     error?: string;
   }>(res);
   if (!res.ok || !data.success) {
@@ -81,6 +91,9 @@ export async function fetchBidJobs(options?: {
     runFolder: data.runFolder ?? null,
     jobs: data.jobs ?? [],
     remaining: data.remaining ?? 0,
+    folders: data.folders,
+    runFolderFallback: data.runFolderFallback,
+    requestedRunFolder: data.requestedRunFolder,
   };
 }
 
