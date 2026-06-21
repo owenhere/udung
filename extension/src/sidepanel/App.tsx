@@ -6,7 +6,7 @@ import {
   createQaJob,
   waitForQaAnswer,
 } from "../qa-api";
-import { fetchBidJobs, type BidJob } from "../bid-api";
+import { fetchBidJobs, parseBidJobLimit, type BidJob } from "../bid-api";
 // import { downloadCoverLetterPdf } from "../coverLetterPdf";
 
 interface Profile {
@@ -302,6 +302,8 @@ export default function App() {
         "qaWorkerDelayBeforePollMs",
         "qaWorkerDelayAfterDoneMs",
         "bidPromptConditions",
+        "bidRunFolder",
+        "bidLimit",
       ],
       async (data) => {
         if (typeof data.autoInitialPrompt === "string") setAutoInitialPrompt(data.autoInitialPrompt);
@@ -321,6 +323,12 @@ export default function App() {
         if (typeof data.qaWorkerDelayBeforePollMs === "string") setQaWorkerDelayBeforePollMs(data.qaWorkerDelayBeforePollMs);
         if (typeof data.qaWorkerDelayAfterDoneMs === "string") setQaWorkerDelayAfterDoneMs(data.qaWorkerDelayAfterDoneMs);
         if (typeof data.bidPromptConditions === "string") setBidPromptConditions(data.bidPromptConditions);
+        if (typeof data.bidRunFolder === "string" && data.bidRunFolder.trim()) {
+          setBidRunFolder(data.bidRunFolder.trim());
+        }
+        if (typeof data.bidLimit === "string" && data.bidLimit.trim()) {
+          setBidLimit(String(parseBidJobLimit(data.bidLimit, 5)));
+        }
         const role = await getExtensionRole();
         setExtensionRoleState(role);
       }
@@ -1197,15 +1205,23 @@ export default function App() {
   }, [qaTestQuestion, company, title, jd, profileId]);
 
   const persistBidSettings = useCallback(() => {
-    chrome.storage.local.set({ bidPromptConditions });
-  }, [bidPromptConditions]);
+    const limit = String(parseBidJobLimit(bidLimit, 5));
+    setBidLimit(limit);
+    chrome.storage.local.set({
+      bidPromptConditions,
+      bidRunFolder: bidRunFolder.trim(),
+      bidLimit: limit,
+    });
+  }, [bidPromptConditions, bidRunFolder, bidLimit]);
+
+  const parsedBidLimit = parseBidJobLimit(bidLimit, 5);
 
   const handleLoadBidPreview = useCallback(async () => {
     setBidLastError("");
     try {
       const data = await fetchBidJobs({
         runFolder: bidRunFolder.trim() || undefined,
-        limit: Number.parseInt(bidLimit, 10) || 5,
+        limit: parsedBidLimit,
       });
       if (data.runFolder) setBidRunFolder(data.runFolder);
       setBidPreviewJobs(data.jobs);
@@ -1214,7 +1230,7 @@ export default function App() {
       setBidLastError(err instanceof Error ? err.message : "Failed to load bid jobs");
       setBidStatus("Load failed");
     }
-  }, [bidRunFolder, bidLimit]);
+  }, [bidRunFolder, parsedBidLimit]);
 
   useEffect(() => {
     if (loggedIn) {
@@ -1283,7 +1299,7 @@ export default function App() {
       const response = (await chrome.runtime.sendMessage({
         action: "startBidBatch",
         runFolder: bidRunFolder.trim() || undefined,
-        limit: Number.parseInt(bidLimit, 10) || 5,
+        limit: parsedBidLimit,
         autoSubmit: bidAutoSubmit,
         useChatGpt: bidUseChatGpt,
         promptConditions: bidPromptConditions.trim() || undefined,
@@ -1314,7 +1330,7 @@ export default function App() {
     }
   }, [
     bidRunFolder,
-    bidLimit,
+    parsedBidLimit,
     bidAutoSubmit,
     bidUseChatGpt,
     bidPromptConditions,
@@ -1759,26 +1775,31 @@ export default function App() {
         <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
           Uses job JSON + matching PDF from data/pdf. Start ChatGPT worker in the other browser for open-ended questions.
         </p>
-        <div style={{ marginBottom: "6px", display: "grid", gridTemplateColumns: "1fr 80px", gap: "6px" }}>
-          <div>
-            <label>Run folder</label>
-            <input
-              type="text"
-              value={bidRunFolder}
-              onChange={(e) => setBidRunFolder(e.target.value)}
-              placeholder="2026-06-19_10-27"
-            />
-          </div>
-          <div>
-            <label>Limit</label>
-            <input
-              type="number"
-              min={1}
-              max={20}
-              value={bidLimit}
-              onChange={(e) => setBidLimit(e.target.value)}
-            />
-          </div>
+        <div style={{ marginBottom: "6px" }}>
+          <label>Run folder</label>
+          <input
+            type="text"
+            value={bidRunFolder}
+            onChange={(e) => setBidRunFolder(e.target.value)}
+            onBlur={persistBidSettings}
+            placeholder="2026-06-19_10-27"
+          />
+        </div>
+        <div style={{ marginBottom: "6px" }}>
+          <label>Jobs to apply</label>
+          <p style={{ margin: "0 0 4px", fontSize: "10px", color: "#71717a" }}>
+            Enter how many jobs to run in batch (1–{100}).
+          </p>
+          <input
+            type="number"
+            min={1}
+            max={100}
+            step={1}
+            value={bidLimit}
+            onChange={(e) => setBidLimit(e.target.value)}
+            onBlur={persistBidSettings}
+            style={{ width: "100%" }}
+          />
         </div>
         <label style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "6px", fontSize: "11px" }}>
           <input
@@ -1848,7 +1869,7 @@ export default function App() {
             disabled={bidRunning || !loggedIn}
             style={{ flex: 1 }}
           >
-            {bidRunning ? "Applying..." : `Apply first ${bidLimit} jobs`}
+            {bidRunning ? "Applying..." : `Apply ${parsedBidLimit} job${parsedBidLimit === 1 ? "" : "s"}`}
           </button>
           <button
             type="button"

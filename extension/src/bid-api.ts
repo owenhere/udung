@@ -50,13 +50,22 @@ async function readApiJson<T>(res: Response): Promise<T> {
   return JSON.parse(text) as T;
 }
 
+export const BID_JOB_LIMIT_MIN = 1;
+export const BID_JOB_LIMIT_MAX = 100;
+
+export function parseBidJobLimit(value: string | number | undefined, fallback = 5): number {
+  const n = typeof value === "number" ? value : Number.parseInt(String(value ?? ""), 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(BID_JOB_LIMIT_MIN, Math.min(BID_JOB_LIMIT_MAX, Math.trunc(n)));
+}
+
 export async function fetchBidJobs(options?: {
   runFolder?: string;
   limit?: number;
 }): Promise<{ runFolder: string | null; jobs: BidJob[]; remaining: number }> {
   const params = new URLSearchParams();
   if (options?.runFolder) params.set("runFolder", options.runFolder);
-  if (options?.limit) params.set("limit", String(options.limit));
+  params.set("limit", String(parseBidJobLimit(options?.limit, 5)));
   const res = await fetchWithAuth(`/api/extension/bid-jobs?${params.toString()}`);
   const data = await readApiJson<{
     success?: boolean;

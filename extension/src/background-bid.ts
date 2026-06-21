@@ -3,6 +3,7 @@ import {
   fetchBidJobPdf,
   fetchBidJobs,
   lookupAnswerBank,
+  parseBidJobLimit,
   updateBidJobStatusApi,
   type BidJob,
   type BidPlatform,
@@ -620,7 +621,7 @@ export async function runBidBatch(options: {
   try {
     const { jobs } = await fetchBidJobs({
       runFolder: options.runFolder,
-      limit: options.limit ?? 5,
+      limit: parseBidJobLimit(options.limit, 5),
     });
 
     progress.total = jobs.length;
