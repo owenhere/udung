@@ -1,9 +1,17 @@
 import { promises as fs } from "fs";
 import path from "path";
-import { isLinkedInJobLink } from "@/lib/job-duplicate";
 
-const JOB_DIR = process.env.IMPORT_PROCESSED_JOB_DIR || "data/job";
-const PDF_DIR = "data/pdf";
+export const BID_AUTO_BUCKET_DIR = process.env.BID_AUTO_BUCKET_DIR || "data/auto";
+export const BID_MANUAL_BUCKET_DIR = process.env.BID_MANUAL_BUCKET_DIR || "data/manually";
+export const BID_AUTO_JOB_DIR = `${BID_AUTO_BUCKET_DIR}/job`;
+export const BID_MANUAL_JOB_DIR = `${BID_MANUAL_BUCKET_DIR}/job`;
+export const BID_AUTO_PDF_DIR = `${BID_AUTO_BUCKET_DIR}/pdf`;
+export const BID_MANUAL_PDF_DIR = `${BID_MANUAL_BUCKET_DIR}/pdf`;
+
+export type JobBucket = "auto" | "manually";
+
+/** @deprecated Use BID_AUTO_JOB_DIR. Kept for IMPORT_PROCESSED_JOB_DIR override. */
+const LEGACY_JOB_DIR = process.env.IMPORT_PROCESSED_JOB_DIR;
 
 export type BidPlatform =
   | "lever"
@@ -17,6 +25,14 @@ export type BidPlatform =
   | "adp"
   | "paycom"
   | "generic";
+
+export const AUTO_BID_PLATFORMS: BidPlatform[] = [
+  "lever",
+  "greenhouse",
+  "ashby",
+  "rippling",
+  "workable",
+];
 
 export interface BidJobProfileInfo {
   name: string;
@@ -45,12 +61,42 @@ export interface BidJobRecord {
   bidError?: string;
 }
 
+function resolveDir(envPath: string | undefined, fallback: string): string {
+  const dir = envPath?.trim() || fallback;
+  return path.isAbsolute(dir) ? dir : path.join(process.cwd(), dir);
+}
+
+function getBucketBase(bucket: JobBucket): string {
+  if (bucket === "auto") {
+    return resolveDir(process.env.BID_AUTO_BUCKET_DIR, BID_AUTO_BUCKET_DIR);
+  }
+  return resolveDir(process.env.BID_MANUAL_BUCKET_DIR, BID_MANUAL_BUCKET_DIR);
+}
+
+/** Job JSON root: data/{auto|manually}/job (or legacy data/job for auto). */
+export function getJobBucketRoot(bucket: JobBucket): string {
+  const legacy = LEGACY_JOB_DIR?.trim();
+  if (bucket === "auto" && legacy === "data/job") {
+    return resolveDir(legacy, legacy);
+  }
+  return path.join(getBucketBase(bucket), "job");
+}
+
+/** Resume PDF root: data/{auto|manually}/pdf (or legacy data/pdf for auto). */
+export function getPdfBucketRoot(bucket: JobBucket): string {
+  const legacy = LEGACY_JOB_DIR?.trim();
+  if (bucket === "auto" && legacy === "data/job") {
+    return path.join(process.cwd(), "data/pdf");
+  }
+  return path.join(getBucketBase(bucket), "pdf");
+}
+
 function getJobRoot(): string {
-  return path.isAbsolute(JOB_DIR) ? JOB_DIR : path.join(process.cwd(), JOB_DIR);
+  return getJobBucketRoot("auto");
 }
 
 function getPdfRoot(): string {
-  return path.isAbsolute(PDF_DIR) ? PDF_DIR : path.join(process.cwd(), PDF_DIR);
+  return getPdfBucketRoot("auto");
 }
 
 export function detectBidPlatform(url: string): BidPlatform {
@@ -66,6 +112,20 @@ export function detectBidPlatform(url: string): BidPlatform {
   if (/adp\.com/.test(u)) return "adp";
   if (/paycomonline\.net/.test(u)) return "paycom";
   return "generic";
+}
+
+export function isAutoBidPlatform(platform: BidPlatform): boolean {
+  return AUTO_BID_PLATFORMS.includes(platform);
+}
+
+function isLinkedInJobLink(url: string): boolean {
+  return /linkedin\.com/i.test((url || "").trim());
+}
+
+export function classifyJobBucket(link: string): JobBucket {
+  const trimmed = (link || "").trim();
+  if (!trimmed || isLinkedInJobLink(trimmed)) return "manually";
+  return isAutoBidPlatform(detectBidPlatform(trimmed)) ? "auto" : "manually";
 }
 
 export async function listRunFolders(): Promise<string[]> {
@@ -272,7 +332,7 @@ export async function resolveBidJobPdfPath(
 ): Promise<string> {
   const pdfFilename = await findPdfFilenameForJob(runFolder, filename, company);
   if (!pdfFilename) {
-    throw new Error(`PDF not found for ${company} in data/pdf/${runFolder}`);
+    throw new Error(`PDF not found for ${company} in ${BID_AUTO_PDF_DIR}/${runFolder}`);
   }
   return path.join(getPdfRoot(), runFolder, pdfFilename);
 }

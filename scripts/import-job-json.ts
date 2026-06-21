@@ -1,7 +1,8 @@
 /**
  * Import job JSON files from data/job-json into the applications collection,
- * then generate resume PDFs and save to data/pdf.
- * Filename format: profilename-timestamp-company.pdf
+ * then generate resume PDFs and save to data/pdf/{auto|manually}.
+ * Processed JSONs move into data/{auto|manually}/job/{runFolder} by platform.
+ * PDFs save to data/{auto|manually}/pdf/{runFolder}.
  *
  * Usage: npm run import-job-json
  * Env: MONGODB_URI (required), EXTENSION_STORAGE_DIR (optional, default data/job-json)
@@ -14,13 +15,17 @@ dotenv.config({ path: path.join(process.cwd(), ".env.local") });
 dotenv.config();
 import { ObjectId } from "mongodb";
 import { normalizeProfileExperienceFields } from "@/lib/extension-job-json";
+import {
+  classifyJobBucket,
+  getJobBucketRoot,
+  getPdfBucketRoot,
+  type JobBucket,
+} from "@/lib/bid-jobs";
 import { getDb, collections } from "@/lib/db";
 import { compileResumeTemplate, buildResumeTemplateData } from "@/lib/handlebars";
 import type { ResumeData, ResumeTemplateData, AssociatedJob } from "@/types";
 
 const JOB_JSON_DIR = process.env.EXTENSION_STORAGE_DIR || "data/job-json";
-const JOB_DIR = process.env.IMPORT_PROCESSED_JOB_DIR || "data/job";
-const PDF_DIR = "data/pdf";
 const LINKS_JSON_PATH = "data/links.json";
 
 /** links.json shape: { [timestamp]: { [profileName]: link[] } } */
@@ -28,14 +33,6 @@ type LinksData = Record<string, Record<string, string[]>>;
 
 function getJobJsonDir(): string {
   return path.isAbsolute(JOB_JSON_DIR) ? JOB_JSON_DIR : path.join(process.cwd(), JOB_JSON_DIR);
-}
-
-function getPdfDir(): string {
-  return path.join(process.cwd(), PDF_DIR);
-}
-
-function getJobDir(): string {
-  return path.join(process.cwd(), JOB_DIR);
 }
 
 function getLinksJsonPath(): string {
@@ -147,18 +144,29 @@ interface JobJson {
   _storedAt?: string;
 }
 
+async function ensureBucketDirs(bucket: JobBucket, runFolderName: string): Promise<{
+  pdfRunDir: string;
+  processedJobDir: string;
+}> {
+  const pdfRunDir = path.join(getPdfBucketRoot(bucket), runFolderName);
+  const processedJobDir = path.join(getJobBucketRoot(bucket), runFolderName);
+  await fs.mkdir(pdfRunDir, { recursive: true });
+  await fs.mkdir(processedJobDir, { recursive: true });
+  return { pdfRunDir, processedJobDir };
+}
+
 async function main() {
   const jobDir = getJobJsonDir();
   const runFolderName = getRunFolderName();
-  const pdfRunDir = path.join(getPdfDir(), runFolderName);
-  /** Processed JSONs move into data/job */
-  const processedJobDir = path.join(getJobDir(), runFolderName);
+  const bucketDirs = new Map<JobBucket, { pdfRunDir: string; processedJobDir: string }>();
 
-  try {
-    await fs.mkdir(pdfRunDir, { recursive: true });
-  } catch (e) {
-    console.error("Failed to create PDF dir:", e);
-    process.exit(1);
+  async function dirsFor(bucket: JobBucket) {
+    let cached = bucketDirs.get(bucket);
+    if (!cached) {
+      cached = await ensureBucketDirs(bucket, runFolderName);
+      bucketDirs.set(bucket, cached);
+    }
+    return cached;
   }
 
   let entries: { name: string }[];
@@ -193,8 +201,9 @@ async function main() {
 
   console.log(`Found ${entries.length} job JSON file(s). Run folder: ${runFolderName}`);
 
-  const processedFiles: { sourceName: string; destName: string }[] = [];
+  const processedFiles: { sourceName: string; destName: string; bucket: JobBucket }[] = [];
   const linkEntries: { timestamp: string; profileName: string; link: string }[] = [];
+  const bucketCounts: Record<JobBucket, number> = { auto: 0, manually: 0 };
 
   for (const { name } of entries) {
     const filePath = path.join(jobDir, name);
@@ -260,6 +269,9 @@ async function main() {
     const timestamp = timestampFromFile && /^\d+$/.test(timestampFromFile)
       ? timestampFromFile
       : now.getTime().toString();
+    const jobLink = typeof job.link === "string" ? job.link.trim() : "";
+    const bucket = classifyJobBucket(jobLink);
+    const { pdfRunDir } = await dirsFor(bucket);
     const pdfFilename = `${safeFilenamePart(profileName)}-${timestamp}-${safeFilenamePart(company)}.pdf`;
     const pdfPath = path.join(pdfRunDir, pdfFilename);
 
@@ -276,13 +288,13 @@ async function main() {
     }
 
     const jsonDestName = `${safeFilenamePart(profileName)}-${timestamp}-${safeFilenamePart(company)}.json`;
-    const jobLink = typeof job.link === "string" ? job.link.trim() : "";
     try {
       const pdfBuffer = await generatePdf(resume, templateString, templateData);
       await fs.writeFile(pdfPath, pdfBuffer);
-      processedFiles.push({ sourceName: name, destName: jsonDestName });
+      processedFiles.push({ sourceName: name, destName: jsonDestName, bucket });
+      bucketCounts[bucket]++;
       if (jobLink) linkEntries.push({ timestamp: runFolderName, profileName, link: jobLink });
-      console.log("OK:", company, "->", pdfFilename, "| appId:", insertedId.toString());
+      console.log("OK:", company, `[${bucket}]`, "->", pdfFilename, "| appId:", insertedId.toString());
     } catch (e) {
       console.error("PDF failed for", name, e);
       // application was already inserted; continue
@@ -317,16 +329,20 @@ async function main() {
 
   if (processedFiles.length > 0) {
     try {
-      await fs.mkdir(processedJobDir, { recursive: true });
-      for (const { sourceName, destName } of processedFiles) {
+      for (const { sourceName, destName, bucket } of processedFiles) {
+        const { processedJobDir } = await dirsFor(bucket);
         const from = path.join(jobDir, sourceName);
         const to = path.join(processedJobDir, destName);
         await fs.rename(from, to);
-        console.log("Moved:", sourceName, "->", path.join(JOB_DIR, destName));
+        console.log("Moved:", sourceName, "->", path.join(getJobBucketRoot(bucket), runFolderName, destName));
       }
     } catch (e) {
       console.error("Failed to move processed JSONs:", e);
     }
+  }
+
+  if (processedFiles.length > 0) {
+    console.log(`Imported: auto=${bucketCounts.auto}, manually=${bucketCounts.manually}`);
   }
 
   console.log("Done.");

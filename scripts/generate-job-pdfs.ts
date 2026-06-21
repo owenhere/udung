@@ -1,34 +1,20 @@
 /**
- * Generate resume PDFs for JSON files already in data/job/{runFolder}.
- * Usage: npm run generate-job-pdfs
- * Optional env: IMPORT_PROCESSED_JOB_DIR, run folder as first CLI arg
+ * Generate resume PDFs for JSON files in data/{auto|manually}/job/{runFolder}.
+ * Usage: npm run generate-job-pdfs [runFolder] [auto|manually]
+ * Default bucket: auto
  */
 import dotenv from "dotenv";
 import { promises as fs } from "fs";
 import path from "path";
 import { ObjectId } from "mongodb";
 import { normalizeProfileExperienceFields } from "@/lib/extension-job-json";
+import { getJobBucketRoot, getPdfBucketRoot, type JobBucket } from "@/lib/bid-jobs";
 import { getDb, collections } from "@/lib/db";
 import { compileResumeTemplate, buildResumeTemplateData } from "@/lib/handlebars";
 import type { ResumeData, ResumeTemplateData } from "@/types";
 
 dotenv.config({ path: path.join(process.cwd(), ".env.local") });
 dotenv.config();
-
-const JOB_DIR = process.env.IMPORT_PROCESSED_JOB_DIR || "data/job";
-const PDF_DIR = "data/pdf";
-
-function getJobRoot(): string {
-  return path.isAbsolute(JOB_DIR) ? JOB_DIR : path.join(process.cwd(), JOB_DIR);
-}
-
-function getPdfRoot(): string {
-  return path.isAbsolute(PDF_DIR) ? PDF_DIR : path.join(process.cwd(), PDF_DIR);
-}
-
-function safeFilenamePart(s: string, maxLen = 60): string {
-  return (s || "unknown").replace(/[^a-zA-Z0-9-_]/g, "_").slice(0, maxLen) || "unknown";
-}
 
 function wrapInDocument(html: string): string {
   const style =
@@ -102,9 +88,21 @@ async function generatePdf(
 }
 
 async function main() {
-  const runFolderArg = process.argv[2];
-  const jobRoot = getJobRoot();
-  let runFolder = runFolderArg?.trim() ?? "";
+  const arg1 = process.argv[2]?.trim();
+  const arg2 = process.argv[3]?.trim();
+
+  let bucket: JobBucket = "auto";
+  let runFolder = "";
+
+  if (arg1 === "auto" || arg1 === "manually") {
+    bucket = arg1;
+    runFolder = arg2 ?? "";
+  } else {
+    runFolder = arg1 ?? "";
+    if (arg2 === "auto" || arg2 === "manually") bucket = arg2;
+  }
+
+  const jobRoot = getJobBucketRoot(bucket);
 
   if (!runFolder) {
     const entries = await fs.readdir(jobRoot, { withFileTypes: true });
@@ -121,7 +119,7 @@ async function main() {
   }
 
   const jobDir = path.join(jobRoot, runFolder);
-  const pdfDir = path.join(getPdfRoot(), runFolder);
+  const pdfDir = path.join(getPdfBucketRoot(bucket), runFolder);
   await fs.mkdir(pdfDir, { recursive: true });
 
   const db = await getDb();
@@ -135,7 +133,7 @@ async function main() {
   }
 
   const jsonFiles = (await fs.readdir(jobDir)).filter((name) => name.endsWith(".json")).sort();
-  console.log(`Generating PDFs for ${jsonFiles.length} jobs in ${runFolder}`);
+  console.log(`Generating PDFs for ${jsonFiles.length} jobs in [${bucket}]/${runFolder}`);
 
   let ok = 0;
   let skip = 0;
@@ -162,11 +160,6 @@ async function main() {
       const tpl = (jobTemplateDoc as { template?: string } | null)?.template;
       if (tpl) templateString = tpl;
     }
-
-    const company = typeof job.company === "string" ? job.company : "company";
-    const profileName = resume.info.name || "profile";
-    const outName = `${safeFilenamePart(profileName)}-${name.match(/-(\d+)-/)?.[1] ?? Date.now()}-${safeFilenamePart(company)}.pdf`;
-    const outPath = path.join(pdfDir, outName === pdfName ? pdfName : pdfName);
 
     try {
       const pdfBuffer = await generatePdf(resume, templateString, resume);

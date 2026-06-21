@@ -1770,10 +1770,10 @@ export default function App() {
       </details>
       <details style={{ marginTop: "8px", borderTop: "1px solid #e4e4e7", paddingTop: "8px" }} open={extensionRole === "bid"}>
         <summary style={{ margin: "0 0 6px", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}>
-          Auto Bid (apply from data/job)
+          Auto Bid (apply from data/auto/job)
         </summary>
         <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
-          Uses job JSON + matching PDF from data/pdf. Start ChatGPT worker in the other browser for open-ended questions.
+          Uses job JSON from data/auto/job and matching PDF from data/auto/pdf. Start ChatGPT worker in the other browser for open-ended questions.
         </p>
         <div style={{ marginBottom: "6px" }}>
           <label>Run folder</label>
@@ -1887,7 +1887,7 @@ export default function App() {
         )}
         {loggedIn && bidPreviewJobs.length === 0 && (
           <p style={{ margin: "0 0 6px", fontSize: "11px", color: "#b45309" }}>
-            No jobs loaded — click Reload queue. Check run folder matches data/job.
+            No jobs loaded — click Reload queue. Check run folder matches data/auto/job.
           </p>
         )}
         <p style={{ margin: "0 0 4px", fontSize: "11px", color: "#3f3f46" }}>Status: {bidStatus}</p>

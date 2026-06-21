@@ -329,7 +329,7 @@ async function applySingleJob(
   const status = (msg: string) => options.onStatus?.(msg);
 
   if (!job.pdfFilename) {
-    return { status: "failed", error: "Resume PDF not found in data/pdf folder for this company." };
+    return { status: "failed", error: "Resume PDF not found in data/auto/pdf for this company." };
   }
 
   await updateBidJobStatusApi(job.runFolder, job.filename, "in_progress");
