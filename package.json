@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "seed": "tsx scripts/seed.ts",
-    "import-job-json": "tsx scripts/import-job-json.ts"
+    "import-job-json": "tsx scripts/import-job-json.ts",
+    "generate-job-pdfs": "tsx scripts/generate-job-pdfs.ts"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",

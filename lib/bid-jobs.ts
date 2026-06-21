@@ -1,0 +1,366 @@
+import { promises as fs } from "fs";
+import path from "path";
+
+export const BID_AUTO_BUCKET_DIR = process.env.BID_AUTO_BUCKET_DIR || "data/auto";
+export const BID_MANUAL_BUCKET_DIR = process.env.BID_MANUAL_BUCKET_DIR || "data/manually";
+export const BID_AUTO_JOB_DIR = `${BID_AUTO_BUCKET_DIR}/job`;
+export const BID_MANUAL_JOB_DIR = `${BID_MANUAL_BUCKET_DIR}/job`;
+export const BID_AUTO_PDF_DIR = `${BID_AUTO_BUCKET_DIR}/pdf`;
+export const BID_MANUAL_PDF_DIR = `${BID_MANUAL_BUCKET_DIR}/pdf`;
+
+export type JobBucket = "auto" | "manually";
+
+/** @deprecated Use BID_AUTO_JOB_DIR. Kept for IMPORT_PROCESSED_JOB_DIR override. */
+const LEGACY_JOB_DIR = process.env.IMPORT_PROCESSED_JOB_DIR;
+
+export type BidPlatform =
+  | "lever"
+  | "greenhouse"
+  | "ashby"
+  | "workday"
+  | "rippling"
+  | "workable"
+  | "pinpoint"
+  | "hirebridge"
+  | "adp"
+  | "paycom"
+  | "generic";
+
+export const AUTO_BID_PLATFORMS: BidPlatform[] = [
+  "lever",
+  "greenhouse",
+  "ashby",
+  "rippling",
+  "workable",
+];
+
+export interface BidJobProfileInfo {
+  name: string;
+  title: string;
+  location: string;
+  email: string;
+  phone: string;
+  linkedin: string;
+}
+
+export interface BidJobRecord {
+  filename: string;
+  runFolder: string;
+  company: string;
+  title: string;
+  link: string;
+  jd: string;
+  profileId: string;
+  templateId: string;
+  profileInfo: BidJobProfileInfo;
+  profile: Record<string, unknown> | null;
+  summary: string;
+  platform: BidPlatform;
+  pdfFilename: string | null;
+  bidStatus: "pending" | "in_progress" | "filled" | "submitted" | "skipped" | "failed";
+  bidError?: string;
+}
+
+function resolveDir(envPath: string | undefined, fallback: string): string {
+  const dir = envPath?.trim() || fallback;
+  return path.isAbsolute(dir) ? dir : path.join(process.cwd(), dir);
+}
+
+function getBucketBase(bucket: JobBucket): string {
+  if (bucket === "auto") {
+    return resolveDir(process.env.BID_AUTO_BUCKET_DIR, BID_AUTO_BUCKET_DIR);
+  }
+  return resolveDir(process.env.BID_MANUAL_BUCKET_DIR, BID_MANUAL_BUCKET_DIR);
+}
+
+/** Job JSON root: data/{auto|manually}/job (or legacy data/job for auto). */
+export function getJobBucketRoot(bucket: JobBucket): string {
+  const legacy = LEGACY_JOB_DIR?.trim();
+  if (bucket === "auto" && legacy === "data/job") {
+    return resolveDir(legacy, legacy);
+  }
+  return path.join(getBucketBase(bucket), "job");
+}
+
+/** Resume PDF root: data/{auto|manually}/pdf (or legacy data/pdf for auto). */
+export function getPdfBucketRoot(bucket: JobBucket): string {
+  const legacy = LEGACY_JOB_DIR?.trim();
+  if (bucket === "auto" && legacy === "data/job") {
+    return path.join(process.cwd(), "data/pdf");
+  }
+  return path.join(getBucketBase(bucket), "pdf");
+}
+
+function getJobRoot(): string {
+  return getJobBucketRoot("auto");
+}
+
+function getPdfRoot(): string {
+  return getPdfBucketRoot("auto");
+}
+
+export function detectBidPlatform(url: string): BidPlatform {
+  const u = (url || "").toLowerCase();
+  if (/jobs\.lever\.co/.test(u)) return "lever";
+  if (/greenhouse\.io/.test(u) || /grnh\.se/.test(u)) return "greenhouse";
+  if (/ashbyhq\.com/.test(u)) return "ashby";
+  if (/myworkdayjobs\.com/.test(u)) return "workday";
+  if (/rippling\.com/.test(u)) return "rippling";
+  if (/workable\.com/.test(u)) return "workable";
+  if (/pinpointhq\.com/.test(u)) return "pinpoint";
+  if (/hirebridge\.com/.test(u)) return "hirebridge";
+  if (/adp\.com/.test(u)) return "adp";
+  if (/paycomonline\.net/.test(u)) return "paycom";
+  return "generic";
+}
+
+export function isAutoBidPlatform(platform: BidPlatform): boolean {
+  return AUTO_BID_PLATFORMS.includes(platform);
+}
+
+function isLinkedInJobLink(url: string): boolean {
+  return /linkedin\.com/i.test((url || "").trim());
+}
+
+export function classifyJobBucket(link: string): JobBucket {
+  const trimmed = (link || "").trim();
+  if (!trimmed || isLinkedInJobLink(trimmed)) return "manually";
+  return isAutoBidPlatform(detectBidPlatform(trimmed)) ? "auto" : "manually";
+}
+
+export async function listRunFolders(): Promise<string[]> {
+  const root = getJobRoot();
+  try {
+    const entries = await fs.readdir(root, { withFileTypes: true });
+    return entries
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name)
+      .sort((a, b) => b.localeCompare(a));
+  } catch {
+    return [];
+  }
+}
+
+export async function getLatestRunFolder(): Promise<string | null> {
+  const folders = await listRunFolders();
+  return folders[0] ?? null;
+}
+
+function pdfFilenameFromJobFilename(jobFilename: string): string {
+  return jobFilename.replace(/\.json$/i, ".pdf");
+}
+
+function safeFilenamePart(s: string, maxLen = 60): string {
+  return (s || "unknown").replace(/[^a-zA-Z0-9-_]/g, "_").slice(0, maxLen) || "unknown";
+}
+
+function companySlug(company: string): string {
+  return safeFilenamePart(company).toLowerCase();
+}
+
+/** Find PDF in run folder: exact json basename match, then fuzzy by company name in filename. */
+export async function findPdfFilenameForJob(
+  runFolder: string,
+  jsonFilename: string,
+  company: string
+): Promise<string | null> {
+  const pdfDir = path.join(getPdfRoot(), runFolder);
+  const exact = pdfFilenameFromJobFilename(jsonFilename);
+  if (await fileExists(path.join(pdfDir, exact))) return exact;
+
+  let entries: string[] = [];
+  try {
+    entries = await fs.readdir(pdfDir);
+  } catch {
+    return null;
+  }
+
+  const slug = companySlug(company);
+  if (!slug || slug === "unknown") return null;
+
+  const pdfFiles = entries.filter((name) => name.toLowerCase().endsWith(".pdf"));
+  const companyMatch = pdfFiles.find((name) => name.toLowerCase().includes(slug));
+  if (companyMatch) return companyMatch;
+
+  const loose = company
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "")
+    .slice(0, 12);
+  if (loose.length >= 4) {
+    const looseMatch = pdfFiles.find((name) =>
+      name.toLowerCase().replace(/[^a-z0-9]+/g, "").includes(loose)
+    );
+    if (looseMatch) return looseMatch;
+  }
+
+  return null;
+}
+
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readProfileInfo(profile: unknown): BidJobProfileInfo | null {
+  if (!profile || typeof profile !== "object") return null;
+  const info = (profile as Record<string, unknown>).info;
+  if (!info || typeof info !== "object") return null;
+  const i = info as Record<string, unknown>;
+  return {
+    name: typeof i.name === "string" ? i.name.trim() : "",
+    title: typeof i.title === "string" ? i.title.trim() : "",
+    location: typeof i.location === "string" ? i.location.trim() : "",
+    email: typeof i.email === "string" ? i.email.trim() : "",
+    phone: typeof i.phone === "string" ? i.phone.trim() : "",
+    linkedin: typeof i.linkedin === "string" ? i.linkedin.trim() : "",
+  };
+}
+
+export async function loadBidJobs(options?: {
+  runFolder?: string;
+  limit?: number;
+  skipSubmitted?: boolean;
+}): Promise<BidJobRecord[]> {
+  const runFolder = options?.runFolder ?? (await getLatestRunFolder());
+  if (!runFolder) return [];
+
+  const limit = Math.max(1, Math.min(100, options?.limit ?? 5));
+  const skipSubmitted = options?.skipSubmitted !== false;
+  const jobDir = path.join(getJobRoot(), runFolder);
+
+  let entries: string[];
+  try {
+    entries = (await fs.readdir(jobDir))
+      .filter((name) => name.endsWith(".json"))
+      .sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+
+  const jobs: BidJobRecord[] = [];
+
+  for (const filename of entries) {
+    if (jobs.length >= limit) break;
+
+    const filePath = path.join(jobDir, filename);
+    let raw: string;
+    try {
+      raw = await fs.readFile(filePath, "utf8");
+    } catch {
+      continue;
+    }
+
+    let job: Record<string, unknown>;
+    try {
+      job = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    const link = typeof job.link === "string" ? job.link.trim() : "";
+    if (!link || isLinkedInJobLink(link)) continue;
+
+    const bidStatus =
+      typeof job._bidStatus === "string"
+        ? (job._bidStatus as BidJobRecord["bidStatus"])
+        : "pending";
+    if (skipSubmitted && (bidStatus === "submitted" || bidStatus === "skipped")) continue;
+
+    const profileInfo = readProfileInfo(job.profile);
+    if (!profileInfo?.email) continue;
+
+    const company = typeof job.company === "string" ? job.company.trim() : "";
+    const pdfFilename = await findPdfFilenameForJob(runFolder, filename, company);
+    const hasPdf = pdfFilename !== null;
+
+    jobs.push({
+      filename,
+      runFolder,
+      company: typeof job.company === "string" ? job.company.trim() : "",
+      title: typeof job.title === "string" ? job.title.trim() : "",
+      link,
+      jd: typeof job.jd === "string" ? job.jd : typeof job.description === "string" ? job.description : "",
+      profileId: typeof job.profileId === "string" ? job.profileId.trim() : "",
+      templateId: typeof job.templateId === "string" ? job.templateId.trim() : "",
+      profileInfo,
+      profile:
+        job.profile && typeof job.profile === "object"
+          ? (job.profile as Record<string, unknown>)
+          : null,
+      summary: typeof (job.profile as Record<string, unknown> | undefined)?.summary === "string"
+        ? String((job.profile as Record<string, unknown>).summary)
+        : "",
+      platform: detectBidPlatform(link),
+      pdfFilename: hasPdf ? pdfFilename : null,
+      bidStatus,
+      bidError: typeof job._bidError === "string" ? job._bidError : undefined,
+    });
+  }
+
+  return jobs;
+}
+
+export async function updateBidJobStatus(
+  runFolder: string,
+  filename: string,
+  status: BidJobRecord["bidStatus"],
+  error?: string
+): Promise<void> {
+  const filePath = getBidJobJsonPath(runFolder, filename);
+  const raw = await fs.readFile(filePath, "utf8");
+  const job = JSON.parse(raw) as Record<string, unknown>;
+  job._bidStatus = status;
+  job._bidUpdatedAt = new Date().toISOString();
+  if (error) job._bidError = error;
+  else delete job._bidError;
+  await fs.writeFile(filePath, JSON.stringify(job, null, 2), "utf8");
+}
+
+export function getBidJobPdfPath(runFolder: string, filename: string, company?: string): string {
+  const exact = path.join(getPdfRoot(), runFolder, pdfFilenameFromJobFilename(filename));
+  return exact;
+}
+
+export async function resolveBidJobPdfPath(
+  runFolder: string,
+  filename: string,
+  company: string
+): Promise<string> {
+  const pdfFilename = await findPdfFilenameForJob(runFolder, filename, company);
+  if (!pdfFilename) {
+    throw new Error(`PDF not found for ${company} in ${BID_AUTO_PDF_DIR}/${runFolder}`);
+  }
+  return path.join(getPdfRoot(), runFolder, pdfFilename);
+}
+
+export function getBidJobJsonPath(runFolder: string, filename: string): string {
+  return path.join(getJobRoot(), runFolder, filename);
+}
+
+/** Delete job JSON + resume PDF using paths from the loaded job record. */
+export async function deleteBidJob(
+  runFolder: string,
+  filename: string,
+  pdfFilename?: string | null
+): Promise<{ deletedJson: boolean; deletedPdf: boolean }> {
+  const jsonPath = getBidJobJsonPath(runFolder, filename);
+  await fs.unlink(jsonPath);
+
+  let deletedPdf = false;
+  if (pdfFilename?.trim()) {
+    const pdfPath = path.join(getPdfRoot(), runFolder, pdfFilename.trim());
+    try {
+      await fs.unlink(pdfPath);
+      deletedPdf = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT") throw err;
+    }
+  }
+
+  return { deletedJson: true, deletedPdf };
+}

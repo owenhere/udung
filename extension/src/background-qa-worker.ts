@@ -1,0 +1,201 @@
+import { fetchNextQaJob, failQaJob, submitQaAnswer } from "./qa-api";
+import { normalizeQuestionKey, parseBatchQaJsonResponse, parseSingleQaJsonResponse, looksLikeBatchJson } from "./chatgpt-parse";
+import { ensureChatGptTabReady, isConnectionError, sendTabMessage } from "./tab-messaging";
+
+const QA_WORKER_RUNNING_KEY = "qaWorkerRunning";
+
+let qaWorkerRunning = false;
+let processedInCurrentChat = 0;
+
+function sendWorkerProgress(payload: Record<string, unknown>) {
+  chrome.runtime.sendMessage({ type: "QA_WORKER_PROGRESS", ...payload }).catch(() => {});
+}
+
+export function isQaWorkerRunning(): boolean {
+  return qaWorkerRunning;
+}
+
+export function stopQaWorker(): void {
+  qaWorkerRunning = false;
+  chrome.storage.local.set({ [QA_WORKER_RUNNING_KEY]: false }).catch(() => {});
+  sendWorkerProgress({ phase: "stopped", status: "Stopped" });
+}
+
+export async function runQaWorkerLoop(options: {
+  initialPrompt?: string;
+  batchSize?: number;
+  delayBeforePollMs?: number;
+  delayAfterDoneMs?: number;
+}): Promise<void> {
+  if (qaWorkerRunning) return;
+  qaWorkerRunning = true;
+  processedInCurrentChat = 0;
+  await chrome.storage.local.set({ [QA_WORKER_RUNNING_KEY]: true });
+
+  const initialPrompt = options.initialPrompt?.trim() ?? "";
+  const batchSize = Math.max(1, options.batchSize ?? 10);
+  const delayBeforePoll = Math.max(0, options.delayBeforePollMs ?? 2000);
+  const delayAfterDone = Math.max(0, options.delayAfterDoneMs ?? 1200);
+  let processedTotal = 0;
+  let chatGptTabId: number | null = null;
+
+  sendWorkerProgress({
+    phase: "starting",
+    status: "Starting ChatGPT worker...",
+    processed: processedTotal,
+  });
+
+  try {
+    chatGptTabId = await ensureChatGptTabReady();
+    sendWorkerProgress({ phase: "running", status: "Worker running — polling server for questions..." });
+
+    while (qaWorkerRunning) {
+      let next;
+      try {
+        next = await fetchNextQaJob();
+      } catch (err) {
+        sendWorkerProgress({
+          phase: "running",
+          status: err instanceof Error ? err.message : "Poll failed",
+          processed: processedTotal,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        continue;
+      }
+
+      if (!next.job) {
+        sendWorkerProgress({
+          phase: "running",
+          status: `Waiting for questions (${next.remaining} queued)...`,
+          processed: processedTotal,
+          remaining: next.remaining,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        continue;
+      }
+
+      const job = next.job;
+      sendWorkerProgress({
+        phase: "processing",
+        status: `Answering: ${job.questionLabel.slice(0, 80)}`,
+        processed: processedTotal,
+        currentJobId: job.id,
+      });
+
+      try {
+        chatGptTabId = await ensureChatGptTabReady(chatGptTabId ?? undefined);
+
+        if (processedInCurrentChat === 0 || processedInCurrentChat >= batchSize) {
+          const newChatRes = await sendTabMessage<{ ok?: boolean; error?: string }>(
+            chatGptTabId,
+            {
+              action: "chatgptNewChat",
+              initialPrompt,
+              delayMsAfterCreate: 1500,
+              timeoutMs: 90000,
+            }
+          );
+          if (!newChatRes.ok) {
+            throw new Error(String(newChatRes.error || "Failed to create new chat"));
+          }
+          processedInCurrentChat = 0;
+          chatGptTabId = await ensureChatGptTabReady(chatGptTabId);
+        }
+
+        const submitRes = await sendTabMessage<{
+          ok?: boolean;
+          code?: string;
+          raw?: string;
+          error?: string;
+        }>(chatGptTabId, {
+          action: "chatgptSubmitPrompt",
+          prompt: job.prompt,
+          delayMsBeforePoll: delayBeforePoll,
+          delayMsAfterDone: delayAfterDone,
+          timeoutMs: 600000,
+        });
+
+        if (!submitRes.ok) {
+          throw new Error(String(submitRes.error || "Failed to submit prompt"));
+        }
+
+        const raw = String(submitRes.raw || submitRes.code || "").trim();
+        if (!raw) {
+          throw new Error("ChatGPT returned an empty answer");
+        }
+
+        let answer = "";
+        const isBatch =
+          job.context &&
+          typeof job.context === "object" &&
+          (job.context as Record<string, unknown>).batch === true;
+        if (isBatch) {
+          const ctx = job.context as Record<string, unknown> | null;
+          const questionLabels = Array.isArray(ctx?.questionLabels)
+            ? (ctx!.questionLabels as string[])
+            : undefined;
+          const batchAnswers = parseBatchQaJsonResponse(raw, { questionLabels });
+          if (Object.keys(batchAnswers).length === 0 && !looksLikeBatchJson(raw)) {
+            throw new Error("ChatGPT batch JSON missing question answers");
+          }
+          answer = raw;
+        } else {
+          answer = parseSingleQaJsonResponse(raw, job.questionLabel);
+          if (!answer) {
+            const batchAnswers = parseBatchQaJsonResponse(raw);
+            const key = normalizeQuestionKey(job.questionLabel);
+            answer =
+              batchAnswers[key] ||
+              batchAnswers[job.questionLabel.toLowerCase()] ||
+              Object.values(batchAnswers)[0] ||
+              raw;
+          }
+        }
+
+        if (!answer.trim() && raw.trim()) {
+          answer = raw;
+        }
+
+        if (!answer.trim()) {
+          throw new Error("ChatGPT returned an empty answer");
+        }
+
+        await submitQaAnswer(job.id, answer.trim(), raw);
+        processedInCurrentChat += 1;
+        processedTotal += 1;
+        sendWorkerProgress({
+          phase: "running",
+          status: `Answered (${processedTotal} total)`,
+          processed: processedTotal,
+          lastAnswerPreview: answer.slice(0, 200),
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Worker item failed";
+        if (isConnectionError(err)) {
+          chatGptTabId = null;
+        }
+        try {
+          await failQaJob(job.id, message);
+        } catch {
+          // ignore secondary failure
+        }
+        sendWorkerProgress({
+          phase: "running",
+          status: `Failed one question: ${message}`,
+          processed: processedTotal,
+          lastError: message,
+        });
+      }
+    }
+  } catch (err) {
+    sendWorkerProgress({
+      phase: "error",
+      status: err instanceof Error ? err.message : "Worker failed",
+      processed: processedTotal,
+    });
+  } finally {
+    qaWorkerRunning = false;
+    await chrome.storage.local.set({ [QA_WORKER_RUNNING_KEY]: false });
+    sendWorkerProgress({ phase: "stopped", status: "Worker stopped", processed: processedTotal });
+  }
+}

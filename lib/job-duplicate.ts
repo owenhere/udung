@@ -2,9 +2,10 @@ import { promises as fs } from "fs";
 import path from "path";
 import { ObjectId } from "mongodb";
 import { getDb, collections } from "@/lib/db";
+import { getJobBucketRoot } from "@/lib/bid-jobs";
 import { getExtensionStorageDir } from "@/lib/extension-job-json";
 
-const PROCESSED_JOB_DIR_ENV = process.env.IMPORT_PROCESSED_JOB_DIR || "data/job";
+const PROCESSED_JOB_BUCKETS = ["auto", "manually"] as const;
 
 export function normalizeJobCompany(s: string): string {
   return (s || "").trim().toLowerCase();
@@ -17,12 +18,6 @@ export function isLinkedInJobLink(url: string): boolean {
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function getProcessedJobDir(): string {
-  return path.isAbsolute(PROCESSED_JOB_DIR_ENV)
-    ? PROCESSED_JOB_DIR_ENV
-    : path.join(process.cwd(), PROCESSED_JOB_DIR_ENV);
 }
 
 function isMatchingJobFile(
@@ -103,8 +98,14 @@ export async function isDuplicateJobInFiles(
     return true;
   }
 
-  const processedDir = getProcessedJobDir();
-  return scanJsonDirForDuplicate(processedDir, companyNorm, profileIdNorm, true);
+  for (const bucket of PROCESSED_JOB_BUCKETS) {
+    const processedDir = getJobBucketRoot(bucket);
+    if (await scanJsonDirForDuplicate(processedDir, companyNorm, profileIdNorm, true)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 export async function findDuplicateJob(params: {

@@ -1,6 +1,12 @@
 import { useEffect, useState, useCallback, useRef } from "react";
-import { getBaseUrl, setBaseUrl, fetchWithAuth, checkAuth } from "../api";
+import { getBaseUrl, setBaseUrl, fetchWithAuth, checkAuth, getExtensionRole, setExtensionRole, type ExtensionRole } from "../api";
 import { isLinkedInJobLink } from "../job-utils";
+import {
+  buildApplicationQuestionPrompt,
+  createQaJob,
+  waitForQaAnswer,
+} from "../qa-api";
+import { fetchBidJobs, parseBidJobLimit, type BidJob } from "../bid-api";
 // import { downloadCoverLetterPdf } from "../coverLetterPdf";
 
 interface Profile {
@@ -118,6 +124,32 @@ export default function App() {
   const [autoUpdateCurrentJsonPreview, setAutoUpdateCurrentJsonPreview] = useState("");
   const [autoUpdateChatTabId, setAutoUpdateChatTabId] = useState<number | null>(null);
   const autoUpdateRunningRef = useRef(false);
+
+  const [extensionRole, setExtensionRoleState] = useState<ExtensionRole>("bid");
+  const [qaWorkerInitialPrompt, setQaWorkerInitialPrompt] = useState("");
+  const [qaWorkerBatchSize, setQaWorkerBatchSize] = useState("10");
+  const [qaWorkerDelayBeforePollMs, setQaWorkerDelayBeforePollMs] = useState("2000");
+  const [qaWorkerDelayAfterDoneMs, setQaWorkerDelayAfterDoneMs] = useState("1200");
+  const [qaWorkerRunning, setQaWorkerRunning] = useState(false);
+  const [qaWorkerStatus, setQaWorkerStatus] = useState("Idle");
+  const [qaWorkerProcessed, setQaWorkerProcessed] = useState(0);
+  const [qaWorkerLastError, setQaWorkerLastError] = useState("");
+  const [qaTestQuestion, setQaTestQuestion] = useState("");
+  const [qaTestLoading, setQaTestLoading] = useState(false);
+  const [qaTestAnswer, setQaTestAnswer] = useState("");
+
+  const [bidRunFolder, setBidRunFolder] = useState("2026-06-19_10-27");
+  const [bidLimit, setBidLimit] = useState("5");
+  const [bidAutoSubmit, setBidAutoSubmit] = useState(false);
+  const [bidUseChatGpt, setBidUseChatGpt] = useState(true);
+  const [bidPromptConditions, setBidPromptConditions] = useState("");
+  const [bidRunning, setBidRunning] = useState(false);
+  const [bidStatus, setBidStatus] = useState("Idle");
+  const [bidLastError, setBidLastError] = useState("");
+  const [bidPreviewJobs, setBidPreviewJobs] = useState<BidJob[]>([]);
+  const [bidResults, setBidResults] = useState<
+    Array<{ filename: string; company: string; status: string; error?: string }>
+  >([]);
 
   const clearForm = useCallback(() => {
     setCompany("");
@@ -265,8 +297,15 @@ export default function App() {
         "autoUpdateBatchSize",
         "autoUpdateDelayBeforePollMs",
         "autoUpdateDelayAfterDoneMs",
+        "qaWorkerInitialPrompt",
+        "qaWorkerBatchSize",
+        "qaWorkerDelayBeforePollMs",
+        "qaWorkerDelayAfterDoneMs",
+        "bidPromptConditions",
+        "bidRunFolder",
+        "bidLimit",
       ],
-      (data) => {
+      async (data) => {
         if (typeof data.autoInitialPrompt === "string") setAutoInitialPrompt(data.autoInitialPrompt);
         if (typeof data.autoNextPath === "string") setAutoNextPath(data.autoNextPath);
         if (typeof data.autoUpdatePath === "string") setAutoUpdatePath(data.autoUpdatePath);
@@ -279,6 +318,19 @@ export default function App() {
         if (typeof data.autoUpdateBatchSize === "string") setAutoUpdateBatchSize(data.autoUpdateBatchSize);
         if (typeof data.autoUpdateDelayBeforePollMs === "string") setAutoUpdateDelayBeforePollMs(data.autoUpdateDelayBeforePollMs);
         if (typeof data.autoUpdateDelayAfterDoneMs === "string") setAutoUpdateDelayAfterDoneMs(data.autoUpdateDelayAfterDoneMs);
+        if (typeof data.qaWorkerInitialPrompt === "string") setQaWorkerInitialPrompt(data.qaWorkerInitialPrompt);
+        if (typeof data.qaWorkerBatchSize === "string") setQaWorkerBatchSize(data.qaWorkerBatchSize);
+        if (typeof data.qaWorkerDelayBeforePollMs === "string") setQaWorkerDelayBeforePollMs(data.qaWorkerDelayBeforePollMs);
+        if (typeof data.qaWorkerDelayAfterDoneMs === "string") setQaWorkerDelayAfterDoneMs(data.qaWorkerDelayAfterDoneMs);
+        if (typeof data.bidPromptConditions === "string") setBidPromptConditions(data.bidPromptConditions);
+        if (typeof data.bidRunFolder === "string" && data.bidRunFolder.trim()) {
+          setBidRunFolder(data.bidRunFolder.trim());
+        }
+        if (typeof data.bidLimit === "string" && data.bidLimit.trim()) {
+          setBidLimit(String(parseBidJobLimit(data.bidLimit, 5)));
+        }
+        const role = await getExtensionRole();
+        setExtensionRoleState(role);
       }
     );
   }, []);
@@ -351,15 +403,22 @@ export default function App() {
 
   useEffect(() => {
     const listener = (
-      msg: { 
-        type: string; 
-        field?: string; 
+      msg: {
+        type: string;
+        field?: string;
         value?: string;
         phase?: string;
         status?: string;
         total?: number;
         processed?: number;
         success?: number;
+        lastError?: string;
+        progress?: {
+          running?: boolean;
+          status?: string;
+          lastError?: string;
+          results?: Array<{ filename: string; company: string; status: string; error?: string }>;
+        };
       },
       _sender: chrome.runtime.MessageSender
     ) => {
@@ -369,7 +428,6 @@ export default function App() {
         else if (msg.field === "description") setJd(msg.value);
         else if (msg.field === "link") setLink(msg.value);
       }
-      
       // Handle bulk extraction progress
       if (msg.type === "BULK_PROGRESS") {
         const phase = msg.phase as string;
@@ -383,6 +441,30 @@ export default function App() {
         if (phase === "complete" || phase === "error") {
           setBulkRunning(false);
         }
+      }
+
+      if (msg.type === "QA_WORKER_PROGRESS") {
+        const phase = msg.phase as string;
+        if (typeof msg.status === "string") setQaWorkerStatus(msg.status);
+        if (typeof msg.processed === "number") setQaWorkerProcessed(msg.processed);
+        if (typeof msg.lastError === "string") setQaWorkerLastError(msg.lastError);
+        setQaWorkerRunning(phase !== "stopped" && phase !== "error");
+        if (phase === "error" && typeof msg.status === "string") {
+          setQaWorkerLastError(msg.status);
+        }
+      }
+
+      if (msg.type === "BID_PROGRESS" && msg.progress) {
+        const progress = msg.progress as {
+          running?: boolean;
+          status?: string;
+          lastError?: string;
+          results?: Array<{ filename: string; company: string; status: string; error?: string }>;
+        };
+        if (typeof progress.status === "string") setBidStatus(progress.status);
+        if (typeof progress.lastError === "string") setBidLastError(progress.lastError);
+        if (Array.isArray(progress.results)) setBidResults(progress.results);
+        setBidRunning(!!progress.running);
       }
       
       // Handle auto-run trigger from bulk extraction
@@ -1027,6 +1109,240 @@ export default function App() {
     }
   }, [profileId, templateId, baseUrl, bulkJobCount]);
 
+  const handleExtensionRoleChange = useCallback(async (role: ExtensionRole) => {
+    setExtensionRoleState(role);
+    await setExtensionRole(role);
+  }, []);
+
+  const persistQaWorkerSettings = useCallback(() => {
+    chrome.storage.local.set({
+      qaWorkerInitialPrompt,
+      qaWorkerBatchSize,
+      qaWorkerDelayBeforePollMs,
+      qaWorkerDelayAfterDoneMs,
+    });
+  }, [qaWorkerInitialPrompt, qaWorkerBatchSize, qaWorkerDelayBeforePollMs, qaWorkerDelayAfterDoneMs]);
+
+  const handleStartQaWorker = useCallback(async () => {
+    setQaWorkerLastError("");
+    setQaWorkerProcessed(0);
+    setQaWorkerStatus("Starting...");
+    persistQaWorkerSettings();
+    try {
+      const response = (await chrome.runtime.sendMessage({
+        action: "startChatGptWorker",
+        initialPrompt: qaWorkerInitialPrompt,
+        batchSize: Number.parseInt(qaWorkerBatchSize, 10) || 10,
+        delayBeforePollMs: Number.parseInt(qaWorkerDelayBeforePollMs, 10) || 2000,
+        delayAfterDoneMs: Number.parseInt(qaWorkerDelayAfterDoneMs, 10) || 1200,
+      })) as { ok?: boolean; started?: boolean; error?: string } | undefined;
+
+      if (response === undefined) {
+        throw new Error(
+          "Extension background did not respond. Reload the extension at chrome://extensions."
+        );
+      }
+      if (!response.ok) {
+        throw new Error(response.error || "Failed to start worker");
+      }
+      setQaWorkerRunning(true);
+      if (response.started) {
+        setQaWorkerStatus("Worker started — open chatgpt.com and stay logged in");
+      }
+    } catch (err) {
+      setQaWorkerRunning(false);
+      setQaWorkerStatus("Failed to start");
+      setQaWorkerLastError(err instanceof Error ? err.message : "Failed to start worker");
+    }
+  }, [
+    persistQaWorkerSettings,
+    qaWorkerInitialPrompt,
+    qaWorkerBatchSize,
+    qaWorkerDelayBeforePollMs,
+    qaWorkerDelayAfterDoneMs,
+  ]);
+
+  const handleStopQaWorker = useCallback(() => {
+    chrome.runtime.sendMessage({ action: "stopChatGptWorker" }).catch(() => {});
+    setQaWorkerRunning(false);
+    setQaWorkerStatus("Stopping...");
+  }, []);
+
+  const handleTestQaBridge = useCallback(async () => {
+    const question = qaTestQuestion.trim();
+    if (!question) {
+      setError("Enter a test question first.");
+      return;
+    }
+    setQaTestLoading(true);
+    setQaTestAnswer("");
+    setError("");
+    try {
+      const prompt = buildApplicationQuestionPrompt({
+        questionLabel: question,
+        company: company.trim() || undefined,
+        title: title.trim() || undefined,
+        jdSnippet: jd.trim().slice(0, 1500) || undefined,
+      });
+      const job = await createQaJob({
+        questionLabel: question,
+        prompt,
+        profileId: profileId || undefined,
+        context: {
+          company: company.trim() || undefined,
+          title: title.trim() || undefined,
+        },
+      });
+      setQaWorkerStatus(`Waiting for answer (job ${job.id.slice(-6)})...`);
+      const answered = await waitForQaAnswer(job.id, { timeoutMs: 180000, intervalMs: 1500 });
+      setQaTestAnswer(answered.answer || "");
+      setQaWorkerStatus("Test question answered");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "QA bridge test failed");
+    } finally {
+      setQaTestLoading(false);
+    }
+  }, [qaTestQuestion, company, title, jd, profileId]);
+
+  const persistBidSettings = useCallback(() => {
+    const limit = String(parseBidJobLimit(bidLimit, 5));
+    setBidLimit(limit);
+    chrome.storage.local.set({
+      bidPromptConditions,
+      bidRunFolder: bidRunFolder.trim(),
+      bidLimit: limit,
+    });
+  }, [bidPromptConditions, bidRunFolder, bidLimit]);
+
+  const parsedBidLimit = parseBidJobLimit(bidLimit, 5);
+
+  const handleLoadBidPreview = useCallback(async () => {
+    setBidLastError("");
+    try {
+      const data = await fetchBidJobs({
+        runFolder: bidRunFolder.trim() || undefined,
+        limit: parsedBidLimit,
+      });
+      if (data.runFolder) setBidRunFolder(data.runFolder);
+      setBidPreviewJobs(data.jobs);
+      setBidStatus(data.jobs.length ? `Loaded ${data.jobs.length} job(s)` : "No pending jobs");
+    } catch (err) {
+      setBidLastError(err instanceof Error ? err.message : "Failed to load bid jobs");
+      setBidStatus("Load failed");
+    }
+  }, [bidRunFolder, parsedBidLimit]);
+
+  useEffect(() => {
+    if (loggedIn) {
+      handleLoadBidPreview().catch(() => {});
+    }
+  }, [loggedIn, handleLoadBidPreview]);
+
+  const handleOpenFirstBidJob = useCallback(async () => {
+    const job = bidPreviewJobs[0];
+    if (!job?.link) {
+      setBidLastError("Load jobs first — no job link available.");
+      return;
+    }
+    await chrome.tabs.create({ url: job.link, active: true });
+    setBidStatus(`Opened ${job.company}`);
+  }, [bidPreviewJobs]);
+
+  const handleApplyFirstBidJob = useCallback(async () => {
+    setBidLastError("");
+    setBidResults([]);
+    setBidRunning(true);
+    setBidStatus("Starting job #1...");
+    let started = false;
+    try {
+      const response = (await chrome.runtime.sendMessage({
+        action: "startSingleBidJob",
+        runFolder: bidRunFolder.trim() || undefined,
+        jobIndex: 0,
+        autoSubmit: bidAutoSubmit,
+        useChatGpt: bidUseChatGpt,
+        promptConditions: bidPromptConditions.trim() || undefined,
+      })) as { ok?: boolean; started?: boolean; error?: string } | undefined;
+
+      if (response === undefined) {
+        throw new Error(
+          "Extension background did not respond. Reload the extension at chrome://extensions, then try again."
+        );
+      }
+      if (!response.ok) {
+        throw new Error(response.error || "Failed to apply first job");
+      }
+      if (response.started) {
+        started = true;
+        setBidStatus("Applying job #1 — watch status below...");
+        return;
+      }
+      setBidStatus("Done");
+    } catch (err) {
+      setBidLastError(err instanceof Error ? err.message : "Apply first job failed");
+      setBidStatus("Failed");
+    } finally {
+      if (!started) {
+        setBidRunning(false);
+        handleLoadBidPreview().catch(() => {});
+      }
+    }
+  }, [bidRunFolder, bidAutoSubmit, bidUseChatGpt, bidPromptConditions, handleLoadBidPreview]);
+
+  const handleStartBidBatch = useCallback(async () => {
+    setBidLastError("");
+    setBidResults([]);
+    setBidRunning(true);
+    setBidStatus("Starting bid batch...");
+    let started = false;
+    try {
+      const response = (await chrome.runtime.sendMessage({
+        action: "startBidBatch",
+        runFolder: bidRunFolder.trim() || undefined,
+        limit: parsedBidLimit,
+        autoSubmit: bidAutoSubmit,
+        useChatGpt: bidUseChatGpt,
+        promptConditions: bidPromptConditions.trim() || undefined,
+      })) as { ok?: boolean; started?: boolean; error?: string } | undefined;
+
+      if (response === undefined) {
+        throw new Error(
+          "Extension background did not respond. Reload the extension at chrome://extensions, then try again."
+        );
+      }
+      if (!response.ok) {
+        throw new Error(response?.error || "Failed to start bid batch");
+      }
+      if (response.started) {
+        started = true;
+        setBidStatus("Batch running — watch status below...");
+        return;
+      }
+      setBidStatus("Batch complete");
+    } catch (err) {
+      setBidLastError(err instanceof Error ? err.message : "Bid batch failed");
+      setBidStatus("Failed");
+    } finally {
+      if (!started) {
+        setBidRunning(false);
+        handleLoadBidPreview().catch(() => {});
+      }
+    }
+  }, [
+    bidRunFolder,
+    parsedBidLimit,
+    bidAutoSubmit,
+    bidUseChatGpt,
+    bidPromptConditions,
+    handleLoadBidPreview,
+  ]);
+
+  const handleStopBidBatch = useCallback(() => {
+    chrome.runtime.sendMessage({ action: "stopBidBatch" }).catch(() => {});
+    setBidRunning(false);
+    setBidStatus("Stopping...");
+  }, []);
+
   // const handleChatSubmit = async (e: React.FormEvent) => {
   //   e.preventDefault();
   //   if (!lastResult || !chatQuestions.trim()) return;
@@ -1338,6 +1654,269 @@ export default function App() {
       <p style={{ marginTop: "6px", fontSize: "10px", color: "#71717a" }}>
         Alt+Z Com · Alt+X Title · Alt+C JD · Alt+V Link
       </p>
+      <details style={{ marginTop: "8px", borderTop: "1px solid #e4e4e7", paddingTop: "8px" }} open={extensionRole === "chatgpt_worker"}>
+        <summary style={{ margin: "0 0 6px", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}>
+          Dual-browser Q&A Bridge
+        </summary>
+        <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
+          Use two browsers with the same extension + server URL. Bid browser submits questions; ChatGPT browser runs the worker.
+        </p>
+        {extensionRole === "chatgpt_worker" && (
+          <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#b45309" }}>
+            GPT browser: open chatgpt.com, log in, refresh the page once after reloading the extension, then Start ChatGPT worker.
+          </p>
+        )}
+        <div style={{ marginBottom: "6px" }}>
+          <label>Extension role on this browser</label>
+          <select
+            value={extensionRole}
+            onChange={(e) => handleExtensionRoleChange(e.target.value as ExtensionRole)}
+            style={{ width: "100%" }}
+          >
+            <option value="bid">Bid browser (job sites)</option>
+            <option value="chatgpt_worker">ChatGPT worker browser</option>
+          </select>
+        </div>
+        {extensionRole === "chatgpt_worker" && (
+          <>
+            <div style={{ marginBottom: "6px" }}>
+              <label>Worker initial prompt (optional)</label>
+              <textarea
+                value={qaWorkerInitialPrompt}
+                onChange={(e) => setQaWorkerInitialPrompt(e.target.value)}
+                onBlur={persistQaWorkerSettings}
+                rows={2}
+                placeholder="Optional system-style prompt for each new ChatGPT chat"
+              />
+            </div>
+            <div style={{ marginBottom: "6px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px" }}>
+              <div>
+                <label>New chat every N answers</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={qaWorkerBatchSize}
+                  onChange={(e) => setQaWorkerBatchSize(e.target.value)}
+                  onBlur={persistQaWorkerSettings}
+                />
+              </div>
+              <div>
+                <label>Poll delay (ms)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={qaWorkerDelayBeforePollMs}
+                  onChange={(e) => setQaWorkerDelayBeforePollMs(e.target.value)}
+                  onBlur={persistQaWorkerSettings}
+                />
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={handleStartQaWorker}
+                disabled={qaWorkerRunning}
+                style={{ flex: 1 }}
+              >
+                {qaWorkerRunning ? "Worker running..." : "Start ChatGPT worker"}
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={handleStopQaWorker}
+                disabled={!qaWorkerRunning}
+                style={{ flex: 1 }}
+              >
+                Stop worker
+              </button>
+            </div>
+            <p style={{ margin: "0 0 6px", fontSize: "11px", color: "#3f3f46" }}>
+              Status: {qaWorkerStatus} · Answered: {qaWorkerProcessed}
+            </p>
+            {qaWorkerLastError && <p className="error">{qaWorkerLastError}</p>}
+          </>
+        )}
+        {extensionRole === "bid" && (
+          <>
+            <p style={{ margin: "0 0 6px", fontSize: "11px", color: "#71717a" }}>
+              Start the worker on your ChatGPT browser, then test the bridge from here.
+            </p>
+            <div style={{ marginBottom: "6px" }}>
+              <label>Test application question</label>
+              <textarea
+                value={qaTestQuestion}
+                onChange={(e) => setQaTestQuestion(e.target.value)}
+                rows={2}
+                placeholder="e.g. Describe your experience with Kubernetes"
+              />
+            </div>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={handleTestQaBridge}
+              disabled={qaTestLoading || !loggedIn}
+              style={{ width: "100%", marginBottom: "6px" }}
+            >
+              {qaTestLoading ? "Waiting for ChatGPT answer..." : "Test Q&A bridge"}
+            </button>
+            {qaTestAnswer && (
+              <p style={{ margin: 0, fontSize: "11px", color: "#15803d", whiteSpace: "pre-wrap" }}>
+                Answer: {qaTestAnswer}
+              </p>
+            )}
+          </>
+        )}
+      </details>
+      <details style={{ marginTop: "8px", borderTop: "1px solid #e4e4e7", paddingTop: "8px" }} open={extensionRole === "bid"}>
+        <summary style={{ margin: "0 0 6px", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}>
+          Auto Bid (apply from data/auto/job)
+        </summary>
+        <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
+          Uses job JSON from data/auto/job and matching PDF from data/auto/pdf. Start ChatGPT worker in the other browser for open-ended questions.
+        </p>
+        <div style={{ marginBottom: "6px" }}>
+          <label>Run folder</label>
+          <input
+            type="text"
+            value={bidRunFolder}
+            onChange={(e) => setBidRunFolder(e.target.value)}
+            onBlur={persistBidSettings}
+            placeholder="2026-06-19_10-27"
+          />
+        </div>
+        <div style={{ marginBottom: "6px" }}>
+          <label>Jobs to apply</label>
+          <p style={{ margin: "0 0 4px", fontSize: "10px", color: "#71717a" }}>
+            Enter how many jobs to run in batch (1–{100}).
+          </p>
+          <input
+            type="number"
+            min={1}
+            max={100}
+            step={1}
+            value={bidLimit}
+            onChange={(e) => setBidLimit(e.target.value)}
+            onBlur={persistBidSettings}
+            style={{ width: "100%" }}
+          />
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "6px", fontSize: "11px" }}>
+          <input
+            type="checkbox"
+            checked={bidUseChatGpt}
+            onChange={(e) => setBidUseChatGpt(e.target.checked)}
+          />
+          Use ChatGPT for unanswered questions
+        </label>
+        <label style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "6px", fontSize: "11px" }}>
+          <input
+            type="checkbox"
+            checked={bidAutoSubmit}
+            onChange={(e) => setBidAutoSubmit(e.target.checked)}
+          />
+          Auto-submit after fill (review first recommended)
+        </label>
+        <div style={{ marginBottom: "6px" }}>
+          <label>GPT answer conditions (optional)</label>
+          <p style={{ margin: "0 0 4px", fontSize: "10px", color: "#71717a" }}>
+            Free-form text — copied verbatim into every ChatGPT prompt.
+          </p>
+          <textarea
+            value={bidPromptConditions}
+            onChange={(e) => setBidPromptConditions(e.target.value)}
+            onBlur={persistBidSettings}
+            rows={5}
+            placeholder={`I want Fully Remote.\nNot relocate and I am available travel less than 10%\nSalary expectation: $190k–$250k USD\nWork authorization: US citizen, no sponsorship needed\nWilling to relocate: No`}
+            style={{ width: "100%", fontSize: "11px", resize: "vertical" }}
+          />
+        </div>
+        <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={handleLoadBidPreview}
+            disabled={!loggedIn}
+            style={{ flex: 1 }}
+          >
+            Reload queue
+          </button>
+        </div>
+        <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={handleApplyFirstBidJob}
+            disabled={bidRunning || !loggedIn || bidPreviewJobs.length === 0}
+            style={{ flex: 1 }}
+          >
+            {bidRunning ? "Applying..." : "Apply job #1 only"}
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={handleOpenFirstBidJob}
+            disabled={!loggedIn || bidPreviewJobs.length === 0}
+          >
+            Open link
+          </button>
+        </div>
+        <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={handleStartBidBatch}
+            disabled={bidRunning || !loggedIn}
+            style={{ flex: 1 }}
+          >
+            {bidRunning ? "Applying..." : `Apply ${parsedBidLimit} job${parsedBidLimit === 1 ? "" : "s"}`}
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={handleStopBidBatch}
+            disabled={!bidRunning}
+          >
+            Stop
+          </button>
+        </div>
+        {!loggedIn && (
+          <p style={{ margin: "0 0 6px", fontSize: "11px", color: "#b91c1c" }}>
+            Log in to Udung (Base URL) to enable apply buttons.
+          </p>
+        )}
+        {loggedIn && bidPreviewJobs.length === 0 && (
+          <p style={{ margin: "0 0 6px", fontSize: "11px", color: "#b45309" }}>
+            No jobs loaded — click Reload queue. Check run folder matches data/auto/job.
+          </p>
+        )}
+        <p style={{ margin: "0 0 4px", fontSize: "11px", color: "#3f3f46" }}>Status: {bidStatus}</p>
+        {bidLastError && (
+          <p style={{ margin: "0 0 4px", fontSize: "11px", color: "#b91c1c", whiteSpace: "pre-wrap" }}>
+            {bidLastError}
+          </p>
+        )}
+        {bidPreviewJobs.length > 0 && (
+          <ul style={{ margin: "4px 0 0", paddingLeft: "16px", fontSize: "10px", color: "#52525b" }}>
+            {bidPreviewJobs.map((job) => (
+              <li key={job.filename}>
+                {job.company} · {job.platform}
+                {job.pdfFilename ? "" : " · missing PDF"}
+              </li>
+            ))}
+          </ul>
+        )}
+        {bidResults.length > 0 && (
+          <ul style={{ margin: "6px 0 0", paddingLeft: "16px", fontSize: "10px", color: "#15803d" }}>
+            {bidResults.map((r) => (
+              <li key={r.filename}>
+                {r.company}: {r.status}
+                {r.error ? ` — ${r.error}` : ""}
+              </li>
+            ))}
+          </ul>
+        )}
+      </details>
       <details style={{ marginTop: "8px", borderTop: "1px solid #e4e4e7", paddingTop: "8px" }}>
         <summary style={{ margin: "0 0 6px", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}>
           ChatGPT Auto Script

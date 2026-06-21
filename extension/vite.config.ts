@@ -5,6 +5,7 @@ import { fileURLToPath } from "url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
+/** Side panel + options only. background.js and content.js are built via esbuild (see scripts/). */
 export default defineConfig({
   root: __dirname,
   publicDir: "public",
@@ -16,12 +17,9 @@ export default defineConfig({
       input: {
         sidepanel: resolve(__dirname, "sidepanel.html"),
         options: resolve(__dirname, "options.html"),
-        background: resolve(__dirname, "src/background.ts"),
-        content: resolve(__dirname, "src/content.ts"),
       },
       output: {
-        entryFileNames: (chunk) =>
-          chunk.name === "background" || chunk.name === "content" ? "[name].js" : "assets/[name].js",
+        entryFileNames: "assets/[name].js",
         chunkFileNames: "assets/[name].js",
         assetFileNames: "assets/[name].[ext]",
       },

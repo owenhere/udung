@@ -1,8 +1,64 @@
+import {
+  collectFormFieldsAsync,
+  fillBidForm,
+} from "./bid-form";
+import { detectPlatformFromUrl, getBidPlatformStrategy } from "./bid-platform";
+import { filterAshbyScanFields } from "./bid-ashby";
+import { filterGreenhouseScanFields } from "./bid-greenhouse";
+import { filterLeverScanFields } from "./bid-lever";
+import { filterRipplingScanFields } from "./bid-rippling";
+import { filterWorkableScanFields } from "./bid-workable";
+import { prepareBidPage } from "./bid-navigate";
+import type { BidJobProfileInfo, BidPlatform } from "./bid-api";
+
+/** Inlined here so content.js bundles without ES import (required for content scripts + executeScript inject). */
+function parseSingleQaJsonResponse(raw: string): string {
+  const trimmed = (raw || "").trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const text = fenced ? fenced[1].trim() : trimmed;
+  try {
+    const parsed = JSON.parse(text) as { answer?: string };
+    if (typeof parsed.answer === "string" && parsed.answer.trim()) return parsed.answer.trim();
+  } catch {
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      try {
+        const parsed = JSON.parse(text.slice(start, end + 1)) as { answer?: string };
+        if (typeof parsed.answer === "string" && parsed.answer.trim()) return parsed.answer.trim();
+      } catch {
+        // fall through
+      }
+    }
+  }
+  if (text && !text.startsWith("{")) return text;
+  return "";
+}
+
 type ContentMessage =
   | { action: "getSelection" }
   | { action: "extractAutoFillJob" }
   | { action: "collectJobUrls"; maxJobs: number; excludeUrls?: string[] }
   | { action: "markJobApplied" }
+  | { action: "scanBidForm"; platform?: BidPlatform }
+  | { action: "prepareBidPage"; platform?: BidPlatform }
+  | {
+      action: "fillBidForm";
+      platform: BidPlatform;
+      profileInfo: BidJobProfileInfo;
+      resumeProfile?: Record<string, unknown> | null;
+      answers: Record<string, string>;
+      pdfBytes?: number[];
+      pdfFilename?: string | null;
+      autoSubmit?: boolean;
+      fillMode?: "all" | "profile" | "answers";
+      scanFields?: Array<{
+        key: string;
+        label: string;
+        options?: string[];
+      }>;
+    }
+  | { action: "bidPing" }
   | { action: "chatgptPing" }
   | {
       action: "chatgptNewChat";
@@ -29,6 +85,7 @@ type ContentResponse =
       selection?: string;
       isChatGpt?: boolean;
       code?: string;
+      raw?: string;
       negativeCount?: number;
       positiveCount?: number;
       company?: string;
@@ -37,6 +94,14 @@ type ContentResponse =
       link?: string;
       salary?: string;
       jobUrls?: string[];
+      fields?: { label: string; key: string; type: string }[];
+      filledCount?: number;
+      unanswered?: { label: string; key: string; suggestedCategory: string }[];
+      submitted?: boolean;
+      captchaRequired?: boolean;
+      submitClicked?: boolean;
+      steps?: number;
+      formReady?: boolean;
     }
   | { ok: false; error: string };
 
@@ -223,6 +288,14 @@ const SELECTORS = {
     "button[data-testid='stop-button']",
     "button[aria-label='Stop streaming']",
     "button[aria-label='Stop generating']",
+    "button[aria-label*='Stop']",
+    "form button[type='button'][aria-label*='Stop']",
+  ],
+  assistantMsg: [
+    '[data-message-author-role="assistant"]',
+    '[data-testid="assistant-message"]',
+    ".agent-turn",
+    '[data-testid*="conversation-turn"]:has([data-message-author-role="assistant"])',
   ],
 };
 
@@ -522,18 +595,106 @@ function isStreaming(): boolean {
   return Boolean(stopBtn && !stopBtn.disabled);
 }
 
-function getLastArticleCode(): string {
-  const articles = document.querySelectorAll("article").length ? document.querySelectorAll("article") : document.querySelectorAll("section");
-  const lastArticle = articles[articles.length - 1];
-  if (!lastArticle) return "";
+function isGenerating(): boolean {
+  if (isStreaming()) return true;
+  const sendBtn = getFirstElement<HTMLButtonElement>(SELECTORS.sendBtn);
+  const label = sendBtn?.getAttribute("aria-label") ?? "";
+  if (sendBtn?.disabled && /stop|generating|streaming/i.test(label)) return true;
+  return Boolean(document.querySelector("button[data-testid='stop-button']:not([disabled])"));
+}
 
-  const codeBlocks = lastArticle.querySelectorAll("code");
-  const lastCodeBlock =
-    codeBlocks.length === 0
-      ? lastArticle.querySelector("#code-block-viewer")
-      : codeBlocks[codeBlocks.length - 1];
+function getAssistantMessageElements(): HTMLElement[] {
+  const seen = new Set<HTMLElement>();
+  const found: HTMLElement[] = [];
 
-  return (lastCodeBlock?.textContent ?? "").trim();
+  for (const selector of SELECTORS.assistantMsg) {
+    document.querySelectorAll<HTMLElement>(selector).forEach((el) => {
+      if (seen.has(el)) return;
+      seen.add(el);
+      found.push(el);
+    });
+  }
+  if (found.length > 0) return found;
+
+  const articles = Array.from(document.querySelectorAll<HTMLElement>("article"));
+  const assistantArticles = articles.filter(
+    (article) =>
+      article.querySelector('[data-message-author-role="assistant"]') ||
+      article.querySelector(".markdown.prose, .markdown")
+  );
+  if (assistantArticles.length > 0) return assistantArticles;
+
+  return articles;
+}
+
+function extractTextFromAssistantNode(node: HTMLElement): string {
+  const pres = node.querySelectorAll("pre");
+  for (let i = pres.length - 1; i >= 0; i--) {
+    const text = (pres[i].textContent ?? "").trim();
+    if (text.includes("{") && text.length > 0) return text;
+  }
+
+  const codes = node.querySelectorAll("code");
+  for (let i = codes.length - 1; i >= 0; i--) {
+    const text = (codes[i].textContent ?? "").trim();
+    if (text.startsWith("{") || text.startsWith("[")) return text;
+  }
+
+  const markdown =
+    node.querySelector(".markdown.prose") ||
+    node.querySelector(".markdown") ||
+    node.querySelector('[class*="markdown"]');
+  if (markdown) return (markdown.textContent ?? "").trim();
+
+  return (node.textContent ?? "").trim();
+}
+
+function extractLastJsonLikeBlock(root: ParentNode = document.body): string {
+  let best = "";
+  root.querySelectorAll("pre, code").forEach((el) => {
+    const text = (el.textContent ?? "").trim();
+    if (!text.includes("{")) return;
+    if (text.length > best.length) best = text;
+  });
+  return best;
+}
+
+function getLastAssistantRawText(): string {
+  const messages = getAssistantMessageElements();
+  const last = messages[messages.length - 1];
+  if (last) {
+    const text = extractTextFromAssistantNode(last);
+    if (text.length > 0) return text;
+  }
+  return extractLastJsonLikeBlock();
+}
+
+function hasMeaningfulAssistantResponse(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length < 2) return false;
+  if (trimmed.startsWith("{")) return trimmed.includes('"') || trimmed.length > 10;
+  return trimmed.length > 5;
+}
+
+async function waitForAssistantResponse(
+  timeoutMs: number,
+  intervalMs: number,
+  initialDelayMs: number
+): Promise<string> {
+  if (initialDelayMs > 0) await sleep(initialDelayMs);
+
+  const start = Date.now();
+  let lastText = "";
+  while (Date.now() - start < timeoutMs) {
+    lastText = getLastAssistantRawText();
+    if (hasMeaningfulAssistantResponse(lastText) && !isGenerating()) {
+      await sleep(300);
+      const again = getLastAssistantRawText();
+      if (again.length >= lastText.length) return again;
+    }
+    await sleep(intervalMs);
+  }
+  return lastText || getLastAssistantRawText();
 }
 
 async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsAfterCreate = 1500): Promise<void> {
@@ -593,15 +754,35 @@ async function submitPromptAndGetCode(
   if (!sent) throw new Error("Send button not available.");
 
   await sleep(delayMsBeforePoll);
-  await waitUntil(() => isStreaming(), { timeoutMs: Math.min(timeoutMs, 10000), intervalMs: 250 });
-  const finished = await waitUntil(() => !isStreaming(), { timeoutMs, intervalMs: 400 });
+
+  await waitUntil(
+    () => isGenerating() || hasMeaningfulAssistantResponse(getLastAssistantRawText()),
+    { timeoutMs: Math.min(timeoutMs, 15000), intervalMs: 250 }
+  );
+
+  const finished = await waitUntil(
+    () => !isGenerating() && hasMeaningfulAssistantResponse(getLastAssistantRawText()),
+    { timeoutMs, intervalMs: 400 }
+  );
   if (!finished) throw new Error("Timed out waiting for response to finish.");
 
-  await sleep(delayMsAfterDone);
-  return getLastArticleCode();
+  const raw = await waitForAssistantResponse(
+    Math.min(timeoutMs, 45000),
+    400,
+    delayMsAfterDone
+  );
+  if (!hasMeaningfulAssistantResponse(raw)) {
+    throw new Error("ChatGPT returned an empty answer");
+  }
+  return raw;
 }
 
-chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse: (response: ContentResponse) => void) => {
+function registerMessageListener(): void {
+  const scope = globalThis as typeof globalThis & { __mindungContentListener?: boolean };
+  if (scope.__mindungContentListener) return;
+  scope.__mindungContentListener = true;
+
+  chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse: (response: ContentResponse) => void) => {
   (async () => {
     if (msg.action === "getSelection") {
       const selection = window.getSelection()?.toString()?.trim() ?? "";
@@ -663,6 +844,114 @@ chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse
         sendResponse(result.ok ? { ok: true } : { ok: false, error: result.error || "Failed to mark as applied" });
       } catch (err) {
         sendResponse({ ok: false, error: err instanceof Error ? err.message : "Unknown error" });
+      }
+      return;
+    }
+
+    if (msg.action === "prepareBidPage") {
+      try {
+        const platform = msg.platform ?? detectPlatformFromUrl(window.location.href);
+        const result = await prepareBidPage(platform);
+        if (!result.ok) {
+          sendResponse({ ok: false, error: result.error || "Could not reach application form" });
+          return;
+        }
+        sendResponse({
+          ok: true,
+          steps: result.steps,
+          formReady: result.formReady,
+        });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to prepare page",
+        });
+      }
+      return;
+    }
+
+    if (msg.action === "scanBidForm") {
+      try {
+        const platform = msg.platform ?? detectPlatformFromUrl(window.location.href);
+        const prep = await prepareBidPage(platform);
+        if (!prep.ok) {
+          sendResponse({ ok: false, error: prep.error || "Could not reach application form" });
+          return;
+        }
+        const scanned = await collectFormFieldsAsync(platform);
+        const strategy = getBidPlatformStrategy(platform);
+        const forScan =
+          platform === "lever"
+            ? filterLeverScanFields(scanned)
+            : platform === "ashby"
+              ? filterAshbyScanFields(scanned)
+              : platform === "greenhouse"
+                ? filterGreenhouseScanFields(scanned)
+                : platform === "rippling"
+                  ? filterRipplingScanFields(scanned)
+                  : platform === "workable"
+                    ? filterWorkableScanFields(scanned)
+                    : strategy.gptScope === "required_only"
+                    ? scanned.filter((field) => field.required || field.type === "file")
+                    : scanned;
+        const fields = forScan.map((field) => ({
+          label: field.label,
+          key: field.key,
+          type: field.type,
+          required: field.required,
+          options: field.options,
+          choiceMode: field.choiceMode,
+          maxLength: field.maxLength,
+        }));
+        if (fields.length === 0) {
+          sendResponse({ ok: false, error: "No form fields found after navigation" });
+          return;
+        }
+        sendResponse({ ok: true, fields, steps: prep.steps, formReady: prep.formReady });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to scan form",
+        });
+      }
+      return;
+    }
+
+    if (msg.action === "fillBidForm") {
+      try {
+        const pdfBytes =
+          Array.isArray(msg.pdfBytes) && msg.pdfBytes.length > 0
+            ? new Uint8Array(msg.pdfBytes).buffer
+            : null;
+        const result = await fillBidForm({
+          platform: msg.platform,
+          profileInfo: msg.profileInfo,
+          resumeProfile: msg.resumeProfile ?? null,
+          answers: msg.answers ?? {},
+          pdfBytes,
+          pdfFilename: msg.pdfFilename ?? null,
+          autoSubmit: msg.autoSubmit === true,
+          skipNavigate: true,
+          fillMode: msg.fillMode ?? "all",
+          scanFields: Array.isArray(msg.scanFields) ? msg.scanFields : undefined,
+        });
+        if (!result.ok) {
+          sendResponse({ ok: false, error: result.error || "Fill failed" });
+          return;
+        }
+        sendResponse({
+          ok: true,
+          filledCount: result.filledCount,
+          unanswered: result.unanswered,
+          submitted: result.submitted,
+          captchaRequired: result.captchaRequired,
+          submitClicked: result.submitClicked,
+        });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to fill form",
+        });
       }
       return;
     }
@@ -768,7 +1057,7 @@ chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse
       return;
     }
 
-    if (msg.action === "chatgptPing") {
+    if (msg.action === "bidPing" || msg.action === "chatgptPing") {
       sendResponse({ ok: true, isChatGpt: isChatGptPage() });
       return;
     }
@@ -789,13 +1078,14 @@ chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse
         sendResponse({ ok: false, error: "Prompt is empty." });
         return;
       }
-      const code = await submitPromptAndGetCode(
+      const raw = await submitPromptAndGetCode(
         msg.prompt,
         msg.timeoutMs,
         msg.delayMsBeforePoll,
         msg.delayMsAfterDone
       );
-      sendResponse({ ok: true, code });
+      const parsed = parseSingleQaJsonResponse(raw);
+      sendResponse({ ok: true, code: parsed || raw, raw });
       return;
     }
 
@@ -808,4 +1098,7 @@ chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse
   });
 
   return true;
-});
+  });
+}
+
+registerMessageListener();
