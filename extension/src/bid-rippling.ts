@@ -190,6 +190,7 @@ function buildRipplingQuestionField(fieldEl: HTMLElement, label: string): BidFor
     customSelect: mapped.customSelect,
     choiceMode: mapped.choiceMode,
     ripplingLocation: mapped.ripplingLocation,
+    ripplingAsyncListSelect: mapped.ripplingAsyncListSelect,
   };
 }
 
@@ -240,6 +241,118 @@ function ripplingResumeInput(): HTMLInputElement | null {
   return document.querySelector<HTMLInputElement>('input[data-testid="input-resume"]');
 }
 
+function ripplingListSelectInput(block: HTMLElement): HTMLInputElement | null {
+  return block.querySelector<HTMLInputElement>('input[aria-autocomplete="list"]');
+}
+
+function ripplingLocationSearchText(location: string): string {
+  const trimmed = location.trim();
+  return trimmed.split(",")[0]?.trim() || trimmed;
+}
+
+async function typeIntoRipplingListInput(input: HTMLInputElement, text: string): Promise<void> {
+  input.focus({ preventScroll: true });
+  input.click();
+  await sleep(80);
+
+  setReactInputValue(input, "");
+  input.dispatchEvent(
+    new InputEvent("input", { bubbles: true, cancelable: true, inputType: "deleteContentBackward" })
+  );
+  await sleep(40);
+
+  for (const char of text) {
+    const next = `${input.value}${char}`;
+    setReactInputValue(input, next);
+    input.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: char,
+      })
+    );
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: char, bubbles: true, cancelable: true })
+    );
+    input.dispatchEvent(
+      new KeyboardEvent("keyup", { key: char, bubbles: true, cancelable: true })
+    );
+    await sleep(18);
+  }
+}
+
+function ripplingListOptionElements(block: HTMLElement): HTMLElement[] {
+  const listbox =
+    block.querySelector<HTMLElement>('[role="listbox"]') ||
+    document.querySelector<HTMLElement>('[role="listbox"]');
+  if (!listbox) return [];
+  return Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]')).filter(
+    (el) => !!(el.textContent || "").trim()
+  );
+}
+
+async function waitForRipplingListOptions(
+  block: HTMLElement,
+  timeoutMs = 5500
+): Promise<HTMLElement[]> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const options = ripplingListOptionElements(block);
+    if (options.length > 0) return options;
+    await sleep(80);
+  }
+  return ripplingListOptionElements(block);
+}
+
+async function fillRipplingAsyncListSelect(
+  block: HTMLElement,
+  answer: string,
+  isLocation: boolean
+): Promise<boolean> {
+  const trimmed = answer.trim();
+  if (!trimmed) return false;
+
+  const input = ripplingListSelectInput(block);
+  if (!input) return false;
+
+  if (isLocation) {
+    const placeId = document.querySelector<HTMLInputElement>('[data-testid="input-externalPlaceId"]');
+    if (input.value?.trim() && placeId?.value?.trim()) return true;
+  }
+
+  const searchText = isLocation ? ripplingLocationSearchText(trimmed) : trimmed;
+  input.scrollIntoView({ block: "center", behavior: "instant" });
+  await sleep(100);
+  await typeIntoRipplingListInput(input, searchText);
+  await sleep(650);
+
+  let options = await waitForRipplingListOptions(block);
+  if (options.length === 0) {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true })
+    );
+    await sleep(150);
+    options = await waitForRipplingListOptions(block, 3500);
+  }
+
+  if (options.length === 0) {
+    input.blur();
+    return false;
+  }
+
+  options[0].scrollIntoView({ block: "nearest", behavior: "instant" });
+  options[0].click();
+  await sleep(200);
+  input.blur();
+
+  if (isLocation) {
+    const placeId = document.querySelector<HTMLInputElement>('[data-testid="input-externalPlaceId"]');
+    return !!input.value?.trim() && !!placeId?.value?.trim();
+  }
+  return !!input.value?.trim();
+}
+
 function stripPhoneCountryCode(phone: string): string {
   let value = phone.trim();
   value = value.replace(/^\+\s*1(?:[-.\s(]|$)/, "");
@@ -253,6 +366,74 @@ function stripPhoneCountryCode(phone: string): string {
     return `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}`;
   }
   return value.replace(/^\+\s*\d+\s*/, "").trim();
+}
+
+function isRipplingPhoneBlock(block: HTMLElement): boolean {
+  return !!block.querySelector('input[data-testid="input-phone_number"]');
+}
+
+function ripplingPhoneNumberInput(block: HTMLElement): HTMLInputElement | null {
+  return block.querySelector<HTMLInputElement>('input[data-testid="input-phone_number"]');
+}
+
+function ripplingPhoneCountryCodeBlock(block: HTMLElement): HTMLElement | null {
+  return block.querySelector<HTMLElement>('[data-testid="phone_number-code"]');
+}
+
+async function ensureRipplingPhoneCountryCode(block: HTMLElement): Promise<boolean> {
+  const codeBlock = ripplingPhoneCountryCodeBlock(block);
+  if (!codeBlock) return true;
+
+  const combobox = codeBlock.querySelector<HTMLInputElement>(
+    'input[role="combobox"][aria-autocomplete="list"]'
+  );
+  if (!combobox) return true;
+
+  const current = combobox.value?.trim() || "";
+  if (/\+\s*1/.test(current) && /US/i.test(current)) return true;
+
+  if (await fillRipplingAsyncListSelect(codeBlock, "+1", false)) return true;
+  if (await setCustomSelectValue(codeBlock, "+1 US")) return true;
+
+  const updated = combobox.value?.trim() || "";
+  return /\+\s*1/.test(updated);
+}
+
+async function fillRipplingPhoneField(block: HTMLElement, answer: string): Promise<boolean> {
+  const national = stripPhoneCountryCode(answer);
+  if (!national) return false;
+
+  await ensureRipplingPhoneCountryCode(block);
+
+  const phoneInput = ripplingPhoneNumberInput(block);
+  if (!phoneInput) return false;
+
+  phoneInput.scrollIntoView({ block: "center", behavior: "instant" });
+  await sleep(80);
+  setReactInputValue(phoneInput, national);
+  await sleep(100);
+  return !!phoneInput.value?.trim();
+}
+
+function ripplingBlockAsyncListInput(block: HTMLElement): HTMLInputElement | null {
+  if (isRipplingPhoneBlock(block)) return null;
+  return block.querySelector<HTMLInputElement>(
+    'input[role="combobox"][aria-autocomplete="list"], input[aria-autocomplete="list"]'
+  );
+}
+
+function ripplingFieldIsLocation(block: HTMLElement, label: string): boolean {
+  const key = normalizeText(label);
+  return (
+    !!block.querySelector('[data-testid="location"]') ||
+    key.includes("location") ||
+    key.includes("city") ||
+    key.includes("address")
+  );
+}
+
+function shouldUseRipplingAsyncListFill(field: BidFormField, block: HTMLElement): boolean {
+  return !!(field.ripplingAsyncListSelect || ripplingBlockAsyncListInput(block));
 }
 
 function ripplingPrimaryInput(block: HTMLElement): HTMLElement | null {
@@ -294,9 +475,23 @@ function ripplingFieldTypeFromBlock(block: HTMLElement, input: HTMLElement | nul
   groupInputs?: HTMLInputElement[];
   options?: string[];
   ripplingLocation?: boolean;
+  ripplingAsyncListSelect?: boolean;
 } {
   if (block.querySelector('input[data-testid="input-resume"], input[data-testid="input-cover_letter"]')) {
     return { type: "file" };
+  }
+  if (isRipplingPhoneBlock(block)) {
+    return { type: "text" };
+  }
+  const asyncListInput = ripplingBlockAsyncListInput(block);
+  if (asyncListInput) {
+    const label = ripplingFieldLabelFromBlock(block);
+    return {
+      type: "select",
+      ripplingAsyncListSelect: true,
+      ripplingLocation: ripplingFieldIsLocation(block, label),
+      choiceMode: "dropdown",
+    };
   }
   const radioGroup = block.querySelector<HTMLElement>('[role="radiogroup"]');
   if (radioGroup) {
@@ -308,10 +503,10 @@ function ripplingFieldTypeFromBlock(block: HTMLElement, input: HTMLElement | nul
       options,
     };
   }
-  if (block.querySelector('[data-testid="location"]')) {
-    return { type: "text", ripplingLocation: true };
-  }
-  if (input?.getAttribute("role") === "combobox" || block.querySelector('[data-testid="select-controller"]')) {
+  if (
+    input?.getAttribute("role") === "combobox" ||
+    (block.querySelector('[data-testid="select-controller"]') && !isRipplingPhoneBlock(block))
+  ) {
     return { type: "select", customSelect: true, choiceMode: "dropdown" };
   }
   if (input instanceof HTMLTextAreaElement) return { type: "textarea" };
@@ -362,6 +557,7 @@ function collectRipplingFormFieldsFromDom(): BidFormField[] {
       customSelect: mapped.customSelect,
       choiceMode: mapped.choiceMode,
       ripplingLocation: mapped.ripplingLocation,
+      ripplingAsyncListSelect: mapped.ripplingAsyncListSelect,
     });
   });
 
@@ -612,9 +808,10 @@ function questionToRipplingField(question: RipplingApiQuestion, index: number): 
     input: stubInput as HTMLInputElement,
     options: domMapped?.options ?? ripplingOptionsFromQuestion(question),
     groupInputs: domMapped?.groupInputs,
-    customSelect: domMapped?.customSelect ?? apiMapped.customSelect,
+    customSelect: domMapped ? !!domMapped.customSelect : !!apiMapped.customSelect,
     choiceMode: domMapped?.choiceMode ?? apiMapped.choiceMode,
     ripplingLocation: domMapped?.ripplingLocation,
+    ripplingAsyncListSelect: !!domMapped?.ripplingAsyncListSelect,
   };
 }
 
@@ -736,6 +933,11 @@ export async function collectRipplingFormFieldsAsync(): Promise<BidFormField[]> 
       continue;
     }
 
+    if (field.ripplingAsyncListSelect) {
+      field.options = undefined;
+      continue;
+    }
+
     if (!field.customSelect || !field.element) continue;
     const clicked = await readCustomSelectOptions(block);
     if (clicked.length) field.options = clicked;
@@ -803,43 +1005,6 @@ function ripplingAnswerValue(
     return fromAnswers;
   }
   return profileValueForLabel(field.label, profile) || "";
-}
-
-async function setRipplingLocationValue(block: HTMLElement, value: string): Promise<boolean> {
-  const input = block.querySelector<HTMLInputElement>(
-    '[data-testid="location"] input:not([type="hidden"]), input[aria-autocomplete="list"]'
-  );
-  if (!input || !value.trim()) return false;
-
-  input.focus();
-  input.click();
-  const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
-  if (nativeSetter) nativeSetter.call(input, value);
-  else input.value = value;
-  input.dispatchEvent(
-    new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText", data: value })
-  );
-  input.dispatchEvent(new Event("change", { bubbles: true }));
-
-  const deadline = Date.now() + 4000;
-  while (Date.now() < deadline) {
-    await sleep(300);
-    const option =
-      document.querySelector<HTMLElement>('[role="listbox"] [role="option"]') ||
-      block.querySelector<HTMLElement>('[role="option"]') ||
-      document.querySelector<HTMLElement>('[id*="listbox"] [role="option"]');
-    if (option) {
-      option.click();
-      await sleep(250);
-      return !!input.value.trim();
-    }
-  }
-
-  input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-  await sleep(200);
-  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  await sleep(200);
-  return !!input.value.trim();
 }
 
 async function uploadRipplingFile(input: HTMLInputElement, pdfBytes: ArrayBuffer): Promise<void> {
@@ -949,14 +1114,23 @@ function isRipplingFieldFilled(field: BidFormField): boolean {
     if (radioGroup?.querySelector('[role="radio"][aria-checked="true"]')) return true;
     return false;
   }
+  if (field.ripplingAsyncListSelect || ripplingBlockAsyncListInput(block)) {
+    const input = ripplingListSelectInput(block);
+    if (!input?.value?.trim()) return false;
+    const isLocation = !!field.ripplingLocation || ripplingFieldIsLocation(block, field.label);
+    if (isLocation) {
+      const placeId = document.querySelector<HTMLInputElement>('[data-testid="input-externalPlaceId"]');
+      return !!placeId?.value?.trim();
+    }
+    return true;
+  }
   if (field.ripplingLocation) {
-    const input = block.querySelector<HTMLInputElement>(
-      '[data-testid="location"] input:not([type="hidden"])'
-    );
-    const placeId = document.querySelector<HTMLInputElement>(
-      '[data-testid="input-externalPlaceId"]'
-    );
+    const input = ripplingListSelectInput(block);
+    const placeId = document.querySelector<HTMLInputElement>('[data-testid="input-externalPlaceId"]');
     return !!input?.value?.trim() && !!placeId?.value?.trim();
+  }
+  if (isRipplingPhoneBlock(block)) {
+    return !!ripplingPhoneNumberInput(block)?.value?.trim();
   }
   if (field.customSelect) return isCustomSelectFilled(block);
   const input = resolveRipplingInput(field);
@@ -991,6 +1165,51 @@ async function submitRipplingApplication(): Promise<{
   submitBtn.click();
   await sleep(800);
   return { submitted: isRipplingApplicationSubmitted() || true, submitClicked: true };
+}
+
+async function retryRipplingAnswerFields(
+  fields: BidFormField[],
+  answers: Record<string, string>,
+  profileInfo: BidJobProfileInfo
+): Promise<number> {
+  let filledCount = 0;
+  for (const field of fields) {
+    if (field.type === "file" || !field.required) continue;
+    const block = findRipplingFieldBlock(field.label) ?? field.element;
+    const value = ripplingAnswerValue(field, answers, profileInfo);
+    if (!value || isRipplingFieldFilled(field)) continue;
+
+    if (field.type === "radio" && field.groupInputs?.length) {
+      if (setRipplingRadioFromAnswer(ripplingLiveRadioInputs(field), value)) filledCount++;
+      continue;
+    }
+    if (shouldUseRipplingAsyncListFill(field, block)) {
+      if (
+        await fillRipplingAsyncListSelect(
+          block,
+          value,
+          !!field.ripplingLocation || ripplingFieldIsLocation(block, field.label)
+        )
+      ) {
+        filledCount++;
+      }
+      continue;
+    }
+    if (isRipplingPhoneBlock(block)) {
+      if (await fillRipplingPhoneField(block, value)) filledCount++;
+      continue;
+    }
+    if (field.customSelect) {
+      if (await setCustomSelectValue(block, value)) filledCount++;
+      continue;
+    }
+    const input = resolveRipplingInput(field);
+    if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
+      setReactInputValue(input, value);
+      if (isRipplingFieldFilled(field)) filledCount++;
+    }
+  }
+  return filledCount;
 }
 
 export async function fillRipplingBidForm(params: {
@@ -1073,14 +1292,29 @@ export async function fillRipplingBidForm(params: {
       continue;
     }
 
-    if (field.customSelect) {
-      if (await setCustomSelectValue(block, value)) filledCount++;
+    if (shouldUseRipplingAsyncListFill(field, block)) {
+      if (
+        await fillRipplingAsyncListSelect(
+          block,
+          value,
+          !!field.ripplingLocation || ripplingFieldIsLocation(block, field.label)
+        )
+      ) {
+        filledCount++;
+      } else {
+        unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+      }
+      continue;
+    }
+
+    if (isRipplingPhoneBlock(block)) {
+      if (await fillRipplingPhoneField(block, value)) filledCount++;
       else unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
       continue;
     }
 
-    if (field.ripplingLocation) {
-      if (await setRipplingLocationValue(block, value)) filledCount++;
+    if (field.customSelect) {
+      if (await setCustomSelectValue(block, value)) filledCount++;
       else unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
       continue;
     }
@@ -1091,6 +1325,11 @@ export async function fillRipplingBidForm(params: {
       if (isRipplingFieldFilled(field)) filledCount++;
       else if (field.required) unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
     }
+  }
+
+  if (fillMode === "answers") {
+    await sleep(400);
+    filledCount += await retryRipplingAnswerFields(fields, answers, profileInfo);
   }
 
   let submitted = false;

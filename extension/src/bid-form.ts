@@ -83,8 +83,12 @@ export interface BidFormField {
   ashbyFieldPath?: string;
   /** Ashby location autocomplete field. */
   ashbyLocation?: boolean;
+  /** Ashby async list combobox (`aria-autocomplete="list"`): type to search, pick first option. */
+  ashbyAsyncListSelect?: boolean;
   /** Rippling location autocomplete field. */
   ripplingLocation?: boolean;
+  /** Rippling async list select (`aria-autocomplete="list"`): type to search, pick first option. */
+  ripplingAsyncListSelect?: boolean;
   /** HTML maxlength attribute on text/textarea inputs. */
   maxLength?: number;
 }
@@ -861,6 +865,7 @@ export async function fillBidForm(params: {
       autoSubmit,
       skipNavigate,
       fillMode,
+      scanFields,
     });
   }
 

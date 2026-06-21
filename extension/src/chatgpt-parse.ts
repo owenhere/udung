@@ -451,6 +451,30 @@ export function buildSingleQuestionJsonPrompt(params: {
   return lines.join("\n");
 }
 
+function isPhoneQuestionForPrompt(label: string): boolean {
+  const key = (label || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\u200B-\u200D\uFEFF]/g, "");
+  if (!key.includes("phone")) return false;
+  if (
+    key.includes("?") &&
+    (key.includes("consent") ||
+      key.includes("sms") ||
+      key.includes("text message") ||
+      key.includes("opt-in") ||
+      key.includes("opt in") ||
+      key.includes("communicat"))
+  ) {
+    return false;
+  }
+  return (
+    /^phone\b/.test(key) ||
+    key === "phone number" ||
+    (key.includes("phone number") && key.length < 45 && !key.includes("provided"))
+  );
+}
+
 export function formatQuestionForPrompt(q: {
   label: string;
   type?: string;
@@ -482,6 +506,9 @@ export function formatQuestionForPrompt(q: {
     base = `${q.label} [checkbox — answer Yes or No]`;
   } else {
     base = q.label;
+    if (isPhoneQuestionForPrompt(q.label)) {
+      base += " [phone — national number only, no country code or +1]";
+    }
   }
 
   if (q.preferredAnswer?.trim()) {
@@ -533,6 +560,7 @@ export function buildBatchQuestionsJsonPrompt(params: {
     "- For multi-select: answer with comma-separated option texts copied verbatim from the list",
     "- When (preferred: ...) is shown, pick the listed option that best matches that intent; still copy exact option text, not the preferred phrase",
     `- Each value is plain text only (no markdown), max ${maxWords} words unless [max N characters] is shown — then stay within N characters`,
+    "- For phone number fields: use the national number only (10 digits for US), no country code and no +1 prefix",
     "- No extra keys, no explanation, no nested objects",
   ];
   if (params.conditions?.trim()) {

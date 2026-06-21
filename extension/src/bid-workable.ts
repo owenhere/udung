@@ -8,6 +8,7 @@ import {
 import {
   normalizeQuestionKey,
   questionLabelForMatch,
+  isDirectProfileFieldLabel,
 } from "./chatgpt-parse";
 import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
 
@@ -264,6 +265,93 @@ function workableFieldInput(fieldId: string): HTMLElement | null {
   );
 }
 
+type WorkableScanSnapshot = {
+  key: string;
+  label: string;
+  type?: string;
+  options?: string[];
+  choiceMode?: BidFormField["choiceMode"];
+};
+
+function workableFieldIdFromBlock(block: HTMLElement): string {
+  const radioGroup = block.querySelector<HTMLElement>('[role="radiogroup"][data-ui]');
+  if (radioGroup) return radioGroup.getAttribute("data-ui") || "";
+
+  const fileInput = block.querySelector<HTMLInputElement>('input[type="file"][data-ui]');
+  if (fileInput?.getAttribute("data-ui")) return fileInput.getAttribute("data-ui")!;
+
+  const control = block.querySelector<HTMLElement>(
+    "input[data-ui], textarea[data-ui], select[data-ui]"
+  );
+  if (control?.getAttribute("data-ui")) return control.getAttribute("data-ui")!;
+
+  const labeled = block.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+  if (labeled?.id) return labeled.id;
+
+  return "";
+}
+
+function mergeWorkableDomIntoApiField(existing: BidFormField, dom: BidFormField): void {
+  if (
+    areCleanBooleanOptions(dom.options) &&
+    !areCleanBooleanOptions(existing.options)
+  ) {
+    existing.options = dom.options;
+    existing.groupInputs = dom.groupInputs;
+  } else if (dom.groupInputs?.length && !existing.groupInputs?.length) {
+    existing.groupInputs = dom.groupInputs;
+  }
+  if (dom.customSelect && !existing.customSelect) {
+    existing.type = "select";
+    existing.customSelect = true;
+    existing.choiceMode = dom.choiceMode ?? "dropdown";
+    if (dom.options?.length) existing.options = dom.options;
+  } else if (dom.type === "radio" && existing.type === "text") {
+    existing.type = "radio";
+    existing.choiceMode = dom.choiceMode ?? "single";
+    existing.groupInputs = dom.groupInputs ?? existing.groupInputs;
+    if (dom.options?.length) existing.options = dom.options;
+  } else if (dom.type === "textarea" && existing.type === "text") {
+    existing.type = "textarea";
+  }
+  if (!existing.input?.id && dom.input?.id) existing.input = dom.input;
+  if (dom.element && dom.element !== document.createElement("div")) existing.element = dom.element;
+  if (dom.required) existing.required = true;
+}
+
+function mergeWorkableScanSnapshot(
+  fields: BidFormField[],
+  scanFields?: WorkableScanSnapshot[]
+): BidFormField[] {
+  if (!scanFields?.length) return fields;
+  const byKey = new Map(scanFields.map((entry) => [entry.key, entry]));
+
+  for (const field of fields) {
+    const snap = byKey.get(field.key);
+    if (!snap) continue;
+
+    if (snap.type === "radio" || snap.type === "checkbox") {
+      field.type = snap.type;
+      field.choiceMode = snap.choiceMode ?? field.choiceMode;
+      field.customSelect = false;
+    } else if (snap.type === "select") {
+      field.type = "select";
+      field.customSelect = true;
+      field.choiceMode = snap.choiceMode ?? "dropdown";
+    } else if (snap.type === "textarea") {
+      field.type = "textarea";
+      field.customSelect = false;
+    } else if (snap.type === "text") {
+      field.type = "text";
+      field.customSelect = false;
+    }
+
+    if (snap.options?.length) field.options = snap.options;
+  }
+
+  return fields;
+}
+
 function mapWorkableFieldType(apiField: WorkableApiField): {
   type: BidFormField["type"];
   customSelect?: boolean;
@@ -408,17 +496,18 @@ function collectWorkableFormFieldsFromDom(): BidFormField[] {
     const label = cleanFieldLabel(rawLabel.replace(/\(optional\)/gi, ""));
     if (!label || seen.has(normalizeText(label))) continue;
 
-    const dataUi = block.querySelector<HTMLElement>("[data-ui]")?.getAttribute("data-ui");
+    const radioGroup = block.querySelector<HTMLElement>('[role="radiogroup"][data-ui]');
     const fieldId =
-      dataUi ||
-      block.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea")?.id ||
+      workableFieldIdFromBlock(block) ||
       normalizeText(label).replace(/\s+/g, "-").slice(0, 40);
 
     const input = workableFieldInput(fieldId);
     const fileInput = block.querySelector<HTMLInputElement>('input[type="file"]');
-    const boolOptions = fieldId.startsWith("QA_")
-      ? collectWorkableBooleanOptions(fieldId)
-      : [];
+    const boolOptions = radioGroup
+      ? collectWorkableBooleanOptions(radioGroup.getAttribute("data-ui") || fieldId)
+      : fieldId.startsWith("QA_")
+        ? collectWorkableBooleanOptions(fieldId)
+        : [];
 
     let type: BidFormField["type"] = "text";
     let groupInputs: HTMLInputElement[] | undefined;
@@ -507,23 +596,15 @@ async function collectWorkableFormFieldsWithApi(): Promise<BidFormField[]> {
       byKey.set(field.key, field);
       continue;
     }
-    if (
-      areCleanBooleanOptions(field.options) &&
-      !areCleanBooleanOptions(existing.options)
-    ) {
-      existing.options = field.options;
-      existing.groupInputs = field.groupInputs;
-    } else if (field.groupInputs?.length && !existing.groupInputs?.length) {
-      existing.groupInputs = field.groupInputs;
-    }
-    if (!existing.input?.id && field.input?.id) existing.input = field.input;
-    if (field.required) existing.required = true;
+    mergeWorkableDomIntoApiField(existing, field);
   }
 
   return Array.from(byKey.values());
 }
 
-export async function collectWorkableFormFieldsAsync(): Promise<BidFormField[]> {
+export async function collectWorkableFormFieldsAsync(options?: {
+  skipOptionDiscovery?: boolean;
+}): Promise<BidFormField[]> {
   await waitForWorkableApplicationReady();
   await scrollWorkableFormForScan();
   const fields = await collectWorkableFormFieldsWithApi();
@@ -542,6 +623,7 @@ export async function collectWorkableFormFieldsAsync(): Promise<BidFormField[]> 
       continue;
     }
     if (!field.customSelect || !field.element) continue;
+    if (options?.skipOptionDiscovery && field.options?.length) continue;
     const block = findWorkableFieldBlock(field.key.replace(/^workable-/, ""), field.label) ?? field.element;
     const clicked = await readCustomSelectOptions(block);
     if (clicked.length) field.options = clicked;
@@ -630,7 +712,16 @@ function workableAnswerValue(
     if (normalizeText(field.label).includes("phone")) return stripPhoneCountryCode(fromAnswers);
     return fromAnswers;
   }
-  return profileValueForLabel(field.label, profile) || "";
+  if (isDirectProfileFieldLabel(field.label)) {
+    return profileValueForLabel(field.label, profile) || "";
+  }
+  return "";
+}
+
+function isWorkableRadioField(field: BidFormField): boolean {
+  if (field.type !== "radio") return false;
+  const fieldId = field.key.replace(/^workable-/, "");
+  return !!findWorkableRadioGroup(fieldId) || (field.groupInputs?.length ?? 0) > 0;
 }
 
 function isWorkablePhotoField(field: BidFormField): boolean {
@@ -838,12 +929,6 @@ function isWorkableRadioGroupFilled(fieldId: string): boolean {
   return !!group.querySelector<HTMLInputElement>('input[type="radio"]:checked');
 }
 
-function isWorkableSingleSelectField(field: BidFormField): boolean {
-  if (field.type === "radio") return true;
-  const fieldId = field.key.replace(/^workable-/, "");
-  return !!findWorkableRadioGroup(fieldId);
-}
-
 async function setWorkableRadioFromAnswer(
   fieldId: string,
   questionLabel: string,
@@ -939,6 +1024,54 @@ async function submitWorkableApplication(): Promise<{
   return { submitted: isWorkableApplicationSubmitted() || true, submitClicked: true };
 }
 
+async function fillWorkableAnswerField(
+  field: BidFormField,
+  answers: Record<string, string>,
+  profileInfo: BidJobProfileInfo,
+  scanFields?: Array<{ key: string; label: string; options?: string[] }>
+): Promise<boolean> {
+  const fieldId = field.key.replace(/^workable-/, "");
+  const block = findWorkableFieldBlock(fieldId, field.label) ?? field.element;
+  const value = workableAnswerValue(field, answers, profileInfo);
+  if (!value) return false;
+
+  if (field.customSelect) {
+    return setCustomSelectValue(block, value);
+  }
+
+  if (isWorkableRadioField(field)) {
+    const scannedOptions = workableScannedOptionsForField(field, scanFields);
+    return setWorkableRadioFromAnswer(fieldId, field.label, value, scannedOptions);
+  }
+
+  if (field.type === "select" && field.input instanceof HTMLSelectElement && !field.customSelect) {
+    return setWorkableNativeSelect(field.input, value);
+  }
+
+  const input = resolveWorkableInput(field);
+  if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
+    setReactInputValue(input, value);
+    return isWorkableFieldFilled(field);
+  }
+  return false;
+}
+
+async function retryWorkableAnswerFields(
+  fields: BidFormField[],
+  answers: Record<string, string>,
+  profileInfo: BidJobProfileInfo,
+  scanFields?: Array<{ key: string; label: string; options?: string[] }>
+): Promise<number> {
+  let filledCount = 0;
+  for (const field of fields) {
+    if (field.type === "file" || !field.required) continue;
+    if (isWorkableFieldFilled(field)) continue;
+    if (!workableAnswerValue(field, answers, profileInfo)) continue;
+    if (await fillWorkableAnswerField(field, answers, profileInfo, scanFields)) filledCount++;
+  }
+  return filledCount;
+}
+
 export async function fillWorkableBidForm(params: {
   profileInfo: BidJobProfileInfo;
   answers: Record<string, string>;
@@ -977,7 +1110,13 @@ export async function fillWorkableBidForm(params: {
     await waitForWorkableApplicationReady();
   }
 
-  const fields = await collectWorkableFormFieldsAsync();
+  const useScanSnapshot = fillMode === "answers" && !!scanFields?.length;
+  let fields = await collectWorkableFormFieldsAsync({
+    skipOptionDiscovery: useScanSnapshot,
+  });
+  if (useScanSnapshot) {
+    fields = mergeWorkableScanSnapshot(fields, scanFields);
+  }
   if (fields.length === 0) {
     return {
       ok: false,
@@ -1023,7 +1162,13 @@ export async function fillWorkableBidForm(params: {
       continue;
     }
 
-    if (isWorkableSingleSelectField(field)) {
+    if (field.customSelect) {
+      if (await setCustomSelectValue(block, value)) filledCount++;
+      else unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+      continue;
+    }
+
+    if (isWorkableRadioField(field)) {
       const scannedOptions = workableScannedOptionsForField(field, scanFields);
       if (await setWorkableRadioFromAnswer(fieldId, field.label, value, scannedOptions)) filledCount++;
       else unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
@@ -1036,18 +1181,17 @@ export async function fillWorkableBidForm(params: {
       continue;
     }
 
-    if (field.customSelect) {
-      if (await setCustomSelectValue(block, value)) filledCount++;
-      else unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
-      continue;
-    }
-
     const input = resolveWorkableInput(field);
     if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
       setReactInputValue(input, value);
       if (isWorkableFieldFilled(field)) filledCount++;
       else if (field.required) unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
     }
+  }
+
+  if (fillMode === "answers") {
+    await sleep(400);
+    filledCount += await retryWorkableAnswerFields(fields, answers, profileInfo, scanFields);
   }
 
   let submitted = false;
