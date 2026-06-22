@@ -7,6 +7,7 @@ import {
   readCustomSelectOptions,
   setCustomSelectValue,
 } from "./bid-custom-select";
+import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
 import { prepareBidPage } from "./bid-navigate";
 import { normalizeQuestionKey } from "./chatgpt-parse";
 
@@ -147,30 +148,38 @@ function isAshbyBlockRequired(block: HTMLElement, meta?: AshbyFieldMeta): boolea
   return false;
 }
 
-/** Ashby Yes/No uses visible Yes/No buttons inside a _yesno_ container. */
-export function isAshbyYesNoField(block: HTMLElement, meta?: AshbyFieldMeta): boolean {
-  const yesno = block.querySelector('[class*="_yesno_"]');
-  if (yesno) {
-    const labels = ashbyBooleanOptionsFromElement(block).map((o) => normalizeText(o));
-    return labels.includes("yes") && labels.includes("no");
-  }
-  if (meta?.type === "Boolean") {
-    const labels = ashbyBooleanOptionsFromElement(block).map((o) => normalizeText(o));
-    return labels.includes("yes") && labels.includes("no");
-  }
-  return false;
+/** Ashby Yes/No uses visible Yes/No buttons inside a _yesno_ container (or plain buttons in the field entry). */
+function findAshbyYesNoRoot(block: HTMLElement): HTMLElement | null {
+  const entry = findAshbyFieldEntryBlock(block);
+  const yesno = entry.querySelector('[class*="_yesno_"]') as HTMLElement | null;
+  if (yesno) return yesno;
+  const yesNoButtons = Array.from(entry.querySelectorAll<HTMLButtonElement>("button")).filter((btn) => {
+    const t = normalizeText(btn.textContent || "");
+    return t === "yes" || t === "no";
+  });
+  if (yesNoButtons.length >= 2) return entry;
+  return null;
 }
 
+function ashbyYesNoButtons(root: HTMLElement): HTMLButtonElement[] {
+  return Array.from(root.querySelectorAll<HTMLButtonElement>("button[class*='_option'], button")).filter(
+    (btn) => {
+      const t = normalizeText(btn.textContent || "");
+      return t === "yes" || t === "no";
+    }
+  );
+}
+
+export function isAshbyYesNoField(block: HTMLElement, meta?: AshbyFieldMeta): boolean {
+  if (findAshbyYesNoRoot(block)) return true;
+  return meta?.type === "Boolean";
+}
 
 export function ashbyBooleanOptionsFromElement(block: HTMLElement): string[] {
-  const yesno = block.querySelector('[class*="_yesno_"]');
-  if (!yesno) return [];
-  const texts: string[] = [];
-  yesno.querySelectorAll<HTMLButtonElement>("button[class*='_option'], button").forEach((btn) => {
-    const t = cleanFieldLabel((btn.textContent || "").trim());
-    if (t && t.length < 24) texts.push(t);
-  });
-  return texts.length >= 2 ? texts : [];
+  const root = findAshbyYesNoRoot(block);
+  if (!root) return [];
+  const texts = ashbyYesNoButtons(root).map((btn) => cleanFieldLabel((btn.textContent || "").trim()));
+  return texts.length >= 2 ? texts : ["Yes", "No"];
 }
 
 function optionLabelForInput(input: HTMLInputElement): string {
@@ -608,23 +617,20 @@ export function findAshbySubmitButton(): HTMLButtonElement | null {
 
 export function setAshbyBooleanFromAnswer(block: HTMLElement, answer: string): boolean {
   const entry = findAshbyFieldEntryBlock(block);
-  const yesno = entry.querySelector('[class*="_yesno_"]');
+  const yesno = findAshbyYesNoRoot(block);
   if (!yesno) return false;
 
+  const label = ashbyLabelFromBlock(entry);
+  const derived = ashbyYesNoFromAnswer(label, answer);
   const target = normalizeText(answer);
-  const wantYes = /\byes\b|true/.test(target);
-  const wantNo = /\bno\b|false/.test(target);
+  const wantYes = derived === "yes" || /\byes\b|true/.test(target);
+  const wantNo = derived === "no" || /\bno\b|false/.test(target);
   if (!wantYes && !wantNo) {
     const exact = ashbyBooleanOptionsFromElement(entry).map((o) => normalizeText(o));
     if (!exact.includes(target)) return false;
   }
 
-  const buttons = Array.from(
-    yesno.querySelectorAll<HTMLButtonElement>("button[class*='_option'], button")
-  ).filter((btn) => {
-    const t = normalizeText(btn.textContent || "");
-    return t === "yes" || t === "no";
-  });
+  const buttons = ashbyYesNoButtons(yesno);
 
   for (const btn of buttons) {
     const t = normalizeText(btn.textContent || "");
@@ -634,7 +640,7 @@ export function setAshbyBooleanFromAnswer(block: HTMLElement, answer: string): b
       (wantNo && t === "no");
     if (!matches) continue;
 
-    if (btn.className.includes("_active") || btn.getAttribute("aria-pressed") === "true") {
+    if (isAshbyYesNoButtonActive(btn)) {
       if (matches) return true;
       continue;
     }
@@ -655,19 +661,17 @@ export function setAshbyBooleanFromAnswer(block: HTMLElement, answer: string): b
     }
 
     return (
-      btn.className.includes("_active") ||
-      btn.getAttribute("aria-pressed") === "true" ||
-      !!yesno.querySelector("button[class*='_active']")
+      isAshbyYesNoButtonActive(btn) ||
+      !!yesno.querySelector("button[class*='_active'], button[aria-pressed='true']")
     );
   }
   return false;
 }
 
 export function isAshbyBooleanFilled(block: HTMLElement): boolean {
-  const entry = findAshbyFieldEntryBlock(block);
-  const yesno = entry.querySelector('[class*="_yesno_"]');
+  const yesno = findAshbyYesNoRoot(block);
   if (!yesno) return false;
-  return !!yesno.querySelector("button[class*='_active'], button[aria-pressed='true']");
+  return ashbyYesNoButtons(yesno).some((btn) => isAshbyYesNoButtonActive(btn));
 }
 
 export async function fillAshbyAsyncListSelect(
@@ -1011,6 +1015,17 @@ function stripPromptDecorations(label: string): string {
     .trim();
 }
 
+function ashbyNormalizeChoiceAnswer(field: BidFormField, answer: string): string {
+  const trimmed = answer.trim();
+  if (!trimmed) return "";
+  if (field.type !== "radio" && field.type !== "select" && field.type !== "checkbox") {
+    return trimmed;
+  }
+  const options = field.options?.length ? field.options : field.ashbyBoolean ? ["Yes", "No"] : undefined;
+  if (!options?.length) return trimmed;
+  return mapFreeformAnswerToChoiceOptions(field.label, trimmed, options) || trimmed;
+}
+
 function ashbyAnswerForField(field: BidFormField, answers: Record<string, string>): string {
   const coreLabel = stripPromptDecorations(field.label);
   const labelKey = normalizeText(field.label);
@@ -1025,23 +1040,24 @@ function ashbyAnswerForField(field: BidFormField, answers: Record<string, string
     coreLabel.toLowerCase(),
   ];
   for (const key of variants) {
-    if (key && answers[key]) return answers[key];
+    if (key && answers[key]) return ashbyNormalizeChoiceAnswer(field, answers[key]);
   }
   for (const [k, v] of Object.entries(answers)) {
     if (!v?.trim()) continue;
     const kn = normalizeQuestionKey(stripPromptDecorations(k));
     if (kn === normalizedKey || kn.includes(normalizedKey) || normalizedKey.includes(kn)) {
-      return v;
+      return ashbyNormalizeChoiceAnswer(field, v);
     }
   }
-  return (
+  const fuzzy =
     Object.entries(answers).find(
       ([k]) =>
         normalizeQuestionKey(stripPromptDecorations(k)) === normalizedKey ||
         labelKey.includes(k) ||
         k.includes(labelKey)
-    )?.[1] || ""
-  );
+    )?.[1] || "";
+
+  return fuzzy ? ashbyNormalizeChoiceAnswer(field, fuzzy) : "";
 }
 
 function findAshbyFieldBlock(field: BidFormField): HTMLElement | null {
@@ -1204,6 +1220,32 @@ function cleanAshbyAnswer(answer: string): string {
     .trim();
 }
 
+function ashbyYesNoFromAnswer(label: string, answer: string, options?: string[]): "yes" | "no" | null {
+  const cleaned = cleanAshbyAnswer(answer);
+  const mapped = mapFreeformAnswerToChoiceOptions(
+    label,
+    cleaned,
+    options?.length ? options : ["Yes", "No"]
+  );
+  if (mapped) {
+    const m = normalizeText(mapped);
+    if (m === "yes") return "yes";
+    if (m === "no") return "no";
+  }
+  const target = normalizeText(cleaned);
+  if (/\byes\b|true/.test(target)) return "yes";
+  if (/\bno\b|false/.test(target)) return "no";
+  return null;
+}
+
+function isAshbyYesNoButtonActive(btn: HTMLButtonElement): boolean {
+  if (btn.className.includes("_active")) return true;
+  if (btn.getAttribute("aria-pressed") === "true") return true;
+  if (btn.getAttribute("aria-selected") === "true") return true;
+  if (btn.getAttribute("data-state") === "checked") return true;
+  return false;
+}
+
 function ashbyOptionMatchesTarget(optionLabel: string, optionName: string, target: string, fullAnswer: string): boolean {
   const label = normalizeText(optionLabel);
   const name = normalizeText(optionName);
@@ -1303,19 +1345,35 @@ async function setAshbyCheckboxGroupFromAnswer(
 }
 
 function isAshbyBooleanFilledForAnswer(block: HTMLElement, answer: string): boolean {
+  if (isAshbyBooleanFilled(block)) {
+    const label = ashbyLabelFromBlock(findAshbyFieldEntryBlock(block));
+    const derived = ashbyYesNoFromAnswer(label, cleanAshbyAnswer(answer));
+    if (!derived) return true;
+    const yesno = findAshbyYesNoRoot(block);
+    if (!yesno) return true;
+    for (const btn of ashbyYesNoButtons(yesno)) {
+      if (!isAshbyYesNoButtonActive(btn)) continue;
+      const t = normalizeText(btn.textContent || "");
+      if (t === derived) return true;
+    }
+    return true;
+  }
   const entry = findAshbyFieldEntryBlock(block);
-  const yesno = entry.querySelector('[class*="_yesno_"]');
+  const yesno = findAshbyYesNoRoot(block);
   if (!yesno) return false;
-  const target = normalizeText(cleanAshbyAnswer(answer));
-  const wantYes = /\byes\b|true/.test(target);
-  const wantNo = /\bno\b|false/.test(target);
-  for (const btn of yesno.querySelectorAll<HTMLButtonElement>("button[class*='_option'], button")) {
+  const label = ashbyLabelFromBlock(entry);
+  const cleaned = cleanAshbyAnswer(answer);
+  const target = normalizeText(cleaned);
+  const derived = ashbyYesNoFromAnswer(label, cleaned);
+  const wantYes = derived === "yes" || /\byes\b|true/.test(target);
+  const wantNo = derived === "no" || /\bno\b|false/.test(target);
+  for (const btn of ashbyYesNoButtons(yesno)) {
     const t = normalizeText(btn.textContent || "");
-    const active = btn.className.includes("_active") || btn.getAttribute("aria-pressed") === "true";
-    if (!active) continue;
+    if (!isAshbyYesNoButtonActive(btn)) continue;
     if (wantYes && t === "yes") return true;
     if (wantNo && t === "no") return true;
     if (target === t) return true;
+    if (!wantYes && !wantNo) return true;
   }
   return false;
 }
@@ -1323,17 +1381,28 @@ function isAshbyBooleanFilledForAnswer(block: HTMLElement, answer: string): bool
 function isAshbyRadioFilledForAnswer(
   groupInputs: HTMLInputElement[],
   answer: string,
-  _questionLabel?: string,
+  questionLabel?: string,
   element?: HTMLElement
 ): boolean {
   const cleaned = cleanAshbyAnswer(answer);
-  for (const input of groupInputs) {
-    if (!isAshbyRadioSelected(input)) continue;
+  const selected = groupInputs.filter((input) => isAshbyRadioSelected(input));
+  for (const input of selected) {
     const label = ashbyOptionLabel(input);
     if (ashbyRadioMatchesAnswer(label, cleaned)) return true;
     if (normalizeText(input.value) === normalizeText(cleaned)) return true;
   }
+  if (selected.length > 0 && groupInputs.length > 0) {
+    const optionLabels = groupInputs.map((input) => ashbyOptionLabel(input));
+    const yesNoOnly = optionLabels.every((opt) => /^(yes|no)$/i.test(opt.trim()));
+    if (yesNoOnly) {
+      const derived = ashbyYesNoFromAnswer(questionLabel || "", cleaned, optionLabels);
+      if (!derived) return true;
+      const active = normalizeText(ashbyOptionLabel(selected[0]));
+      if (derived === active) return true;
+    }
+  }
   if (element && isAshbyBooleanFilledForAnswer(element, cleaned)) return true;
+  if (element && isAshbyBooleanFilled(element)) return true;
   if (isDeclineIntent(cleaned)) {
     const decline = findDeclineRadioOption(groupInputs);
     if (decline && isAshbyRadioSelected(decline)) return true;
@@ -1367,12 +1436,20 @@ function isAshbyCheckboxGroupFilledForAnswer(
 }
 
 function ashbyChoiceNeedsFill(field: BidFormField, answer: string): boolean {
+  if (isAshbyFieldFilledLive(field)) return false;
   if (!answer) return false;
-  if (field.type === "radio" && field.ashbyBoolean && field.element) {
-    return !isAshbyBooleanFilledForAnswer(field.element, answer);
+  if (field.type === "radio" && field.ashbyBoolean) {
+    const block = resolveAshbyChoiceBlock(field) ?? field.element;
+    if (!block) return true;
+    if (isAshbyBooleanFilled(block)) return false;
+    return !isAshbyBooleanFilledForAnswer(block, answer);
   }
   if (field.type === "radio" && !field.ashbyBoolean) {
     const radios = resolveAshbyRadioInputs(field);
+    if (radios.some((input) => isAshbyRadioSelected(input))) {
+      const optionLabels = radios.map((input) => ashbyOptionLabel(input));
+      if (optionLabels.every((opt) => /^(yes|no)$/i.test(opt.trim()))) return false;
+    }
     return !isAshbyRadioFilledForAnswer(radios, answer, field.label, field.element);
   }
   if (field.type === "checkbox") {
@@ -1429,9 +1506,40 @@ function profileValueForLabel(label: string, profile: BidJobProfileInfo): string
   return null;
 }
 
+function isAshbyValueSelectFilled(block: HTMLElement): boolean {
+  if (isCustomSelectFilled(block)) return true;
+  if (isAshbyBooleanFilled(block)) return true;
+  const combo = findAshbyCombobox(block);
+  if (combo?.value?.trim()) return true;
+  const radios = Array.from(block.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+  if (radios.some((r) => isAshbyRadioSelected(r))) return true;
+  const hidden = block.querySelector<HTMLInputElement>('input[type="hidden"]');
+  if (hidden?.value?.trim()) return true;
+  return false;
+}
+
+/** Re-query the live DOM — stale snapshots miss Ashby re-renders after other fields are filled. */
+function isAshbyFieldFilledLive(field: BidFormField): boolean {
+  const block = resolveAshbyChoiceBlock(field) ?? findAshbyFieldBlock(field) ?? field.element;
+  if (block) {
+    if (isAshbyBooleanFilled(block)) return true;
+    const radios = Array.from(block.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+    if (radios.some((r) => isAshbyRadioSelected(r))) return true;
+    const checkboxes = Array.from(
+      block.querySelectorAll<HTMLInputElement>('input[type="checkbox"][name]')
+    );
+    if (checkboxes.length > 1 && checkboxes.some((c) => isAshbyCheckboxSelected(c))) return true;
+    if (field.customSelect || field.type === "select") {
+      if (isAshbyValueSelectFilled(block)) return true;
+    }
+  }
+  return isAshbyFieldFilled(field);
+}
+
 function isAshbyFieldFilled(field: BidFormField): boolean {
-  if (field.type === "radio" && field.ashbyBoolean && field.element) {
-    return isAshbyBooleanFilled(field.element);
+  if (field.type === "radio" && field.ashbyBoolean) {
+    const block = resolveAshbyChoiceBlock(field) ?? field.element;
+    if (block) return isAshbyBooleanFilled(block);
   }
   if (field.type === "radio") {
     const radios = resolveAshbyRadioInputs(field);
@@ -1445,7 +1553,8 @@ function isAshbyFieldFilled(field: BidFormField): boolean {
     return isAshbyOptionSelected(field.input);
   }
   if (field.customSelect && field.element) {
-    return isCustomSelectFilled(field.element);
+    const block = findAshbyFieldBlock(field) ?? field.element;
+    return isAshbyValueSelectFilled(block);
   }
   if (field.ashbyAsyncListSelect || field.ashbyLocation) {
     const block = findAshbyFieldBlock(field);
@@ -1467,6 +1576,30 @@ function isAshbyFieldFilled(field: BidFormField): boolean {
     return !!control.value?.trim();
   }
   return false;
+}
+
+function reconcileAshbyUnanswered(
+  answers: Record<string, string>,
+  profileInfo: BidJobProfileInfo
+): BidFillResult["unanswered"] {
+  const result: BidFillResult["unanswered"] = [];
+  const seen = new Set<string>();
+  for (const field of collectAshbyFormFields()) {
+    if (field.type === "file" || !field.required) continue;
+    if (isAshbyFieldFilledLive(field)) continue;
+    const answer =
+      ashbyAnswerForField(field, answers) || profileValueForLabel(field.label, profileInfo) || "";
+    if (field.type === "radio" || field.type === "checkbox" || field.customSelect) {
+      if (!answer || ashbyChoiceNeedsFill(field, answer)) {
+        pushAshbyUnanswered(result, field, seen);
+      }
+      continue;
+    }
+    if (!answer || !isAshbyFieldFilled(field)) {
+      pushAshbyUnanswered(result, field, seen);
+    }
+  }
+  return result;
 }
 
 function pushAshbyUnanswered(
@@ -1628,7 +1761,7 @@ export async function fillAshbyBidForm(params: {
     if (field.type === "file") continue;
     if (!field.required && !fromAnswers) continue;
 
-    if (field.type === "radio" && field.ashbyBoolean && field.element) {
+    if (field.type === "radio" && field.ashbyBoolean) {
       const blocks = getAshbyFieldBlocksForFill(field);
       let filled = false;
       if (fromAnswers && blocks.length > 0) {
@@ -1637,7 +1770,7 @@ export async function fillAshbyBidForm(params: {
           filled = blocks.every((block) => isAshbyBooleanFilledForAnswer(block, fromAnswers));
         }
       }
-      if (filled) filledCount++;
+      if (filled || isAshbyFieldFilledLive(field)) filledCount++;
       else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
       continue;
     }
@@ -1651,7 +1784,7 @@ export async function fillAshbyBidForm(params: {
           filled = isAshbyRadioFilledForAnswer(radios, fromAnswers, field.label, field.element);
         }
       }
-      if (filled) filledCount++;
+      if (filled || isAshbyFieldFilledLive(field)) filledCount++;
       else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
       continue;
     }
@@ -1690,6 +1823,7 @@ export async function fillAshbyBidForm(params: {
     if (field.customSelect && field.element) {
       const block = findAshbyFieldBlock(field) ?? field.element;
       if (fromAnswers && (await setCustomSelectValue(block, fromAnswers))) filledCount++;
+      else if (isAshbyFieldFilledLive(field)) filledCount++;
       else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
       continue;
     }
@@ -1725,21 +1859,9 @@ export async function fillAshbyBidForm(params: {
   if (fillMode === "answers") {
     await sleep(400);
     filledCount += await retryAshbyAnswerFields(fields, answers, profileInfo);
-    for (const field of fields) {
-      if (field.type === "file" || !field.required) continue;
-      const answer =
-        ashbyAnswerForField(field, answers) || profileValueForLabel(field.label, profileInfo) || "";
-      if (!answer) continue;
-      if (field.type === "radio" || field.type === "checkbox") {
-        if (ashbyChoiceNeedsFill(field, answer)) {
-          pushAshbyUnanswered(unanswered, field, unansweredKeys);
-        }
-        continue;
-      }
-      if (!isAshbyFieldFilled(field)) {
-        pushAshbyUnanswered(unanswered, field, unansweredKeys);
-      }
-    }
+    unanswered.length = 0;
+    unansweredKeys.clear();
+    unanswered.push(...reconcileAshbyUnanswered(answers, profileInfo));
   }
 
   let submitted = false;

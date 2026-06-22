@@ -940,7 +940,9 @@ export function isVisaSponsorshipQuestionLabel(label: string): boolean {
   return (
     /require.*sponsor|commence.*sponsor|immigration case|employment based visa|h ?1 ?b/.test(
       key
-    ) || (key.includes("sponsor") && key.includes("future"))
+    ) ||
+    (key.includes("sponsor") && key.includes("future")) ||
+    (key.includes("require") && key.includes("visa") && key.includes("sponsor"))
   );
 }
 
