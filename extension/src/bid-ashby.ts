@@ -30,6 +30,11 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Delay between keystrokes when typing into Ashby text fields (mimics manual entry). */
+const ASHBY_CHAR_TYPE_MS = 16;
+/** Pause after each field so React state can settle before the next field. */
+const ASHBY_FIELD_SETTLE_MS = 300;
+
 function normalizeText(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, " ");
 }
@@ -1292,6 +1297,54 @@ function setAshbyInputValue(
   input.blur();
 }
 
+/** Type into Ashby text/textarea one character at a time so React records the value. */
+async function typeAshbyInputValue(
+  input: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+  maxLength?: number
+): Promise<void> {
+  const text = truncateAshbyValue(value, maxLength ?? ashbyInputMaxLength(input));
+  input.scrollIntoView({ block: "nearest", behavior: "instant" });
+  input.focus({ preventScroll: true });
+  input.click();
+  await sleep(80);
+
+  setReactInputValue(input, "");
+  input.dispatchEvent(
+    new InputEvent("input", { bubbles: true, cancelable: true, inputType: "deleteContentBackward" })
+  );
+  await sleep(40);
+
+  for (const char of text) {
+    const next = `${input.value}${char}`;
+    setReactInputValue(input, next);
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: char, bubbles: true, cancelable: true })
+    );
+    input.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: char,
+      })
+    );
+    input.dispatchEvent(
+      new KeyboardEvent("keyup", { key: char, bubbles: true, cancelable: true })
+    );
+    await sleep(ASHBY_CHAR_TYPE_MS);
+  }
+
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  input.blur();
+  await sleep(60);
+}
+
+async function settleAfterAshbyField(block?: HTMLElement | null): Promise<void> {
+  block?.scrollIntoView({ block: "nearest", behavior: "instant" });
+  await sleep(ASHBY_FIELD_SETTLE_MS);
+}
+
 async function uploadAshbyResume(input: HTMLInputElement, pdfBytes: ArrayBuffer): Promise<void> {
   const file = new File([pdfBytes], "resume.pdf", { type: "application/pdf" });
   const dt = new DataTransfer();
@@ -1770,6 +1823,7 @@ async function retryAshbyAnswerFields(
 
     if (field.type === "radio" && field.ashbyBoolean && block) {
       if (setAshbyBooleanFromAnswer(block, value)) filledCount++;
+      await settleAfterAshbyField(block);
       continue;
     }
     if (field.type === "radio" && !field.ashbyBoolean) {
@@ -1777,6 +1831,7 @@ async function retryAshbyAnswerFields(
       if (await setAshbyRadioFromAnswer(radios, value, field.label, field.element, clickOpts)) {
         filledCount++;
       }
+      await settleAfterAshbyField(block);
       continue;
     }
     if (field.type === "checkbox" && field.input instanceof HTMLInputElement) {
@@ -1786,16 +1841,19 @@ async function retryAshbyAnswerFields(
       } else if (setAshbyCheckboxFromAnswer(field.input, value, field.options)) {
         filledCount++;
       }
+      await settleAfterAshbyField(block);
       continue;
     }
     if (shouldUseAshbyAsyncListFill(field, block)) {
       if (await fillAshbyAsyncListSelect(block, value, ashbyFieldIsLocation(field, block))) {
         filledCount++;
       }
+      await settleAfterAshbyField(block);
       continue;
     }
     if (field.customSelect && block) {
       if (fromAnswers && (await setCustomSelectValue(block, fromAnswers))) filledCount++;
+      await settleAfterAshbyField(block);
       continue;
     }
     if (field.type === "select" && !field.customSelect) {
@@ -1804,12 +1862,14 @@ async function retryAshbyAnswerFields(
         setAshbyInputValue(control, fromAnswers);
         if (isAshbyFieldFilled(field)) filledCount++;
       }
+      await settleAfterAshbyField(block);
       continue;
     }
     const control = resolveAshbyControl(field);
-    if (control) {
-      setAshbyInputValue(control, value, field.maxLength);
+    if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) {
+      await typeAshbyInputValue(control, value, field.maxLength);
       if (isAshbyFieldFilled(field)) filledCount++;
+      await settleAfterAshbyField(block);
     }
   }
   return filledCount;
@@ -1868,6 +1928,7 @@ export async function fillAshbyBidForm(params: {
       if (field.type === "file" && pdfBytes && pdfFilename && field.input instanceof HTMLInputElement) {
         await uploadAshbyResume(field.input, pdfBytes);
         filledCount++;
+        await sleep(2000);
       }
       continue;
     }
@@ -1875,6 +1936,9 @@ export async function fillAshbyBidForm(params: {
     if (fillMode !== "answers") continue;
     if (field.type === "file") continue;
     if (!field.required && !fromAnswers) continue;
+
+    const fieldBlock =
+      resolveAshbyChoiceBlock(field) ?? findAshbyFieldBlock(field) ?? field.element;
 
     if (field.type === "radio" && field.ashbyBoolean) {
       const blocks = getAshbyFieldBlocksForFill(field);
@@ -1887,6 +1951,7 @@ export async function fillAshbyBidForm(params: {
       }
       if (filled || isAshbyFieldFilledLive(field)) filledCount++;
       else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
+      await settleAfterAshbyField(fieldBlock);
       continue;
     }
 
@@ -1901,6 +1966,7 @@ export async function fillAshbyBidForm(params: {
       }
       if (filled || isAshbyFieldFilledLive(field)) filledCount++;
       else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
+      await settleAfterAshbyField(fieldBlock);
       continue;
     }
 
@@ -1921,6 +1987,7 @@ export async function fillAshbyBidForm(params: {
       } else if (field.required || fromAnswers) {
         pushAshbyUnanswered(unanswered, field, unansweredKeys);
       }
+      await settleAfterAshbyField(fieldBlock);
       continue;
     }
 
@@ -1932,6 +1999,7 @@ export async function fillAshbyBidForm(params: {
       } else if (field.required || fromAnswers) {
         pushAshbyUnanswered(unanswered, field, unansweredKeys);
       }
+      await settleAfterAshbyField(block);
       continue;
     }
 
@@ -1940,6 +2008,7 @@ export async function fillAshbyBidForm(params: {
       if (fromAnswers && (await setCustomSelectValue(block, fromAnswers))) filledCount++;
       else if (isAshbyFieldFilledLive(field)) filledCount++;
       else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
+      await settleAfterAshbyField(block);
       continue;
     }
 
@@ -1951,6 +2020,7 @@ export async function fillAshbyBidForm(params: {
       }
       if (isAshbyFieldFilled(field)) filledCount++;
       else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
+      await settleAfterAshbyField(fieldBlock);
       continue;
     }
 
@@ -1965,10 +2035,15 @@ export async function fillAshbyBidForm(params: {
       if (field.required) pushAshbyUnanswered(unanswered, field, unansweredKeys);
       continue;
     }
-    setAshbyInputValue(control, value, field.maxLength);
+    if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) {
+      await typeAshbyInputValue(control, value, field.maxLength);
+    } else if (control instanceof HTMLSelectElement) {
+      setAshbyInputValue(control, value, field.maxLength);
+    }
     field.input = control;
     if (isAshbyFieldFilled(field)) filledCount++;
     else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
+    await settleAfterAshbyField(fieldBlock);
   }
 
   if (fillMode === "answers") {
