@@ -2,7 +2,6 @@ import {
   deleteBidJobApi,
   fetchBidJobPdf,
   fetchBidJobs,
-  lookupAnswerBank,
   parseBidJobLimit,
   updateBidJobStatusApi,
   type BidJob,
@@ -14,11 +13,6 @@ import {
   waitForQaAnswer,
 } from "./qa-api";
 import {
-  isPersonalQuestion,
-  profileTextAnswerFromJob,
-  profileChoiceIntent,
-  personalAnswerIntent,
-  matchPersonalAnswerToOptions,
   mapFreeformAnswerToChoiceOptions,
   isGreenhouseAsyncLocationLabel,
 } from "./answer-bank-classify";
@@ -101,43 +95,16 @@ function isChoiceField(field: { type: string; options?: string[] }): boolean {
   );
 }
 
-function preferredHintForField(
-  label: string,
-  profile: Record<string, unknown> | null
-): string | null {
-  return profileChoiceIntent(label, profile) || personalAnswerIntent(label);
-}
-
 function resolveFieldWithoutGpt(
-  field: {
+  _field: {
     label: string;
     key: string;
     type: string;
     options?: string[];
   },
-  profile: Record<string, unknown> | null
+  _profile: Record<string, unknown> | null
 ): string | null {
-  const profileAns = profileTextAnswerFromJob(field.label, profile);
-  if (profileAns && !isChoiceField(field)) return profileAns;
-
-  const matched = matchPersonalAnswerToOptions(field.label, field.options);
-  if (matched) return matched;
-
-  if (isChoiceField(field) && profileAns) {
-    const mapped = mapFreeformAnswerToChoiceOptions(field.label, profileAns, field.options);
-    if (mapped) return mapped;
-  }
-
-  if (profileAns && isChoiceField(field)) {
-    const fromOptions = matchPersonalAnswerToOptions(field.label, [
-      profileAns,
-      ...(field.options ?? []),
-    ]);
-    if (fromOptions) return fromOptions;
-    return profileAns;
-  }
-
-  return personalAnswerIntent(field.label);
+  return null;
 }
 
 function truncateAnswer(value: string, maxLength?: number): string {
@@ -153,6 +120,8 @@ function storeAnswer(
   const trimmed = truncateAnswer(value.trim(), field.maxLength);
   const matchLabel = questionLabelForMatch(field.label);
   answers[field.key] = trimmed;
+  const bareKey = field.key.replace(/^gh-/, "");
+  if (bareKey) answers[bareKey] = trimmed;
   answers[field.label.toLowerCase()] = trimmed;
   answers[normalizeQuestionKey(field.label)] = trimmed;
   answers[normalizeQuestionKey(matchLabel)] = trimmed;
@@ -172,6 +141,18 @@ function gptScopeForPlatform(
   return getBidPlatformStrategy(platform).gptScope;
 }
 
+function isGreenhouseRemixEmbedUrl(url: string): boolean {
+  try {
+    return /\/embed\/job_app\b/i.test(new URL(url).pathname);
+  } catch {
+    return /\/embed\/job_app\b/i.test(url);
+  }
+}
+
+function isGreenhouseCustomQuestionKey(keyOrId: string): boolean {
+  return /^question_/i.test(keyOrId.replace(/^gh-/, ""));
+}
+
 function shouldResolveField(
   field: {
     label: string;
@@ -180,12 +161,22 @@ function shouldResolveField(
     required?: boolean;
   },
   platform: BidPlatform,
-  useChatGpt = false
+  useChatGpt = false,
+  opts?: { greenhouseRemixEmbed?: boolean }
 ): boolean {
   if (field.type === "file") return false;
   if (useChatGpt) {
     if (platform === "rippling") return field.required === true;
     if (platform === "workable") return field.required === true;
+    if (platform === "greenhouse" && opts?.greenhouseRemixEmbed) {
+      if (!field.required) return false;
+      if (isDirectProfileFieldLabel(field.label)) return false;
+      const bareKey = field.key.replace(/^gh-/, "");
+      if (/^(first_name|last_name|preferred_name|email|phone|resume|resume_text)$/i.test(bareKey)) {
+        return false;
+      }
+      return true;
+    }
     return field.required === true;
   }
   if (platform === "rippling") return field.required === true;
@@ -193,6 +184,15 @@ function shouldResolveField(
   const scope = gptScopeForPlatform(platform);
   if (scope === "all_non_profile") return true;
   if (!field.required) return false;
+  // Remix embed: GPT for application questions only — profile fields filled from profile pass.
+  if (platform === "greenhouse" && opts?.greenhouseRemixEmbed) {
+    if (isDirectProfileFieldLabel(field.label)) return false;
+    const bareKey = field.key.replace(/^gh-/, "");
+    if (/^(first_name|last_name|preferred_name|email|phone|resume|resume_text)$/i.test(bareKey)) {
+      return false;
+    }
+    return true;
+  }
   // Standard name/email/phone/resume fields — filled from profile, not GPT.
   // Application questions that mention phone/email (e.g. SMS consent) still go to GPT.
   if (isDirectProfileFieldLabel(field.label)) return false;
@@ -214,6 +214,19 @@ function dedupeScanFields<
   return Array.from(byKey.values());
 }
 
+/** One GPT prompt entry per unique question label (DOM + remix loader can surface the same question twice). */
+function dedupeFieldsByQuestionLabel<T extends { label: string; key: string }>(fields: T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const field of fields) {
+    const norm = normalizeQuestionKey(questionLabelForMatch(field.label));
+    if (norm && seen.has(norm)) continue;
+    if (norm) seen.add(norm);
+    out.push(field);
+  }
+  return out;
+}
+
 async function resolveBatchQuestionAnswers(
   job: BidJob,
   fields: {
@@ -226,14 +239,26 @@ async function resolveBatchQuestionAnswers(
     maxLength?: number;
   }[],
   useChatGpt: boolean,
-  promptConditions?: string
-): Promise<Record<string, string>> {
+  promptConditions?: string,
+  opts?: { greenhouseRemixEmbed?: boolean }
+): Promise<{
+  answers: Record<string, string>;
+  gptQuestionLabels: string[];
+  meta: {
+    waitedForGpt: boolean;
+    earlyReturnReason?: "useChatGpt_disabled" | "no_pending_questions";
+    pendingCount: number;
+    parsedKeyCount: number;
+    qaJobId?: string;
+  };
+}> {
   const answers: Record<string, string> = {};
   const uniqueFields = dedupeScanFields(fields);
   const platform = job.platform;
+  const resolveOpts = { greenhouseRemixEmbed: opts?.greenhouseRemixEmbed };
 
   for (const field of uniqueFields) {
-    if (!shouldResolveField(field, platform, useChatGpt)) continue;
+    if (!shouldResolveField(field, platform, useChatGpt, resolveOpts)) continue;
 
     if (!useChatGpt) {
       const profileBacked = resolveFieldWithoutGpt(field, job.profile);
@@ -246,30 +271,41 @@ async function resolveBatchQuestionAnswers(
         continue;
       }
 
-      if (isPersonalQuestion(field.label)) {
-        const bank = await lookupAnswerBank(field.label, job.profileId);
-        if (bank.found && bank.answer) {
-          const normalized = isChoiceField(field)
-            ? mapFreeformAnswerToChoiceOptions(field.label, bank.answer, field.options) ??
-              bank.answer
-            : bank.answer;
-          storeAnswer(answers, field, normalized);
-          continue;
-        }
-      }
-
       const resolved = resolveFieldWithoutGpt(field, job.profile);
       if (resolved) storeAnswer(answers, field, resolved);
     }
   }
 
-  const pending = uniqueFields.filter(
-    (field) =>
-      shouldResolveField(field, platform, useChatGpt) &&
-      !answers[field.key] &&
-      !answers[normalizeQuestionKey(field.label)]
+  const pending = dedupeFieldsByQuestionLabel(
+    uniqueFields.filter(
+      (field) =>
+        shouldResolveField(field, platform, useChatGpt, resolveOpts) &&
+        !answers[field.key] &&
+        !answers[normalizeQuestionKey(field.label)]
+    )
   );
-  if (pending.length === 0 || !useChatGpt) return answers;
+  if (pending.length === 0 || !useChatGpt) {
+    console.log("[Udung BG] resolveBatchQuestionAnswers early return", {
+      useChatGpt,
+      pendingCount: pending.length,
+      answerKeyCount: Object.keys(answers).length,
+      reason: !useChatGpt ? "useChatGpt_disabled" : "no_pending_questions",
+      pendingLabels: pending.slice(0, 8).map((f) => ({
+        key: f.key,
+        label: f.label.slice(0, 70),
+      })),
+    });
+    return {
+      answers,
+      gptQuestionLabels: pending.map((field) => field.label),
+      meta: {
+        waitedForGpt: false,
+        earlyReturnReason: !useChatGpt ? "useChatGpt_disabled" : "no_pending_questions",
+        pendingCount: pending.length,
+        parsedKeyCount: 0,
+      },
+    };
+  }
 
   const prompt = buildBatchQuestionsJsonPrompt({
     questions: pending.map((field) => ({
@@ -277,7 +313,6 @@ async function resolveBatchQuestionAnswers(
       type: field.type,
       options: field.options,
       choiceMode: field.choiceMode,
-      preferredAnswer: preferredHintForField(field.label, job.profile) ?? undefined,
       maxLength: field.maxLength,
     })),
     company: job.company,
@@ -303,12 +338,63 @@ async function resolveBatchQuestionAnswers(
     },
   });
 
+  console.log("[Udung BG] waiting for GPT QA job", {
+    qaJobId: qaJob.id,
+    pendingCount: pending.length,
+    pendingLabels: pending.map((f) => f.label.slice(0, 70)),
+  });
+
   const answered = await waitForQaAnswer(qaJob.id, { timeoutMs: 240000 });
   const raw = answered.rawChatGptResponse || answered.answer || "";
   const questionLabels = pending.map((field) => field.label);
   const batchAnswers = parseBatchQaJsonResponse(raw, { questionLabels });
-  const gptFields = fields.filter((field) => shouldResolveField(field, platform, useChatGpt));
-  Object.assign(answers, applyBatchAnswersToFields(gptFields, batchAnswers, answers));
+
+  console.log("[Udung BG] GPT raw response from QA job", {
+    qaJobId: qaJob.id,
+    status: answered.status,
+    rawLength: raw.length,
+    usedRawChatGptResponse: Boolean(answered.rawChatGptResponse?.trim()),
+    answerFieldLength: answered.answer?.length ?? 0,
+    rawPreview: raw.slice(0, 800),
+    parsedKeyCount: Object.keys(batchAnswers).length,
+    parsedEntries: Object.entries(batchAnswers).map(([key, value]) => ({
+      key: key.slice(0, 80),
+      answer: value.slice(0, 80),
+    })),
+  });
+  for (const [key, value] of Object.entries(batchAnswers)) {
+    const trimmed = value?.trim();
+    if (trimmed) answers[key] = trimmed;
+  }
+  const gptFields = uniqueFields.filter((field) =>
+    shouldResolveField(field, platform, useChatGpt, resolveOpts)
+  );
+  // Map batch JSON using the same field order/indexes sent to GPT (`pending`).
+  Object.assign(answers, applyBatchAnswersToFields(pending, batchAnswers, answers));
+
+  for (const [index, field] of pending.entries()) {
+    const ans =
+      findBatchAnswerForLabel(batchAnswers, field.label, { index, questionLabels }) ??
+      batchAnswers[String(index + 1)]?.trim() ??
+      batchAnswers[String(index)]?.trim();
+    if (ans) storeAnswer(answers, field, ans);
+  }
+
+  for (const field of uniqueFields) {
+    if (answers[field.key]?.trim()) continue;
+    const pendingIndex = pending.findIndex(
+      (p) => p.key === field.key || normalizeQuestionKey(p.label) === normalizeQuestionKey(field.label)
+    );
+    if (pendingIndex < 0) continue;
+    const ans =
+      answers[String(pendingIndex + 1)]?.trim() ??
+      answers[String(pendingIndex)]?.trim() ??
+      findBatchAnswerForLabel(batchAnswers, field.label, {
+        index: pendingIndex,
+        questionLabels,
+      });
+    if (ans) storeAnswer(answers, field, ans);
+  }
 
   for (const field of gptFields) {
     if (answers[field.key]) continue;
@@ -322,7 +408,187 @@ async function resolveBatchQuestionAnswers(
     if (ans) storeAnswer(answers, field, ans);
   }
 
-  return answers;
+  // Map every GPT label key onto scan field keys (handles label-key JSON from ChatGPT).
+  for (const field of uniqueFields) {
+    if (answers[field.key]?.trim()) continue;
+    if (!shouldResolveField(field, platform, useChatGpt, resolveOpts)) continue;
+    const pendingIndex = pending.findIndex(
+      (p) =>
+        p.key === field.key ||
+        normalizeQuestionKey(p.label) === normalizeQuestionKey(field.label)
+    );
+    const ans =
+      findBatchAnswerForLabel(batchAnswers, field.label, {
+        index: pendingIndex >= 0 ? pendingIndex : undefined,
+        questionLabels,
+      }) ??
+      findBatchAnswerForLabel(answers, field.label, {
+        index: pendingIndex >= 0 ? pendingIndex : undefined,
+        questionLabels,
+      });
+    if (ans) storeAnswer(answers, field, ans);
+  }
+
+  const fieldMapping = pending.map((field) => ({
+    key: field.key,
+    label: field.label.slice(0, 70),
+    mappedAnswer: answers[field.key]?.slice(0, 80) || "",
+    fromBatch: findBatchAnswerForLabel(batchAnswers, field.label, {
+      questionLabels,
+    })?.slice(0, 80),
+  }));
+
+  console.log("[Udung BG] GPT answers mapped", {
+    batchKeyCount: Object.keys(batchAnswers).length,
+    answerKeyCount: Object.keys(answers).length,
+    pendingCount: pending.length,
+    fieldMapping,
+    sampleFieldKeys: uniqueFields
+      .filter((f) => answers[f.key]?.trim())
+      .slice(0, 8)
+      .map((f) => ({ key: f.key, answer: answers[f.key]?.slice(0, 40) })),
+  });
+
+  return {
+    answers,
+    gptQuestionLabels: pending.map((field) => field.label),
+    meta: {
+      waitedForGpt: true,
+      pendingCount: pending.length,
+      parsedKeyCount: Object.keys(batchAnswers).length,
+      qaJobId: qaJob.id,
+    },
+  };
+}
+
+function attachResolvedAnswersToScanFields<
+  T extends {
+    key: string;
+    label: string;
+    type?: string;
+    required?: boolean;
+    options?: string[];
+    choiceMode?: "single" | "multi" | "dropdown";
+    maxLength?: number;
+  }
+>(
+  fields: T[],
+  answers: Record<string, string>,
+  gptQuestionLabels: string[]
+): Array<T & { resolvedAnswer?: string }> {
+  const pendingIndexForField = (field: T): number => {
+    if (!gptQuestionLabels.length) return -1;
+    const snapNorm = normalizeQuestionKey(questionLabelForMatch(field.label));
+    const exact = gptQuestionLabels.findIndex(
+      (label) =>
+        normalizeQuestionKey(questionLabelForMatch(label)) === snapNorm
+    );
+    if (exact >= 0) return exact;
+
+    if (snapNorm.includes("sponsor") || snapNorm.includes("immigration") || snapNorm.includes("h1b")) {
+      const idx = gptQuestionLabels.findIndex((label) => {
+        const ln = normalizeQuestionKey(questionLabelForMatch(label));
+        return ln.includes("sponsor") || ln.includes("immigration") || ln.includes("h1b");
+      });
+      if (idx >= 0) return idx;
+    }
+
+    if (
+      snapNorm.includes("learn") &&
+      (snapNorm.includes("opportun") || snapNorm.includes("hear") || snapNorm.includes("find"))
+    ) {
+      const idx = gptQuestionLabels.findIndex((label) => {
+        const ln = normalizeQuestionKey(questionLabelForMatch(label));
+        return (
+          ln.includes("how did you learn") ||
+          ln.includes("how did you hear") ||
+          (ln.includes("learn") && ln.includes("opportun"))
+        );
+      });
+      if (idx >= 0) return idx;
+    }
+
+    let bestIdx = -1;
+    let bestScore = 0;
+    for (let i = 0; i < gptQuestionLabels.length; i++) {
+      const ln = normalizeQuestionKey(questionLabelForMatch(gptQuestionLabels[i]));
+      if (!ln) continue;
+      if (ln === snapNorm || ln.includes(snapNorm) || snapNorm.includes(ln)) {
+        const score = Math.min(ln.length, snapNorm.length);
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+    }
+    return bestIdx;
+  };
+
+  return fields.map((field) => {
+    const bareKey = field.key.replace(/^gh-/, "");
+    let resolved =
+      answers[field.key]?.trim() ||
+      (bareKey ? answers[bareKey]?.trim() : "") ||
+      "";
+
+    const pendingIndex = pendingIndexForField(field);
+    if (!resolved && pendingIndex >= 0) {
+      resolved =
+        findBatchAnswerForLabel(answers, field.label, {
+          index: pendingIndex,
+          questionLabels: gptQuestionLabels,
+        })?.trim() ||
+        answers[String(pendingIndex + 1)]?.trim() ||
+        answers[String(pendingIndex)]?.trim() ||
+        "";
+    }
+
+    if (!resolved) {
+      resolved = findBatchAnswerForLabel(answers, field.label)?.trim() || "";
+    }
+
+    if (!resolved && gptQuestionLabels.length) {
+      resolved =
+        findBatchAnswerForLabel(answers, field.label, {
+          questionLabels: gptQuestionLabels,
+        })?.trim() || "";
+    }
+
+    if (!resolved && pendingIndex >= 0 && gptQuestionLabels[pendingIndex]) {
+      const labelAnswer =
+        answers[gptQuestionLabels[pendingIndex].toLowerCase()]?.trim() ||
+        answers[normalizeQuestionKey(gptQuestionLabels[pendingIndex])]?.trim();
+      if (labelAnswer) resolved = labelAnswer;
+    }
+
+    if (!resolved && (field.type === "select" || field.options?.length)) {
+      const core = normalizeQuestionKey(questionLabelForMatch(field.label));
+      if (core.includes("sponsor") || core.includes("immigration") || core.includes("h1b")) {
+        for (const [rawKey, value] of Object.entries(answers)) {
+          const v = value.trim();
+          if (!v || rawKey === "country" || rawKey === "gh-country") continue;
+          const mapped = mapFreeformAnswerToChoiceOptions(field.label, v, field.options ?? ["Yes", "No"]);
+          if (mapped) {
+            resolved = mapped;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!resolved) return field;
+
+    if (field.type === "select" || field.options?.length) {
+      const mapped = mapFreeformAnswerToChoiceOptions(
+        field.label,
+        resolved,
+        field.options ?? ["Yes", "No"]
+      );
+      if (mapped) resolved = mapped;
+    }
+
+    return { ...field, resolvedAnswer: resolved };
+  });
 }
 
 function formatLoadedPdfLog(name: string, bytes: number): string {
@@ -386,8 +652,7 @@ async function applySingleJob(
       job.pdfFilename?.trim() || job.filename.replace(/\.json$/i, ".pdf");
     pdfLog = formatLoadedPdfLog(loadedPdfName, pdfBytes.byteLength);
 
-    status("Scanning application form...");
-    const scanRes = await sendTabMessage<{
+    type ScanBidFormResult = {
       ok?: boolean;
       fields?: {
         label: string;
@@ -398,56 +663,188 @@ async function applySingleJob(
         choiceMode?: "single" | "multi" | "dropdown";
         maxLength?: number;
       }[];
+      greenhouseRemixEmbed?: boolean;
       error?: string;
-    }>(tab.id, {
-      action: "scanBidForm",
-      platform: job.platform,
-    });
+    };
+
+    const remixEmbedUpfront =
+      job.platform === "greenhouse" && isGreenhouseRemixEmbedUrl(job.link);
+
+    let scanRes: ScanBidFormResult;
+
+    if (remixEmbedUpfront) {
+      status("Preparing application form...");
+      const prep = await sendTabMessage<{
+        ok?: boolean;
+        error?: string;
+        formReady?: boolean;
+      }>(tab.id, {
+        action: "prepareBidPage",
+        platform: job.platform,
+      });
+      if (!prep?.ok) {
+        return finish({
+          status: "failed",
+          error: prep?.error || "Could not reach application form",
+        });
+      }
+
+      status("Uploading resume...");
+      const profileFillRes = await sendTabMessage<{
+        ok?: boolean;
+        filledCount?: number;
+        error?: string;
+      }>(tab.id, {
+        action: "fillBidForm",
+        platform: job.platform,
+        profileInfo: job.profileInfo,
+        resumeProfile: job.profile,
+        answers: {},
+        pdfBytes: Array.from(new Uint8Array(pdfBytes)),
+        pdfFilename: "resume.pdf",
+        autoSubmit: false,
+        fillMode: "profile",
+        greenhouseRemixEmbed: true,
+      });
+
+      if (!profileFillRes?.ok) {
+        const err = profileFillRes?.error || "Failed to fill profile/resume";
+        await updateBidJobStatusApi(job.runFolder, job.filename, "failed", err);
+        return finish({ status: "failed", error: err });
+      }
+
+      status("Scanning application form...");
+      await sleep(800);
+      scanRes = await sendTabMessage<ScanBidFormResult>(tab.id, {
+        action: "scanBidForm",
+        platform: job.platform,
+      });
+    } else {
+      status("Scanning application form...");
+      scanRes = await sendTabMessage<ScanBidFormResult>(tab.id, {
+        action: "scanBidForm",
+        platform: job.platform,
+      });
+
+      if (!scanRes?.ok || !scanRes.fields?.length) {
+        return finish({
+          status: "failed",
+          error: scanRes?.error || "Could not scan application form",
+        });
+      }
+
+      status("Uploading resume...");
+      const profileFillRes = await sendTabMessage<{
+        ok?: boolean;
+        filledCount?: number;
+        error?: string;
+      }>(tab.id, {
+        action: "fillBidForm",
+        platform: job.platform,
+        profileInfo: job.profileInfo,
+        resumeProfile: job.profile,
+        answers: {},
+        pdfBytes: Array.from(new Uint8Array(pdfBytes)),
+        pdfFilename: "resume.pdf",
+        autoSubmit: false,
+        fillMode: "profile",
+        greenhouseRemixEmbed: scanRes.greenhouseRemixEmbed === true,
+      });
+
+      if (!profileFillRes?.ok) {
+        const err = profileFillRes?.error || "Failed to fill profile/resume";
+        await updateBidJobStatusApi(job.runFolder, job.filename, "failed", err);
+        return finish({ status: "failed", error: err });
+      }
+    }
 
     if (!scanRes?.ok || !scanRes.fields?.length) {
       return finish({ status: "failed", error: scanRes?.error || "Could not scan application form" });
     }
 
-    status("Uploading resume...");
-    const profileFillRes = await sendTabMessage<{
-      ok?: boolean;
-      filledCount?: number;
-      error?: string;
-    }>(tab.id, {
-      action: "fillBidForm",
-      platform: job.platform,
-      profileInfo: job.profileInfo,
-      resumeProfile: job.profile,
-      answers: {},
-      pdfBytes: Array.from(new Uint8Array(pdfBytes)),
-      pdfFilename: "resume.pdf",
-      autoSubmit: false,
-      fillMode: "profile",
-    });
-
-    if (!profileFillRes?.ok) {
-      const err = profileFillRes?.error || "Failed to fill profile/resume";
-      await updateBidJobStatusApi(job.runFolder, job.filename, "failed", err);
-      return finish({ status: "failed", error: err });
-    }
+    const greenhouseRemixEmbed =
+      job.platform === "greenhouse" &&
+      (remixEmbedUpfront || scanRes.greenhouseRemixEmbed === true || isGreenhouseRemixEmbedUrl(job.link));
 
     status(
       options.useChatGpt
         ? "Waiting for ChatGPT answers (ensure worker is running)..."
         : "Filling custom answers..."
     );
-    const answers = await resolveBatchQuestionAnswers(
+    const { answers, gptQuestionLabels, meta: resolveMeta } = await resolveBatchQuestionAnswers(
       job,
       scanRes.fields,
       options.useChatGpt,
-      options.promptConditions
+      options.promptConditions,
+      { greenhouseRemixEmbed }
     );
+
+    const gptResolvableFields = dedupeScanFields(scanRes.fields).filter((field) =>
+      shouldResolveField(field, job.platform, options.useChatGpt, { greenhouseRemixEmbed })
+    );
+    const gptFieldsStillEmpty = gptResolvableFields.filter((field) => !answers[field.key]?.trim());
+    console.log("[Udung BG] answers pass prep", {
+      useChatGpt: options.useChatGpt,
+      greenhouseRemixEmbed,
+      resolveMeta,
+      answerKeyCount: Object.keys(answers).length,
+      gptResolvableCount: gptResolvableFields.length,
+      gptFieldsStillEmpty: gptFieldsStillEmpty.length,
+      sampleLabels: gptFieldsStillEmpty.slice(0, 4).map((f) => f.label.slice(0, 50)),
+    });
+    if (gptFieldsStillEmpty.length > 0 && Object.keys(answers).length === 0) {
+      let err: string;
+      if (!options.useChatGpt || resolveMeta.earlyReturnReason === "useChatGpt_disabled") {
+        err =
+          'No answers for application questions — enable "Use ChatGPT" in the bid panel or answer them manually.';
+      } else if (resolveMeta.earlyReturnReason === "no_pending_questions") {
+        err =
+          "No application questions were queued for ChatGPT (form scan may be incomplete). Wait for the full form to load, then re-run the bid.";
+      } else if (resolveMeta.waitedForGpt && resolveMeta.parsedKeyCount === 0) {
+        err =
+          "ChatGPT responded but the answer JSON could not be parsed. Check the service worker console for [Udung BG] GPT raw response, then re-run.";
+      } else if (!resolveMeta.waitedForGpt) {
+        err =
+          "ChatGPT was not consulted for this bid (no pending questions). Re-run after the apply form fully loads.";
+      } else {
+        err =
+          "ChatGPT answers could not be mapped to form fields. Ensure the QA worker is running on chatgpt.com and re-run the bid.";
+      }
+      await updateBidJobStatusApi(job.runFolder, job.filename, "failed", err);
+      return finish({ status: "failed", error: err });
+    }
+
+    const scanFieldsForFill =
+      greenhouseRemixEmbed && scanRes.fields?.length
+        ? attachResolvedAnswersToScanFields(scanRes.fields, answers, gptQuestionLabels)
+        : scanRes.fields;
+
+    console.log("[Udung BG] sending fillBidForm answers pass", {
+      answerKeyCount: Object.keys(answers).length,
+      gptQuestionLabelCount: gptQuestionLabels.length,
+      answerSample: Object.entries(answers)
+        .slice(0, 15)
+        .map(([key, value]) => ({
+          key: key.slice(0, 80),
+          answer: value.slice(0, 80),
+        })),
+      customQuestions:
+        scanFieldsForFill
+          ?.filter((f) => isGreenhouseCustomQuestionKey(f.key))
+          .map((f) => ({
+            key: f.key,
+            label: f.label.slice(0, 70),
+            resolvedAnswer:
+              (f as { resolvedAnswer?: string }).resolvedAnswer?.slice(0, 80) || "",
+            answerByKey: answers[f.key]?.slice(0, 80) || "",
+          })) ?? [],
+    });
 
     status("Filling remaining answers...");
     let fillRes: {
       ok?: boolean;
       filledCount?: number;
-      unanswered?: { label: string }[];
+      unanswered?: { label: string; key?: string }[];
       submitted?: boolean;
       captchaRequired?: boolean;
       submitClicked?: boolean;
@@ -462,7 +859,9 @@ async function applySingleJob(
         answers,
         autoSubmit: options.autoSubmit,
         fillMode: "answers",
-        scanFields: scanRes.fields,
+        scanFields: scanFieldsForFill,
+        greenhouseRemixEmbed,
+        gptQuestionLabels: options.useChatGpt ? gptQuestionLabels : undefined,
       });
     } catch (err) {
       if (options.autoSubmit && isConnectionError(err)) {
@@ -489,8 +888,15 @@ async function applySingleJob(
     }
 
     const unanswered = fillRes.unanswered ?? [];
-    if (unanswered.length > 0) {
-      const err = `Needs manual answers: ${unanswered.map((u) => u.label).slice(0, 3).join(", ")}`;
+    const applicationUnanswered = unanswered.filter(
+      (field) =>
+        !isDirectProfileFieldLabel(field.label) &&
+        ((field.key ? isGreenhouseCustomQuestionKey(field.key) : false) ||
+          /sponsor|immigration|learn about|how did you learn|how did you hear/i.test(field.label))
+    );
+    const reportUnanswered = applicationUnanswered.length ? applicationUnanswered : unanswered;
+    if (reportUnanswered.length > 0) {
+      const err = `Needs manual answers: ${reportUnanswered.map((u) => u.label).slice(0, 3).join(", ")}`;
       await updateBidJobStatusApi(job.runFolder, job.filename, "filled", err);
       return finish({ status: "filled", error: err });
     }

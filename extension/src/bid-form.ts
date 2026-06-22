@@ -828,8 +828,14 @@ export async function fillBidForm(params: {
   scanFields?: Array<{
     key: string;
     label: string;
+    type?: string;
+    required?: boolean;
     options?: string[];
+    maxLength?: number;
+    resolvedAnswer?: string;
   }>;
+  greenhouseRemixEmbed?: boolean;
+  gptQuestionLabels?: string[];
 }): Promise<BidFillResult> {
   const {
     platform,
@@ -842,6 +848,8 @@ export async function fillBidForm(params: {
     skipNavigate,
     fillMode = "all",
     scanFields,
+    greenhouseRemixEmbed,
+    gptQuestionLabels,
   } = params;
 
   if (platform === "lever") {
@@ -870,7 +878,19 @@ export async function fillBidForm(params: {
   }
 
   if (platform === "greenhouse") {
-    return fillGreenhouseBidForm({
+    const { isGreenhouseRemixEmbedForm, fillGreenhouseRemixBidForm } = await import(
+      "./bid-greenhouse-remix"
+    );
+    const remixOnPage = isGreenhouseRemixEmbedForm();
+    const useRemix = remixOnPage || greenhouseRemixEmbed === true;
+    console.log("[Udung] greenhouse fill route", {
+      useRemix,
+      remixOnPage,
+      greenhouseRemixEmbedFlag: greenhouseRemixEmbed === true,
+      fillMode,
+      url: typeof location !== "undefined" ? location.href : "",
+    });
+    const remixParams = {
       profileInfo,
       resumeProfile: resumeProfile ?? null,
       answers,
@@ -880,7 +900,13 @@ export async function fillBidForm(params: {
       skipNavigate,
       fillMode,
       scanFields,
-    });
+      gptQuestionLabels,
+    };
+    if (isGreenhouseRemixEmbedForm() || greenhouseRemixEmbed === true) {
+      return fillGreenhouseRemixBidForm(remixParams);
+    }
+    console.log("[Udung] using classic fillGreenhouseBidForm (not remix embed)");
+    return fillGreenhouseBidForm(remixParams);
   }
 
   if (platform === "rippling") {

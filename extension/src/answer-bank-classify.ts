@@ -4,56 +4,6 @@ export type AnswerBankCategory = "personal" | "technical" | "other";
 
 export function classifyQuestion(label: string): AnswerBankCategory {
   const key = normalizeQuestionKey(label);
-  const personalPatterns = [
-    "authorized to work",
-    "work authorization",
-    "legally authorized",
-    "require sponsorship",
-    "visa sponsorship",
-    "h1b",
-    "salary",
-    "compensation",
-    "expected pay",
-    "desired salary",
-    "start date",
-    "available to start",
-    "how did you hear",
-    "referral",
-    "gender",
-    "sex",
-    "male",
-    "female",
-    "hispanic",
-    "latino",
-    "race",
-    "ethnicity",
-    "veteran",
-    "disability",
-    "pronouns",
-    "date of birth",
-    "citizenship",
-    "security clearance",
-    "willing to relocate",
-    "remote",
-    "hybrid",
-    "years of experience",
-    "phone number",
-    "email address",
-    "full name",
-    "first name",
-    "last name",
-    "address",
-    "city",
-    "state",
-    "zip",
-    "country",
-    "linkedin",
-    "website",
-    "portfolio",
-    "github",
-  ];
-
-  if (personalPatterns.some((p) => key.includes(p))) return "personal";
   if (
     key.includes("describe") ||
     key.includes("explain") ||
@@ -65,60 +15,6 @@ export function classifyQuestion(label: string): AnswerBankCategory {
     return "technical";
   }
   return "other";
-}
-
-export function isPersonalQuestion(label: string): boolean {
-  return classifyQuestion(label) === "personal";
-}
-
-/** Default answers for voluntary EEO / demographic dropdowns (not GPT-generated). */
-export function defaultPersonalAnswer(label: string): string | null {
-  const key = normalizeQuestionKey(label);
-  if (key.includes("gender") || key === "sex") return "Male";
-  if (key.includes("hispanic") || key.includes("latino")) return "Decline to self-identify";
-  if (key.includes("veteran")) return "Not a veteran — or decline / prefer not to answer if available";
-  if (key.includes("disability")) {
-    return "No, I do not have a disability and have not had one in the past";
-  }
-  if (key.includes("race") || key.includes("ethnicity")) return "Decline to self-identify";
-  return null;
-}
-
-/** Profile-aware answers for standard application choice questions (not GPT). */
-export function profileBasedChoiceAnswer(
-  label: string,
-  profile: Record<string, unknown> | null | undefined
-): string | null {
-  const key = normalizeQuestionKey(label);
-  const info = profile?.info as Record<string, string> | undefined;
-  const location = (info?.location || "").trim();
-  const isUS =
-    /united states|\bus\b|, [A-Z]{2}\b|america/i.test(location) ||
-    /,\s*(WA|CA|NY|TX|FL|IL|PA|OH|GA|NC|MI|NJ|VA|MA|AZ|CO|MD|TN|IN|MO|WI|MN|SC|AL|LA|KY|OR|OK|CT|UT|IA|NV|AR|MS|KS|NM|NE|ID|WV|HI|NH|ME|MT|RI|DE|SD|ND|AK|VT|WY|DC)\s*$/i.test(
-      location
-    );
-
-  if (key.includes("located in the united states") || key.includes("currently located in the us")) {
-    return isUS ? "Yes" : "No";
-  }
-  if (
-    (key.includes("work authorization") ||
-      key.includes("authorized to work") ||
-      key.includes("legally authorized")) &&
-    !key.includes("sponsor")
-  ) {
-    return isUS ? "Yes" : "No";
-  }
-  if (key.includes("require sponsorship") || key.includes("visa sponsorship") || key.includes("h1b")) {
-    return "No";
-  }
-  if (key.includes("remote work experience")) {
-    return "Yes";
-  }
-  if (key.includes("how did you hear")) {
-    return "Linkedin";
-  }
-  return null;
 }
 
 const MONTH_LABELS = [
@@ -168,6 +64,57 @@ function firstEducation(profile: Record<string, unknown> | null | undefined) {
   };
 }
 
+/** Standard contact/profile fields from bid job profileInfo (name, email, phone, etc.). */
+export function profileFieldAnswerFromInfo(
+  label: string,
+  info: {
+    name: string;
+    email: string;
+    phone: string;
+    linkedin: string;
+    location?: string;
+  }
+): string | null {
+  const key = normalizeQuestionKey(label);
+  const name = info.name?.trim() ?? "";
+  if (key.includes("first name") && name) return name.split(/\s+/)[0] ?? name;
+  if (key.includes("last name") && name) {
+    const parts = name.split(/\s+/);
+    return parts.length > 1 ? parts.slice(1).join(" ") : name;
+  }
+  if (key.includes("email") && info.email?.trim()) return info.email.trim();
+  if ((/^phone\b/.test(key) || key === "phone number") && info.phone?.trim()) {
+    return info.phone.trim();
+  }
+  if (key.includes("linkedin") && info.linkedin?.trim()) return info.linkedin.trim();
+  if (
+    key.includes("state") &&
+    key.includes("reside") &&
+    info.location?.trim()
+  ) {
+    const loc = info.location.trim();
+    const abbr = loc.match(/,\s*([A-Z]{2})\b/);
+    if (abbr) return abbr[1];
+  }
+  if (key.includes("country") && key.includes("reside") && info.location?.trim()) {
+    if (/united states|\bus\b|,\s*[A-Z]{2}\b/i.test(info.location)) return "United States";
+  }
+  // Phone country code dropdown (label "Country" in phone fieldset — not the reside/work question).
+  if (
+    key === "country" ||
+    (key.includes("country") &&
+      !key.includes("reside") &&
+      !key.includes("work") &&
+      !key.includes("based"))
+  ) {
+    if (info.location?.trim() && /united states|\bus\b|,\s*[A-Z]{2}\b/i.test(info.location)) {
+      return "United States";
+    }
+    return "United States";
+  }
+  return null;
+}
+
 export function profileTextAnswerFromJob(
   label: string,
   profile: Record<string, unknown> | null | undefined
@@ -210,7 +157,7 @@ export function profileTextAnswerFromJob(
     if (info?.location?.trim()) return info.location.trim();
   }
 
-  return profileBasedChoiceAnswer(label, profile);
+  return null;
 }
 
 /** Location (City) loads options from the server after typing — skip GPT option scan. */
@@ -229,12 +176,15 @@ export function isGreenhouseAsyncLocationLabel(label: string): boolean {
   );
 }
 
-/** Preferred answer intent for personal/EEO questions (GPT picks exact option text). */
-export function personalAnswerIntent(label: string): string | null {
-  return defaultPersonalAnswer(label);
+/** Hint for profile-derived questions sent to GPT (resume fields only). */
+export function profileChoiceIntent(
+  label: string,
+  profile: Record<string, unknown> | null | undefined
+): string | null {
+  return profileTextAnswerFromJob(label, profile);
 }
 
-/** Map freeform answer-bank / profile text to Yes/No (or other) choice options. */
+/** Map freeform GPT/profile text to Yes/No (or other) choice options. */
 export function mapFreeformAnswerToChoiceOptions(
   label: string,
   answer: string,
@@ -306,18 +256,6 @@ export function mapFreeformAnswerToChoiceOptions(
   return null;
 }
 
-/** Hint for profile-derived choice questions sent to GPT. */
-export function profileChoiceIntent(
-  label: string,
-  profile: Record<string, unknown> | null | undefined
-): string | null {
-  return profileTextAnswerFromJob(label, profile);
-}
-
-export function shouldFillPersonalField(label: string): boolean {
-  return defaultPersonalAnswer(label) !== null;
-}
-
 function pickOptionMatching(options: string[], patterns: RegExp[]): string | null {
   for (const pattern of patterns) {
     const match = options.find((opt) => pattern.test(opt.trim()));
@@ -326,13 +264,13 @@ function pickOptionMatching(options: string[], patterns: RegExp[]): string | nul
   return null;
 }
 
-/** Map a personal default to an actual form option (radio/select/custom). */
+/** Map a freeform answer to an actual form option (radio/select/custom). */
 export function matchPersonalAnswerToOptions(label: string, options?: string[]): string | null {
+  if (!options?.length) return null;
   const key = normalizeQuestionKey(label);
-  if (!options?.length) return defaultPersonalAnswer(label);
 
   if (key.includes("gender") || key === "sex") {
-    return pickOptionMatching(options, [/^male$/i, /\bmale\b/i]) ?? defaultPersonalAnswer(label);
+    return pickOptionMatching(options, [/^male$/i, /\bmale\b/i]);
   }
 
   if (key.includes("veteran")) {
@@ -350,29 +288,23 @@ export function matchPersonalAnswerToOptions(label: string, options?: string[]):
         /i am not a/i,
         /non-?veteran/i,
         /^no$/i,
-      ]) ||
-      defaultPersonalAnswer(label)
+      ])
     );
   }
 
   if (key.includes("disability")) {
-    return (
-      pickOptionMatching(options, [/no.*disability/i, /do not have a disability/i, /^no$/i]) ??
-      defaultPersonalAnswer(label)
-    );
+    return pickOptionMatching(options, [/no.*disability/i, /do not have a disability/i, /^no$/i]);
   }
 
   if (key.includes("hispanic") || key.includes("latino") || key.includes("race") || key.includes("ethnicity")) {
-    return (
-      pickOptionMatching(options, [
-        /decline/i,
-        /do not wish/i,
-        /don't wish/i,
-        /prefer not/i,
-        /choose not/i,
-      ]) || defaultPersonalAnswer(label)
-    );
+    return pickOptionMatching(options, [
+      /decline/i,
+      /do not wish/i,
+      /don't wish/i,
+      /prefer not/i,
+      /choose not/i,
+    ]);
   }
 
-  return defaultPersonalAnswer(label);
+  return null;
 }

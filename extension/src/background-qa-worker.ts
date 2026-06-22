@@ -135,6 +135,20 @@ export async function runQaWorkerLoop(options: {
             ? (ctx!.questionLabels as string[])
             : undefined;
           const batchAnswers = parseBatchQaJsonResponse(raw, { questionLabels });
+          console.log("[Udung Worker] GPT batch response", {
+            jobId: job.id,
+            company: (ctx?.company as string) || "",
+            questionCount: questionLabels?.length ?? 0,
+            rawLength: raw.length,
+            rawPreview: raw.slice(0, 600),
+            parsedKeyCount: Object.keys(batchAnswers).length,
+            parsedEntries: Object.entries(batchAnswers)
+              .slice(0, 12)
+              .map(([key, value]) => ({
+                key: key.slice(0, 70),
+                answer: value.slice(0, 80),
+              })),
+          });
           if (Object.keys(batchAnswers).length === 0 && !looksLikeBatchJson(raw)) {
             throw new Error("ChatGPT batch JSON missing question answers");
           }

@@ -1,0 +1,1359 @@
+import type { BidFillResult, BidFormField } from "./bid-form";
+import type { BidJobProfileInfo } from "./bid-api";
+import { prepareBidPage } from "./bid-navigate";
+import { mapFreeformAnswerToChoiceOptions, profileFieldAnswerFromInfo } from "./answer-bank-classify";
+import {
+  findBatchAnswerForLabel,
+  isDirectProfileFieldLabel,
+  normalizeQuestionKey,
+  questionLabelForMatch,
+} from "./chatgpt-parse";
+import {
+  collectGreenhouseFormFields,
+  collectGreenhouseFormFieldsAsync,
+  waitForGreenhouseApplicationReady,
+  greenhouseAnswerForField,
+  resolveGreenhouseBlock,
+  resolveGreenhouseInput,
+  setInputValue,
+  setReactInputValue,
+  fillGreenhousePhoneField,
+  isGreenhousePhoneTelField,
+  isFieldFilled,
+  pushUnanswered,
+  fillGreenhouseCustomSelect,
+  fillGreenhouseSelectLikeScan,
+  fillGreenhouseRemixStaticSelect,
+  fillGreenhouseTypeaheadSelect,
+  isGreenhouseAsyncTypeaheadSelect,
+  greenhouseTypeaheadSearchText,
+  fillGreenhouseRequiredCheckboxFields,
+  fillNativeSelectField,
+  setRadioFromAnswer,
+  setCheckboxFromAnswer,
+  setCheckboxGroupFromAnswer,
+  refreshGreenhouseCheckboxGroup,
+  isGreenhouseFileFilled,
+  isGreenhouseResumeField,
+  uploadPdfToInput,
+  isGreenhouseSelectFilled,
+  dismissOpenGreenhouseMenus,
+  submitGreenhouseApplication,
+  readGreenhouseSelectOptions,
+  matchLiveGreenhouseField,
+  sortGreenhouseFieldsDocumentOrder,
+  greenhouseScanOptionsForField,
+  isGreenhouseProfileFieldKey,
+  isGreenhouseCustomQuestionKey,
+  tryFillGreenhouseProfileField,
+} from "./bid-greenhouse";
+
+type RemixScanField = {
+  key: string;
+  label: string;
+  type?: string;
+  required?: boolean;
+  options?: string[];
+  choiceMode?: "single" | "multi" | "dropdown";
+  maxLength?: number;
+  resolvedAnswer?: string;
+};
+
+const REMIX_GH = {
+  betweenFields: 35,
+  retryGap: 150,
+  medium: 110,
+  micro: 35,
+} as const;
+
+const REMIX_LOG = "[Udung Remix]";
+
+function remixLog(msg: string, data?: Record<string, unknown>): void {
+  if (data) console.log(REMIX_LOG, msg, data);
+  else console.log(REMIX_LOG, msg);
+}
+
+function remixFieldLabel(snap: RemixScanField | BidFormField): string {
+  const label = snap.label.trim();
+  return label.length > 60 ? `${label.slice(0, 57)}...` : label;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Greenhouse Remix embed application form (`/embed/job_app`, `form.application--form`). */
+export function isGreenhouseRemixEmbedForm(): boolean {
+  try {
+    if (/\/embed\/job_app\b/i.test(`${window.location.pathname}${window.location.search}`)) {
+      return true;
+    }
+  } catch {
+    /* ignore */
+  }
+
+  const form = document.querySelector("form.application--form, .application--form");
+  if (!form) return false;
+
+  const win = window as unknown as { __remixContext?: { state?: { loaderData?: unknown } } };
+  if (win.__remixContext?.state?.loaderData) return true;
+
+  for (const script of document.querySelectorAll("script")) {
+    if (script.textContent?.includes("__remixContext")) return true;
+  }
+
+  return !!form.querySelector(".field-wrapper .select-shell, .select-shell.remix-css-b62m3t-container");
+}
+
+export function isGreenhouseRemixEmbedUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return /\/embed\/job_app\b/i.test(parsed.pathname);
+  } catch {
+    return /\/embed\/job_app\b/i.test(url);
+  }
+}
+
+async function fillRemixTextInput(
+  input: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+  maxLength?: number
+): Promise<boolean> {
+  const text =
+    maxLength && maxLength > 0 ? value.trim().slice(0, maxLength) : value.trim();
+  if (!text) return false;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    input.focus();
+    setReactInputValue(input, text);
+    input.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+    await sleep(attempt === 0 ? 40 : 80);
+    if (input.value.trim() === text || input.value.trim().includes(text)) return true;
+  }
+  return !!input.value.trim();
+}
+
+function remixPendingIndexForSnap(
+  snap: RemixScanField,
+  gptQuestionLabels?: string[]
+): number {
+  if (!gptQuestionLabels?.length) return -1;
+  const snapNorm = normalizeQuestionKey(questionLabelForMatch(snap.label));
+  const exact = gptQuestionLabels.findIndex(
+    (label) =>
+      normalizeQuestionKey(questionLabelForMatch(label)) === snapNorm
+  );
+  if (exact >= 0) return exact;
+
+  if (snapNorm.includes("sponsor") || snapNorm.includes("immigration") || snapNorm.includes("h1b")) {
+    const idx = gptQuestionLabels.findIndex((label) => {
+      const ln = normalizeQuestionKey(questionLabelForMatch(label));
+      return ln.includes("sponsor") || ln.includes("immigration") || ln.includes("h1b");
+    });
+    if (idx >= 0) return idx;
+  }
+
+  if (
+    snapNorm.includes("learn") &&
+    (snapNorm.includes("opportun") || snapNorm.includes("hear") || snapNorm.includes("find"))
+  ) {
+    const idx = gptQuestionLabels.findIndex((label) => {
+      const ln = normalizeQuestionKey(questionLabelForMatch(label));
+      return (
+        ln.includes("how did you learn") ||
+        ln.includes("how did you hear") ||
+        (ln.includes("learn") && ln.includes("opportun"))
+      );
+    });
+    if (idx >= 0) return idx;
+  }
+
+  let bestIdx = -1;
+  let bestScore = 0;
+  for (let i = 0; i < gptQuestionLabels.length; i++) {
+    const ln = normalizeQuestionKey(questionLabelForMatch(gptQuestionLabels[i]));
+    if (!ln) continue;
+    if (ln === snapNorm || ln.includes(snapNorm) || snapNorm.includes(ln)) {
+      const score = Math.min(ln.length, snapNorm.length);
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+  }
+  return bestIdx;
+}
+
+function remixAnswerByScanField(
+  snap: RemixScanField,
+  answers: Record<string, string>,
+  gptQuestionLabels?: string[]
+): string {
+  const id = snap.key.replace(/^gh-/, "");
+  for (const key of [
+    snap.key,
+    id,
+    `gh-${id}`,
+    snap.label,
+    snap.label.toLowerCase(),
+    normalizeQuestionKey(snap.label),
+    normalizeQuestionKey(questionLabelForMatch(snap.label)),
+  ]) {
+    const value = answers[key]?.trim();
+    if (value) return value;
+  }
+
+  const pendingIndex = remixPendingIndexForSnap(snap, gptQuestionLabels);
+  if (pendingIndex >= 0) {
+    const numeric =
+      answers[String(pendingIndex + 1)]?.trim() ||
+      answers[String(pendingIndex)]?.trim();
+    if (numeric) return numeric;
+
+    const fromBatch = findBatchAnswerForLabel(answers, snap.label, {
+      index: pendingIndex,
+      questionLabels: gptQuestionLabels,
+    });
+    if (fromBatch?.trim()) return fromBatch.trim();
+  }
+
+  const fromKeywords = remixKeywordAnswerFromMap(snap, answers);
+  if (fromKeywords) return fromKeywords;
+
+  const fromAny = remixAnswerFromAnyEntry(snap, answers);
+  if (fromAny) return fromAny;
+
+  const snapNorm = normalizeQuestionKey(questionLabelForMatch(snap.label));
+  let best: { score: number; value: string } | null = null;
+  for (const [rawKey, value] of Object.entries(answers)) {
+    if (!value.trim()) continue;
+    const keyNorm = normalizeQuestionKey(questionLabelForMatch(rawKey));
+    if (!keyNorm) continue;
+    if (keyNorm === snapNorm || keyNorm.includes(snapNorm) || snapNorm.includes(keyNorm)) {
+      const score = Math.min(keyNorm.length, snapNorm.length);
+      if (!best || score > best.score) best = { score, value: value.trim() };
+    }
+  }
+  return best?.value ?? "";
+}
+
+function remixAnswerFromAnyEntry(
+  snap: RemixScanField,
+  answers: Record<string, string>
+): string {
+  const core = normalizeQuestionKey(questionLabelForMatch(snap.label));
+  const isSponsor =
+    core.includes("sponsor") || core.includes("immigration") || core.includes("h1b");
+  const isLearn =
+    (core.includes("learn") || core.includes("hear") || core.includes("find")) &&
+    (core.includes("opportun") || core.includes("about") || core.includes("this"));
+
+  if (!isSponsor && !isLearn) return "";
+
+  for (const [rawKey, value] of Object.entries(answers)) {
+    const v = value.trim();
+    if (!v) continue;
+
+    if (isSponsor && rawKey !== "country" && rawKey !== "gh-country") {
+      const mapped = mapFreeformAnswerToChoiceOptions(snap.label, v, ["Yes", "No"]);
+      if (mapped) return mapped;
+      if (/^(yes|no)\b/i.test(v)) return v;
+    }
+
+    if (isLearn && v.length >= 2 && v.length <= 255 && !/^(yes|no)\b/i.test(v)) {
+      const nk = normalizeQuestionKey(questionLabelForMatch(rawKey));
+      if (
+        nk.includes("learn") ||
+        nk.includes("hear") ||
+        (nk.includes("opportun") && nk.includes("about")) ||
+        /^\d+$/.test(rawKey.trim())
+      ) {
+        return v;
+      }
+    }
+  }
+
+  return "";
+}
+
+function remixResolveAnswer(
+  snap: RemixScanField,
+  answers: Record<string, string>,
+  gptQuestionLabels?: string[]
+): string {
+  if (snap.resolvedAnswer?.trim()) {
+    remixLog("answer: resolvedAnswer", {
+      id: snap.key,
+      label: remixFieldLabel(snap),
+      answer: snap.resolvedAnswer.trim().slice(0, 80),
+    });
+    return snap.resolvedAnswer.trim();
+  }
+
+  const fromScan = remixAnswerByScanField(snap, answers, gptQuestionLabels);
+  if (fromScan) {
+    remixLog("answer: scan map", {
+      id: snap.key,
+      label: remixFieldLabel(snap),
+      answer: fromScan.slice(0, 80),
+    });
+    return fromScan;
+  }
+  const fromBatch = findBatchAnswerForLabel(answers, snap.label, {
+    questionLabels: gptQuestionLabels,
+  });
+  if (fromBatch?.trim()) {
+    remixLog("answer: findBatchAnswerForLabel", {
+      id: snap.key,
+      label: remixFieldLabel(snap),
+      answer: fromBatch.trim().slice(0, 80),
+    });
+    return fromBatch.trim();
+  }
+  const fromAny = remixAnswerFromAnyEntry(snap, answers);
+  if (fromAny) {
+    remixLog("answer: keyword fallback", {
+      id: snap.key,
+      label: remixFieldLabel(snap),
+      answer: fromAny.slice(0, 80),
+    });
+    return fromAny;
+  }
+  remixLog("answer: NOT FOUND", {
+    id: snap.key,
+    label: remixFieldLabel(snap),
+    hadResolvedAnswer: !!snap.resolvedAnswer?.trim(),
+    answerKeysInMap: Object.keys(answers).length,
+  });
+  return "";
+}
+
+async function remixWaitForFieldElement(id: string, timeoutMs = 4000): Promise<HTMLElement | null> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const el = document.getElementById(id);
+    if (el) return el;
+    await sleep(100);
+  }
+  const el = document.getElementById(id);
+  if (!el) {
+    remixLog("skip: element not in DOM", { id, waitedMs: timeoutMs });
+  }
+  return el;
+}
+
+function remixIsProfileSnap(snap: RemixScanField): boolean {
+  const id = snap.key.replace(/^gh-/, "");
+  return isGreenhouseProfileFieldKey(id) || isDirectProfileFieldLabel(snap.label);
+}
+
+function remixIsProfileField(field: BidFormField): boolean {
+  const id = field.input?.id || field.key.replace(/^gh-/, "");
+  return isGreenhouseProfileFieldKey(id) || isDirectProfileFieldLabel(field.label);
+}
+
+function remixIsCustomQuestionSnap(snap: RemixScanField): boolean {
+  const id = snap.key.replace(/^gh-/, "");
+  return isGreenhouseCustomQuestionKey(id);
+}
+
+function remixSnapAlreadyFilled(snap: RemixScanField, live: HTMLElement): boolean {
+  const isSelect =
+    snap.type === "select" ||
+    live.getAttribute("role") === "combobox" ||
+    live.classList.contains("select__input");
+  if (isSelect) {
+    const block = live.closest(".select__container") as HTMLElement | null;
+    return block ? isGreenhouseSelectFilled(block) : false;
+  }
+  if (live instanceof HTMLInputElement || live instanceof HTMLTextAreaElement) {
+    return !!live.value.trim();
+  }
+  return false;
+}
+
+async function fillGreenhouseRemixProfilePass(params: {
+  profileInfo: BidJobProfileInfo;
+  resumeProfile?: Record<string, unknown> | null;
+  pdfBytes?: ArrayBuffer | null;
+  pdfFilename?: string | null;
+}): Promise<number> {
+  let filledCount = 0;
+  const fields = collectGreenhouseFormFields();
+
+  for (const field of fields) {
+    if (field.type === "file") {
+      const block = resolveGreenhouseBlock(field);
+      if (params.pdfBytes && params.pdfFilename && isGreenhouseResumeField(field)) {
+        if (!isGreenhouseFileFilled(block)) {
+          const fileInput = block.querySelector<HTMLInputElement>('input[type="file"]');
+          if (fileInput) {
+            await uploadPdfToInput(fileInput, params.pdfBytes);
+          }
+        }
+        if (isGreenhouseFileFilled(block)) filledCount++;
+      }
+      continue;
+    }
+
+    if (!remixIsProfileField(field)) continue;
+    if (field.customSelect || field.type === "radio" || field.type === "checkbox") continue;
+    if (isRemixFieldFilled(field)) {
+      filledCount++;
+      continue;
+    }
+    if (tryFillGreenhouseProfileField(field, params.profileInfo, params.resumeProfile ?? null)) {
+      filledCount++;
+    }
+  }
+
+  return filledCount;
+}
+
+async function fillRemixSnapField(
+  snap: RemixScanField,
+  live: HTMLElement,
+  answer: string,
+  unanswered: BidFillResult["unanswered"],
+  unansweredKeys: Set<string>
+): Promise<boolean> {
+  const id = snap.key.replace(/^gh-/, "");
+  const isSelect =
+    snap.type === "select" ||
+    live.getAttribute("role") === "combobox" ||
+    live.classList.contains("select__input");
+
+  remixLog("fill attempt", {
+    id,
+    label: remixFieldLabel(snap),
+    type: isSelect ? "select" : snap.type ?? "text",
+    answer: answer.slice(0, 80),
+  });
+
+  if (isSelect) {
+    const block = live.closest(".select__container") as HTMLElement | null;
+    if (!block) {
+      remixLog("fill FAIL: no .select__container", { id, label: remixFieldLabel(snap) });
+      return false;
+    }
+    if (isGreenhouseSelectFilled(block)) {
+      remixLog("fill skip: select already filled", { id, label: remixFieldLabel(snap) });
+      return true;
+    }
+
+    const combobox =
+      live instanceof HTMLInputElement
+        ? live
+        : block.querySelector<HTMLInputElement>(
+            'input.select__input[role="combobox"], input[role="combobox"]'
+          );
+    if (!combobox) {
+      remixLog("fill FAIL: no combobox input", { id, label: remixFieldLabel(snap) });
+      return false;
+    }
+
+    block.scrollIntoView({ block: "center", behavior: "instant" });
+    await dismissOpenGreenhouseMenus();
+    await sleep(REMIX_GH.micro);
+
+    const field: BidFormField = {
+      key: snap.key,
+      label: snap.label,
+      type: "select",
+      required: true,
+      element: block,
+      input: combobox,
+      customSelect: true,
+      options: snap.options,
+    };
+
+    const options = snap.options?.length ? snap.options : field.options;
+    const resolved =
+      mapFreeformAnswerToChoiceOptions(snap.label, answer, options ?? ["Yes", "No"]) ??
+      answer.trim();
+
+    let ok = false;
+    let method = "";
+    if (isGreenhouseAsyncTypeaheadSelect(field)) {
+      method = "typeahead";
+      ok = await fillGreenhouseTypeaheadSelect(block, resolved, {
+        searchText: greenhouseTypeaheadSearchText(field, resolved),
+      });
+    } else {
+      method = "selectLikeScan";
+      ok = await fillGreenhouseSelectLikeScan(block, resolved, options);
+    }
+    if (!ok) {
+      method = "customSelect";
+      ok = await fillGreenhouseCustomSelect(field, resolved, options, false);
+    }
+    if (!ok && options?.length && options.length <= 12) {
+      method = "staticSelect";
+      ok = await fillGreenhouseRemixStaticSelect(block, resolved, options);
+    }
+    if (!ok && remixIsCustomQuestionSnap(snap)) {
+      method = "staticSelect(custom)";
+      ok = await fillGreenhouseRemixStaticSelect(
+        block,
+        resolved,
+        options?.length ? options : ["Yes", "No"]
+      );
+    }
+
+    remixLog(ok ? "fill OK: select" : "fill FAIL: select", {
+      id,
+      label: remixFieldLabel(snap),
+      method,
+      resolved,
+      options: options?.slice(0, 6),
+    });
+
+    if (!ok && remixIsCustomQuestionSnap(snap)) {
+      pushUnanswered(unanswered, field, unansweredKeys);
+    }
+    return ok;
+  }
+
+  if (!(live instanceof HTMLInputElement || live instanceof HTMLTextAreaElement)) {
+    remixLog("fill FAIL: not text input", { id, label: remixFieldLabel(snap), tag: live.tagName });
+    return false;
+  }
+  if (live.getAttribute("role") === "combobox" || live.classList.contains("select__input")) {
+    remixLog("fill FAIL: looks like combobox but not handled as select", {
+      id,
+      label: remixFieldLabel(snap),
+    });
+    return false;
+  }
+  if (live.value.trim()) {
+    remixLog("fill skip: text already has value", {
+      id,
+      label: remixFieldLabel(snap),
+      value: live.value.trim().slice(0, 40),
+    });
+    return true;
+  }
+
+  live.scrollIntoView({ block: "center", behavior: "instant" });
+  await sleep(REMIX_GH.micro);
+
+  const field: BidFormField = {
+    key: snap.key,
+    label: snap.label,
+    type: snap.type === "textarea" ? "textarea" : "text",
+    required: true,
+    element: live.closest(".field-wrapper, .input-wrapper") ?? live,
+    input: live,
+    maxLength: snap.maxLength,
+  };
+
+  let ok = await fillRemixTextInput(live, answer, snap.maxLength);
+  if (!ok) {
+    setInputValue(live, answer, { maxLength: snap.maxLength });
+    live.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+    await sleep(80);
+    ok = !!live.value.trim();
+  }
+
+  remixLog(ok ? "fill OK: text" : "fill FAIL: text", {
+    id,
+    label: remixFieldLabel(snap),
+    valueAfter: live.value.trim().slice(0, 80),
+  });
+
+  if (!ok && remixIsCustomQuestionSnap(snap)) {
+    pushUnanswered(unanswered, field, unansweredKeys);
+  }
+  return ok;
+}
+
+function remixSnapDocumentTop(snap: RemixScanField): number {
+  const id = snap.key.replace(/^gh-/, "");
+  const el = document.getElementById(id);
+  if (!el) return 99999;
+  return el.getBoundingClientRect().top + window.scrollY;
+}
+
+/** Fill using scan snapshot + same open-menu click path as `readGreenhouseSelectOptions`. */
+async function fillGreenhouseRemixFromScanSnapshot(params: {
+  answers: Record<string, string>;
+  scanFields?: RemixScanField[];
+  gptQuestionLabels?: string[];
+  unanswered: BidFillResult["unanswered"];
+  unansweredKeys: Set<string>;
+  customQuestionsOnly?: boolean;
+}): Promise<number> {
+  if (!params.scanFields?.length) return 0;
+
+  remixLog("scan snapshot start", {
+    customQuestionsOnly: params.customQuestionsOnly === true,
+    scanFieldCount: params.scanFields.length,
+  });
+
+  let filledCount = 0;
+  await dismissOpenGreenhouseMenus();
+
+  const snaps = params.scanFields
+    .filter((snap) => {
+      if (!snap.required || snap.type === "file") return false;
+      if (remixIsProfileSnap(snap)) return false;
+      if (params.customQuestionsOnly && !remixIsCustomQuestionSnap(snap)) return false;
+      return true;
+    })
+    .sort((a, b) => remixSnapDocumentTop(a) - remixSnapDocumentTop(b));
+
+  remixLog("scan snapshot fields", {
+    count: snaps.length,
+    ids: snaps.map((s) => s.key.replace(/^gh-/, "")),
+  });
+
+  for (const snap of snaps) {
+    const id = snap.key.replace(/^gh-/, "");
+    if (!id || id === "country" || id === "phone") {
+      remixLog("skip: phone/country id", { id, label: remixFieldLabel(snap) });
+      continue;
+    }
+
+    const live = await remixWaitForFieldElement(id);
+    if (!live) {
+      if (remixIsCustomQuestionSnap(snap)) {
+        remixLog("skip: unanswered — DOM missing", { id, label: remixFieldLabel(snap) });
+        const stub = document.createElement("input");
+        stub.id = id;
+        pushUnanswered(params.unanswered, {
+          key: snap.key,
+          label: snap.label,
+          type: snap.type === "select" ? "select" : "text",
+          required: true,
+          element: stub,
+          input: stub,
+        }, params.unansweredKeys);
+      }
+      continue;
+    }
+
+    if (remixSnapAlreadyFilled(snap, live)) {
+      remixLog("skip: already filled", { id, label: remixFieldLabel(snap) });
+      filledCount++;
+      continue;
+    }
+
+    const answer = remixResolveAnswer(snap, params.answers, params.gptQuestionLabels);
+    if (!answer) {
+      if (remixIsCustomQuestionSnap(snap)) {
+        remixLog("skip: unanswered — no answer", { id, label: remixFieldLabel(snap) });
+        const stub = document.createElement("input");
+        stub.id = id;
+        pushUnanswered(params.unanswered, {
+          key: snap.key,
+          label: snap.label,
+          type: snap.type === "select" ? "select" : "text",
+          required: true,
+          element: stub,
+          input: stub,
+        }, params.unansweredKeys);
+      }
+      continue;
+    }
+
+    if (
+      await fillRemixSnapField(
+        snap,
+        live,
+        answer,
+        params.unanswered,
+        params.unansweredKeys
+      )
+    ) {
+      filledCount++;
+    }
+    await sleep(REMIX_GH.betweenFields);
+  }
+
+  remixLog("scan snapshot done", { filledCount });
+  return filledCount;
+}
+
+function remixKeywordAnswerFromMap(
+  snap: RemixScanField,
+  answers: Record<string, string>
+): string {
+  const core = normalizeQuestionKey(questionLabelForMatch(snap.label));
+  const id = snap.key.replace(/^gh-/, "");
+
+  if (id === "country" && !core.includes("reside") && !core.includes("work")) {
+    for (const key of [snap.key, "gh-country", "country"]) {
+      const value = answers[key]?.trim();
+      if (value) return value;
+    }
+  }
+
+  const matchers: Array<{ field: (c: string) => boolean; key: (k: string) => boolean }> = [
+    {
+      field: (c) => c.includes("sponsor") || c.includes("immigration") || c.includes("h1b"),
+      key: (k) => k.includes("sponsor") || k.includes("immigration") || k.includes("h1b"),
+    },
+    {
+      field: (c) =>
+        c.includes("learn about") ||
+        c.includes("how did you learn") ||
+        c.includes("how did you hear") ||
+        c.includes("how did you find"),
+      key: (k) =>
+        k.includes("learn about") ||
+        k.includes("how did you learn") ||
+        k.includes("how did you hear") ||
+        (k.includes("learn") && k.includes("opportun")),
+    },
+  ];
+
+  for (const matcher of matchers) {
+    if (!matcher.field(core)) continue;
+    for (const [rawKey, value] of Object.entries(answers)) {
+      if (!value.trim()) continue;
+      const nk = normalizeQuestionKey(questionLabelForMatch(rawKey));
+      if (matcher.key(nk) || matcher.key(normalizeQuestionKey(rawKey))) return value.trim();
+    }
+    // Batch JSON may only store numeric keys — match by pending order via bare question id.
+    if (id.startsWith("question_") && answers[id]?.trim()) return answers[id].trim();
+  }
+
+  return "";
+}
+
+async function remixEnsurePhoneCountryFilled(
+  answers: Record<string, string>,
+  profileInfo?: BidJobProfileInfo
+): Promise<void> {
+  const countryInput = document.getElementById("country");
+  if (!(countryInput instanceof HTMLInputElement)) return;
+  const block = countryInput.closest(
+    ".phone-input__country, .select__container"
+  ) as HTMLElement | null;
+  if (!block || isGreenhouseSelectFilled(block)) return;
+
+  const fallbackInfo =
+    profileInfo ??
+    ({ name: "", title: "", location: "", email: "", phone: "", linkedin: "" } satisfies BidJobProfileInfo);
+  const answer =
+    answers["gh-country"]?.trim() ||
+    answers["country"]?.trim() ||
+    profileFieldAnswerFromInfo("Country", fallbackInfo)?.trim() ||
+    "United States";
+
+  const snap: RemixScanField = { key: "gh-country", label: "Country", type: "select" };
+  const field: BidFormField = {
+    key: "gh-country",
+    label: "Country",
+    type: "select",
+    required: true,
+    element: block,
+    input: countryInput,
+    customSelect: true,
+  };
+  block.scrollIntoView({ block: "center", behavior: "instant" });
+  await sleep(REMIX_GH.micro);
+  const resolved = await remixResolveSelectAnswer(field, snap, answer, block);
+  if (await fillGreenhouseCustomSelect(field, resolved, field.options, false)) return;
+  await fillGreenhouseTypeaheadSelect(block, resolved, { searchText: resolved });
+}
+
+async function remixResolveSelectAnswer(
+  field: BidFormField,
+  snap: RemixScanField,
+  answer: string,
+  block: HTMLElement
+): Promise<string> {
+  let options = field.options ?? snap.options ?? [];
+  if (!options.length) {
+    try {
+      options = await readGreenhouseSelectOptions(block);
+    } catch {
+      /* menu read failed */
+    }
+  }
+
+  let resolved = answer;
+  if (options.length) {
+    const mapped = mapFreeformAnswerToChoiceOptions(field.label, answer, options);
+    if (mapped) resolved = mapped;
+  }
+
+  const labelKey = normalizeQuestionKey(questionLabelForMatch(field.label));
+  if (labelKey.includes("sponsor") && options.length) {
+    if (/^no\b/i.test(answer.trim())) {
+      const noOpt = options.find((o) => /^no\b/i.test(o.trim()));
+      if (noOpt) return noOpt;
+    }
+    if (/^yes\b/i.test(answer.trim())) {
+      const yesOpt = options.find((o) => /^yes\b/i.test(o.trim()));
+      if (yesOpt) return yesOpt;
+    }
+  }
+
+  if (
+    (field.key === "gh-country" || field.input?.id === "country") &&
+    options.length &&
+    /united states|^us$/i.test(resolved.trim())
+  ) {
+    const usOpt = options.find((o) => /united states|^us\b/i.test(o.trim()));
+    if (usOpt) return usOpt;
+  }
+
+  return resolved;
+}
+
+function isRemixFieldFilled(field: BidFormField): boolean {
+  if (field.customSelect) {
+    return isGreenhouseSelectFilled(resolveGreenhouseBlock(field));
+  }
+  if (field.type === "radio" && field.groupInputs?.length) {
+    return field.groupInputs.some((input) => input.checked);
+  }
+  if (field.type === "checkbox") {
+    const group = refreshGreenhouseCheckboxGroup(field);
+    if (group.length > 1) return group.some((input) => input.checked);
+  }
+  const input = resolveGreenhouseInput(field);
+  if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
+    return !!input.value?.trim();
+  }
+  return isFieldFilled(field);
+}
+
+function remixSnapForField(
+  field: BidFormField,
+  scanFields?: RemixScanField[]
+): RemixScanField {
+  const id = field.input?.id || field.key.replace(/^gh-/, "");
+  const labelKey = normalizeQuestionKey(questionLabelForMatch(field.label));
+  const fromScan = scanFields?.find(
+    (snap) =>
+      snap.key === field.key ||
+      snap.key.replace(/^gh-/, "") === id ||
+      normalizeQuestionKey(questionLabelForMatch(snap.label)) === labelKey
+  );
+  return (
+    fromScan ?? {
+      key: field.key,
+      label: field.label,
+      type: field.type,
+      options: field.options,
+    }
+  );
+}
+
+function remixIsLiveSelectField(field: BidFormField): boolean {
+  if (field.customSelect) return true;
+  const input = field.input;
+  if (input instanceof HTMLInputElement && input.getAttribute("role") === "combobox") return true;
+  const block = resolveGreenhouseBlock(field);
+  return !!block.querySelector(
+    '.select-shell, .select__control, input.select__input[role="combobox"]'
+  );
+}
+
+function remixAnswerForLiveField(
+  field: BidFormField,
+  answers: Record<string, string>,
+  gptQuestionLabels?: string[],
+  profileInfo?: BidJobProfileInfo,
+  scanFields?: RemixScanField[]
+): string {
+  const id = field.input?.id || field.key.replace(/^gh-/, "");
+  for (const key of [field.key, `gh-${id}`, id].filter(Boolean)) {
+    const direct = answers[key]?.trim();
+    if (direct) return direct;
+  }
+
+  const snap = remixSnapForField(field, scanFields);
+  const fromSnap = remixResolveAnswer(snap, answers, gptQuestionLabels);
+  if (fromSnap) return fromSnap;
+
+  const fromField = greenhouseAnswerForField(field, answers).trim();
+  if (fromField) return fromField;
+
+  if (gptQuestionLabels?.length) {
+    const labelIndex = remixPendingIndexForSnap(snap, gptQuestionLabels);
+    const fromBatch = findBatchAnswerForLabel(answers, field.label, {
+      index: labelIndex >= 0 ? labelIndex : undefined,
+      questionLabels: gptQuestionLabels,
+    });
+    if (fromBatch?.trim()) return fromBatch.trim();
+    const fromSnapLabel = findBatchAnswerForLabel(answers, snap.label, {
+      index: labelIndex >= 0 ? labelIndex : undefined,
+      questionLabels: gptQuestionLabels,
+    });
+    if (fromSnapLabel?.trim()) return fromSnapLabel.trim();
+  }
+
+  const fromKeywords = remixKeywordAnswerFromMap(snap, answers);
+  if (fromKeywords) return fromKeywords;
+  if (id.startsWith("question_") && answers[id]?.trim()) return answers[id].trim();
+  if (id && answers[`gh-${id}`]?.trim()) return answers[`gh-${id}`].trim();
+
+  if (profileInfo) {
+    const fromProfile = profileFieldAnswerFromInfo(field.label, profileInfo)?.trim();
+    if (fromProfile) return fromProfile;
+    if (id === "first_name" && profileInfo.name?.trim()) {
+      return profileInfo.name.trim().split(/\s+/)[0] ?? profileInfo.name.trim();
+    }
+    if (id === "last_name" && profileInfo.name?.trim()) {
+      const parts = profileInfo.name.trim().split(/\s+/);
+      return parts.length > 1 ? parts.slice(1).join(" ") : profileInfo.name.trim();
+    }
+    if (id === "email" && profileInfo.email?.trim()) return profileInfo.email.trim();
+    if (id === "phone" && profileInfo.phone?.trim()) return profileInfo.phone.trim();
+    if (
+      (id.startsWith("question_") && field.label.toLowerCase().includes("linkedin")) ||
+      id === "linkedin"
+    ) {
+      if (profileInfo.linkedin?.trim()) return profileInfo.linkedin.trim();
+    }
+  }
+
+  return "";
+}
+
+async function fillRemixLiveSelectField(
+  field: BidFormField,
+  answer: string,
+  scanFields?: RemixScanField[]
+): Promise<boolean> {
+  const block = resolveGreenhouseBlock(field);
+  if (isGreenhouseSelectFilled(block)) return true;
+
+  block.scrollIntoView({ block: "center", behavior: "instant" });
+  await dismissOpenGreenhouseMenus();
+  await sleep(REMIX_GH.micro);
+
+  const snap = remixSnapForField(field, scanFields);
+  field.customSelect = true;
+  field.type = "select";
+
+  let options = greenhouseScanOptionsForField(field, scanFields);
+  if (!options?.length) {
+    options = field.options ?? snap.options;
+  }
+  if (!options?.length) {
+    try {
+      options = await readGreenhouseSelectOptions(block);
+    } catch {
+      options = undefined;
+    }
+  }
+
+  const resolved = await remixResolveSelectAnswer(field, snap, answer, block);
+  const labelKey = normalizeQuestionKey(questionLabelForMatch(field.label));
+
+  if (isGreenhouseAsyncTypeaheadSelect(field)) {
+    const searchText = greenhouseTypeaheadSearchText(field, resolved);
+    if (
+      await fillGreenhouseTypeaheadSelect(block, resolved, {
+        searchText,
+      })
+    ) {
+      return true;
+    }
+  }
+
+  const staticOptions = options?.length ? options : snap.options;
+  if (staticOptions?.length && !isGreenhouseAsyncTypeaheadSelect(field)) {
+    if (await fillGreenhouseSelectLikeScan(block, resolved, staticOptions)) return true;
+  }
+
+  if (staticOptions?.length && staticOptions.length <= 12) {
+    if (await fillGreenhouseRemixStaticSelect(block, resolved, staticOptions)) return true;
+  }
+
+  if (labelKey.includes("sponsor") || labelKey.includes("immigration")) {
+    if (
+      await fillGreenhouseRemixStaticSelect(
+        block,
+        resolved,
+        staticOptions?.length ? staticOptions : ["Yes", "No"]
+      )
+    ) {
+      return true;
+    }
+  }
+
+  if (await fillGreenhouseCustomSelect(field, resolved, options, false)) return true;
+
+  if (labelKey.includes("sponsor")) {
+    if (/^no\b/i.test(answer.trim()) && (await fillGreenhouseCustomSelect(field, "No", options, false))) {
+      return true;
+    }
+    if (/^yes\b/i.test(answer.trim()) && (await fillGreenhouseCustomSelect(field, "Yes", options, false))) {
+      return true;
+    }
+  }
+
+  const searchText =
+    labelKey.includes("sponsor") && /^no\b/i.test(resolved.trim())
+      ? "No"
+      : labelKey.includes("sponsor") && /^yes\b/i.test(resolved.trim())
+        ? "Yes"
+        : resolved;
+  if (await fillGreenhouseTypeaheadSelect(block, resolved, { searchText })) return true;
+
+  return isGreenhouseSelectFilled(block);
+}
+
+async function fillRemixLiveTextField(field: BidFormField, answer: string): Promise<boolean> {
+  const block = resolveGreenhouseBlock(field);
+  block.scrollIntoView({ block: "center", behavior: "instant" });
+  await sleep(REMIX_GH.micro);
+
+  const inputId = field.input?.id;
+  let target: HTMLInputElement | HTMLTextAreaElement | null = null;
+  if (inputId) {
+    const byId = document.getElementById(inputId);
+    if (
+      (byId instanceof HTMLInputElement || byId instanceof HTMLTextAreaElement) &&
+      byId.getAttribute("role") !== "combobox" &&
+      !byId.classList.contains("select__input")
+    ) {
+      target = byId;
+    }
+  }
+  if (!target) {
+    const found =
+      block.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+        "input.input__single-line, textarea.input, textarea"
+      ) ??
+      block.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+        'input:not([type="hidden"]):not([type="file"]):not([type="radio"]):not([type="checkbox"]):not([role="combobox"]):not(.select__input):not(.remix-css-1a0ro4n-requiredInput)'
+      );
+    if (
+      found instanceof HTMLInputElement ||
+      found instanceof HTMLTextAreaElement
+    ) {
+      target = found;
+    }
+  }
+  if (target) {
+    if (await fillRemixTextInput(target, answer, field.maxLength)) return true;
+  }
+
+  setInputValue(resolveGreenhouseInput(field), answer, { maxLength: field.maxLength });
+  return isRemixFieldFilled(field);
+}
+
+async function fillRemixLiveField(params: {
+  field: BidFormField;
+  answers: Record<string, string>;
+  gptQuestionLabels?: string[];
+  profileInfo?: BidJobProfileInfo;
+  scanFields?: RemixScanField[];
+  unanswered: BidFillResult["unanswered"];
+  unansweredKeys: Set<string>;
+}): Promise<boolean> {
+  const { field } = params;
+  const id = field.input?.id || field.key.replace(/^gh-/, "");
+  if (isRemixFieldFilled(field)) {
+    remixLog("live skip: already filled", { id, label: remixFieldLabel(field) });
+    return true;
+  }
+
+  await dismissOpenGreenhouseMenus();
+
+  const answer = remixAnswerForLiveField(
+    field,
+    params.answers,
+    params.gptQuestionLabels,
+    params.profileInfo,
+    params.scanFields
+  );
+  if (!answer) {
+    remixLog("live skip: no answer", { id, label: remixFieldLabel(field) });
+    return false;
+  }
+
+  remixLog("live fill attempt", {
+    id,
+    label: remixFieldLabel(field),
+    type: field.type,
+    answer: answer.slice(0, 80),
+  });
+
+  let ok = false;
+
+  if (remixIsLiveSelectField(field)) {
+    ok = await fillRemixLiveSelectField(field, answer, params.scanFields);
+  } else if (field.type === "radio" && field.groupInputs?.length) {
+    let resolved = answer;
+    if (field.options?.length) {
+      const mapped = mapFreeformAnswerToChoiceOptions(field.label, answer, field.options);
+      if (mapped) resolved = mapped;
+    }
+    ok = setRadioFromAnswer(field.groupInputs, resolved, field.label);
+  } else if (field.type === "checkbox" && field.input instanceof HTMLInputElement) {
+    const groupInputs = refreshGreenhouseCheckboxGroup(field);
+    ok =
+      groupInputs.length > 1
+        ? setCheckboxGroupFromAnswer(groupInputs, answer, field.label)
+        : setCheckboxFromAnswer(field.input, answer, field.options);
+  } else if (field.type === "select" && field.input instanceof HTMLSelectElement && !field.customSelect) {
+    const selectEl = resolveGreenhouseInput(field);
+    ok =
+      selectEl instanceof HTMLSelectElement &&
+      fillNativeSelectField(selectEl, answer, field.label, field.options);
+  } else if (isGreenhousePhoneTelField(field)) {
+    await remixEnsurePhoneCountryFilled(params.answers, params.profileInfo);
+    const digits = answer.replace(/\D/g, "");
+    const national = digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
+    const phoneEl = document.getElementById("phone");
+    if (phoneEl instanceof HTMLInputElement) {
+      ok = await fillRemixTextInput(phoneEl, national);
+    }
+    if (!ok) {
+      fillGreenhousePhoneField(field, answer);
+      ok = isRemixFieldFilled(field);
+    }
+  } else {
+    ok = await fillRemixLiveTextField(field, answer);
+  }
+
+  if (!ok && !remixIsProfileField(field)) {
+    remixLog("live fill FAIL", { id, label: remixFieldLabel(field) });
+    pushUnanswered(params.unanswered, field, params.unansweredKeys);
+  } else if (ok) {
+    remixLog("live fill OK", { id, label: remixFieldLabel(field) });
+  }
+  return ok;
+}
+
+async function fillGreenhouseRemixFromLiveDom(params: {
+  answers: Record<string, string>;
+  scanFields?: RemixScanField[];
+  gptQuestionLabels?: string[];
+  profileInfo?: BidJobProfileInfo;
+  unanswered: BidFillResult["unanswered"];
+  unansweredKeys: Set<string>;
+}): Promise<number> {
+  remixLog("live DOM fill start");
+  await remixEnsurePhoneCountryFilled(params.answers, params.profileInfo);
+  await dismissOpenGreenhouseMenus();
+
+  // Nudge lazy-loaded bottom questions into the DOM (stay at bottom — no scroll back to top).
+  window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" });
+  await sleep(120);
+
+  let filledCount = 0;
+
+  // Primary: walk scan snapshot by question id — same click path as scan (`readGreenhouseSelectOptions`).
+  filledCount += await fillGreenhouseRemixFromScanSnapshot(params);
+
+  for (let pass = 0; pass < 2; pass++) {
+    remixLog(`live DOM pass ${pass + 1}/2`);
+    const liveFields = sortGreenhouseFieldsDocumentOrder(collectGreenhouseFormFields());
+
+    for (const template of liveFields) {
+      if (template.type === "file" || !template.required) continue;
+      if (remixIsProfileField(template)) {
+        remixLog("live loop skip: profile field", {
+          id: template.input?.id || template.key,
+          label: remixFieldLabel(template),
+        });
+        continue;
+      }
+      const field = matchLiveGreenhouseField(template, liveFields);
+      if (isRemixFieldFilled(field)) continue;
+
+      if (
+        await fillRemixLiveField({
+          field,
+          answers: params.answers,
+          gptQuestionLabels: params.gptQuestionLabels,
+          profileInfo: params.profileInfo,
+          scanFields: params.scanFields,
+          unanswered: params.unanswered,
+          unansweredKeys: params.unansweredKeys,
+        })
+      ) {
+        filledCount++;
+      }
+      await sleep(REMIX_GH.betweenFields);
+    }
+
+    if (pass === 0) await sleep(REMIX_GH.retryGap);
+  }
+
+  filledCount += await fillGreenhouseRequiredCheckboxFields({
+    answers: params.answers,
+    unanswered: params.unanswered,
+    unansweredKeys: params.unansweredKeys,
+    onlyUnfilled: true,
+  });
+
+  window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" });
+  await sleep(200);
+
+  remixLog("bottom retry: custom questions only");
+  // Retry custom application questions after scrolling to the bottom of the form.
+  filledCount += await fillGreenhouseRemixFromScanSnapshot({
+    ...params,
+    customQuestionsOnly: true,
+  });
+
+  remixLog("live DOM fill done", {
+    filledCount,
+    unanswered: params.unanswered.map((u) => u.label.slice(0, 50)),
+  });
+  return filledCount;
+}
+
+/** Remix embed fill — uses GPT answers only (no profile fallback) after the answers batch returns. */
+export async function fillGreenhouseRemixBidForm(params: {
+  profileInfo: BidJobProfileInfo;
+  resumeProfile?: Record<string, unknown> | null;
+  answers: Record<string, string>;
+  pdfBytes?: ArrayBuffer | null;
+  pdfFilename?: string | null;
+  autoSubmit?: boolean;
+  skipNavigate?: boolean;
+  fillMode?: "all" | "profile" | "answers";
+  scanFields?: RemixScanField[];
+  gptQuestionLabels?: string[];
+}): Promise<BidFillResult> {
+  const {
+    answers,
+    profileInfo,
+    resumeProfile,
+    pdfBytes,
+    pdfFilename,
+    autoSubmit,
+    skipNavigate,
+    fillMode = "all",
+    scanFields,
+    gptQuestionLabels,
+  } = params;
+
+  if (!skipNavigate) {
+    const prep = await prepareBidPage("greenhouse");
+    if (!prep.ok) {
+      return {
+        ok: false,
+        platform: "greenhouse",
+        filledCount: 0,
+        unanswered: [],
+        submitted: false,
+        error: prep.error || "Could not reach application form",
+      };
+    }
+  } else {
+    await sleep(400);
+  }
+
+  await waitForGreenhouseApplicationReady();
+  await dismissOpenGreenhouseMenus();
+
+  remixLog("fillGreenhouseRemixBidForm", {
+    fillMode,
+    scanFieldCount: scanFields?.length ?? 0,
+    answerKeyCount: Object.keys(answers).length,
+    gptQuestionCount: gptQuestionLabels?.length ?? 0,
+    answerKeysSample: Object.keys(answers).slice(0, 15),
+    scanFieldsWithResolvedAnswer: (scanFields ?? [])
+      .filter((s) => s.resolvedAnswer?.trim())
+      .map((s) => ({
+        id: s.key.replace(/^gh-/, ""),
+        answer: s.resolvedAnswer!.trim().slice(0, 60),
+      })),
+    scanFieldsMissingAnswer: (scanFields ?? [])
+      .filter((s) => s.required && s.type !== "file" && !remixIsProfileSnap(s))
+      .filter((s) => !s.resolvedAnswer?.trim())
+      .map((s) => ({ id: s.key.replace(/^gh-/, ""), label: remixFieldLabel(s) })),
+  });
+
+  // Answers pass uses scan snapshot — skip slow per-select option loading.
+  if (fillMode === "answers") {
+    if (!scanFields?.length) {
+      return {
+        ok: false,
+        platform: "greenhouse",
+        filledCount: 0,
+        unanswered: [],
+        submitted: false,
+        error: "No scan fields for answer fill.",
+      };
+    }
+  } else {
+    const fields = await collectGreenhouseFormFieldsAsync({ loadSelectOptions: false });
+    if (fields.length === 0) {
+      return {
+        ok: false,
+        platform: "greenhouse",
+        filledCount: 0,
+        unanswered: [],
+        submitted: false,
+        error: "No application form fields found on this page.",
+      };
+    }
+  }
+
+  let filledCount = 0;
+  const unanswered: BidFillResult["unanswered"] = [];
+  const unansweredKeys = new Set<string>();
+
+  if (fillMode === "profile" || fillMode === "all") {
+    filledCount += await fillGreenhouseRemixProfilePass({
+      profileInfo,
+      resumeProfile,
+      pdfBytes,
+      pdfFilename,
+    });
+  } else if (fillMode === "answers" && scanFields?.length) {
+    filledCount += await fillGreenhouseRemixFromLiveDom({
+      answers,
+      scanFields,
+      gptQuestionLabels,
+      profileInfo,
+      unanswered,
+      unansweredKeys,
+    });
+
+    await sleep(REMIX_GH.medium);
+    const liveFields = sortGreenhouseFieldsDocumentOrder(collectGreenhouseFormFields());
+    for (const template of liveFields) {
+      if (template.type === "file" || !template.required) continue;
+      if (remixIsProfileField(template)) continue;
+      const field = matchLiveGreenhouseField(template, liveFields);
+      if (isRemixFieldFilled(field)) continue;
+      if (!isGreenhouseCustomQuestionKey(field.input?.id || field.key)) continue;
+      remixLog("final unanswered: still empty", {
+        id: field.input?.id || field.key,
+        label: remixFieldLabel(field),
+      });
+      pushUnanswered(unanswered, field, unansweredKeys);
+    }
+  }
+
+  remixLog("fillGreenhouseRemixBidForm done", {
+    fillMode,
+    filledCount,
+    unanswered: unanswered.map((u) => ({ key: u.key, label: u.label.slice(0, 50) })),
+  });
+
+  let submitted = false;
+  let captchaRequired = false;
+  let submitClicked = false;
+  if (autoSubmit && unanswered.length === 0 && fillMode !== "profile") {
+    await sleep(3000);
+    const submitResult = await submitGreenhouseApplication();
+    submitted = submitResult.submitted;
+    captchaRequired = submitResult.captchaRequired === true;
+    submitClicked = submitResult.submitClicked === true;
+  }
+
+  return {
+    ok: true,
+    platform: "greenhouse",
+    filledCount,
+    unanswered,
+    submitted,
+    captchaRequired,
+    submitClicked,
+  };
+}

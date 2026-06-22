@@ -5,6 +5,7 @@ import {
 import { detectPlatformFromUrl, getBidPlatformStrategy } from "./bid-platform";
 import { filterAshbyScanFields } from "./bid-ashby";
 import { filterGreenhouseScanFields } from "./bid-greenhouse";
+import { isGreenhouseRemixEmbedForm } from "./bid-greenhouse-remix";
 import { filterLeverScanFields } from "./bid-lever";
 import { filterRipplingScanFields } from "./bid-rippling";
 import { filterWorkableScanFields } from "./bid-workable";
@@ -56,7 +57,10 @@ type ContentMessage =
         key: string;
         label: string;
         options?: string[];
+        resolvedAnswer?: string;
       }>;
+      greenhouseRemixEmbed?: boolean;
+      gptQuestionLabels?: string[];
     }
   | { action: "bidPing" }
   | { action: "chatgptPing" }
@@ -102,6 +106,7 @@ type ContentResponse =
       submitClicked?: boolean;
       steps?: number;
       formReady?: boolean;
+      greenhouseRemixEmbed?: boolean;
     }
   | { ok: false; error: string };
 
@@ -907,7 +912,13 @@ function registerMessageListener(): void {
           sendResponse({ ok: false, error: "No form fields found after navigation" });
           return;
         }
-        sendResponse({ ok: true, fields, steps: prep.steps, formReady: prep.formReady });
+        sendResponse({
+          ok: true,
+          fields,
+          greenhouseRemixEmbed: platform === "greenhouse" && isGreenhouseRemixEmbedForm(),
+          steps: prep.steps,
+          formReady: prep.formReady,
+        });
       } catch (err) {
         sendResponse({
           ok: false,
@@ -919,6 +930,48 @@ function registerMessageListener(): void {
 
     if (msg.action === "fillBidForm") {
       try {
+        const remixOnPage =
+          msg.platform === "greenhouse" && isGreenhouseRemixEmbedForm();
+        console.log("[Udung] fillBidForm received", {
+          platform: msg.platform,
+          fillMode: msg.fillMode ?? "all",
+          url: location.href,
+          greenhouseRemixEmbedFlag: msg.greenhouseRemixEmbed === true,
+          remixOnPage,
+          willUseRemix:
+            msg.platform === "greenhouse" &&
+            (remixOnPage || msg.greenhouseRemixEmbed === true),
+          answerKeyCount: Object.keys(msg.answers ?? {}).length,
+          answerKeysSample: Object.keys(msg.answers ?? {}).slice(0, 12),
+          answerValuesSample: Object.entries(msg.answers ?? {})
+            .filter(
+              ([key]) =>
+                /question_|learn|sponsor|immigration|hear about/i.test(key) ||
+                /learn|sponsor|immigration/i.test(key)
+            )
+            .map(([key, value]) => ({
+              key: key.slice(0, 80),
+              answer: String(value).slice(0, 80),
+            })),
+          scanFieldCount: Array.isArray(msg.scanFields) ? msg.scanFields.length : 0,
+          scanWithResolved: Array.isArray(msg.scanFields)
+            ? msg.scanFields.filter(
+                (f: { resolvedAnswer?: string }) => f.resolvedAnswer?.trim()
+              ).length
+            : 0,
+          scanResolvedSample: Array.isArray(msg.scanFields)
+            ? msg.scanFields
+                .filter((f: { resolvedAnswer?: string; key?: string; label?: string }) =>
+                  f.resolvedAnswer?.trim()
+                )
+                .slice(0, 6)
+                .map((f: { key?: string; label?: string; resolvedAnswer?: string }) => ({
+                  key: f.key,
+                  label: f.label?.slice(0, 70),
+                  resolvedAnswer: f.resolvedAnswer?.slice(0, 80),
+                }))
+            : [],
+        });
         const pdfBytes =
           Array.isArray(msg.pdfBytes) && msg.pdfBytes.length > 0
             ? new Uint8Array(msg.pdfBytes).buffer
@@ -934,6 +987,8 @@ function registerMessageListener(): void {
           skipNavigate: true,
           fillMode: msg.fillMode ?? "all",
           scanFields: Array.isArray(msg.scanFields) ? msg.scanFields : undefined,
+          greenhouseRemixEmbed: msg.greenhouseRemixEmbed === true,
+          gptQuestionLabels: Array.isArray(msg.gptQuestionLabels) ? msg.gptQuestionLabels : undefined,
         });
         if (!result.ok) {
           sendResponse({ ok: false, error: result.error || "Fill failed" });
@@ -1102,3 +1157,4 @@ function registerMessageListener(): void {
 }
 
 registerMessageListener();
+console.log("[Udung] content script ready", location.href);

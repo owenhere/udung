@@ -67,8 +67,15 @@ function ingestBatchEntry(result: Record<string, string>, question: string, answ
   const q = question.trim();
   const a = answer.trim();
   if (!q || !a) return;
+  result[q] = a;
   result[normalizeQuestionKey(q)] = a;
   result[q.toLowerCase()] = a;
+  const match = questionLabelForMatch(q);
+  if (match && match !== q) {
+    result[match] = a;
+    result[normalizeQuestionKey(match)] = a;
+    result[match.toLowerCase()] = a;
+  }
 }
 
 function questionTextFromRow(row: Record<string, unknown>): string {
@@ -235,22 +242,97 @@ function coerceAnswerValue(value: unknown): string | null {
   return null;
 }
 
+/** Pull answers from GPT text when strict JSON.parse fails (unescaped quotes in long keys). */
+function extractBatchAnswersFromBrokenJson(
+  raw: string,
+  questionLabels: string[]
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  const text = stripMarkdownCodeFences(raw);
+
+  const findAnswerAfterLabelFragment = (label: string): string | null => {
+    const fragments = [
+      label,
+      stripPromptDecorations(label),
+      label.slice(0, 80),
+      stripPromptDecorations(label).slice(0, 80),
+    ].filter((f) => f.length >= 8);
+
+    for (const frag of fragments) {
+      const idx = text.indexOf(frag);
+      if (idx < 0) continue;
+      const tail = text.slice(idx);
+      const m = tail.match(/.*?"\s*:\s*"((?:[^"\\]|\\.)*)"/s);
+      if (m?.[1]) {
+        const val = m[1].replace(/\\"/g, '"').trim();
+        if (val) return val;
+      }
+    }
+    return null;
+  };
+
+  for (let i = 0; i < questionLabels.length; i++) {
+    const label = questionLabels[i];
+    let found = findAnswerAfterLabelFragment(label);
+
+    if (!found) {
+      const numKeys = [String(i + 1), String(i)];
+      for (const numKey of numKeys) {
+        const re = new RegExp(`"${numKey}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`);
+        const m = text.match(re);
+        if (m?.[1]) {
+          found = m[1].replace(/\\"/g, '"').trim();
+          break;
+        }
+      }
+    }
+
+    if (found) ingestBatchEntry(result, label, found);
+  }
+
+  if (Object.keys(result).length === 0) {
+    const pairRe = /"((?:[^"\\]|\\.)*)"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+    let match: RegExpExecArray | null;
+    while ((match = pairRe.exec(text)) !== null) {
+      const key = match[1].replace(/\\"/g, '"').trim();
+      const val = match[2].replace(/\\"/g, '"').trim();
+      if (key && val && !BATCH_WRAPPER_KEYS.includes(key)) {
+        ingestBatchEntry(result, key, val);
+      }
+    }
+  }
+
+  return result;
+}
+
 export function parseBatchQaJsonResponse(
   raw: string,
   options?: { questionLabels?: string[] }
 ): Record<string, string> {
   const result: Record<string, string> = {};
   const parsed = tryParseJson(raw);
-  if (!parsed || typeof parsed !== "object") return result;
 
-  if (Array.isArray(parsed)) {
-    parseBatchFromArray(parsed, result);
-  } else {
-    parseBatchFromObject(parsed as Record<string, unknown>, result);
+  if (parsed && typeof parsed === "object") {
+    if (Array.isArray(parsed)) {
+      parseBatchFromArray(parsed, result);
+    } else {
+      parseBatchFromObject(parsed as Record<string, unknown>, result);
+    }
+
+    if (options?.questionLabels?.length) {
+      mapNumberedBatchKeys(parsed, options.questionLabels, result);
+    }
   }
 
-  if (options?.questionLabels?.length) {
-    mapNumberedBatchKeys(parsed, options.questionLabels, result);
+  if (
+    Object.keys(result).length === 0 &&
+    options?.questionLabels?.length &&
+    looksLikeBatchJson(raw)
+  ) {
+    const fuzzy = extractBatchAnswersFromBrokenJson(raw, options.questionLabels);
+    for (const [key, value] of Object.entries(fuzzy)) {
+      ingestBatchEntry(result, key, value);
+    }
   }
 
   return result;
@@ -319,10 +401,15 @@ export function applyBatchAnswersToFields(
     if (answers[field.key]) return;
     const ans = findBatchAnswerForLabel(batchAnswers, field.label, { index, questionLabels });
     if (!ans) return;
+    const matchLabel = questionLabelForMatch(field.label);
     answers[field.key] = ans;
+    const bareKey = field.key.replace(/^gh-/, "");
+    if (bareKey) answers[bareKey] = ans;
     answers[field.label.toLowerCase()] = ans;
     answers[normalizeQuestionKey(field.label)] = ans;
+    answers[normalizeQuestionKey(matchLabel)] = ans;
     answers[normalizeQuestionKey(stripPromptDecorations(field.label))] = ans;
+    answers[matchLabel.toLowerCase()] = ans;
   });
 
   return answers;
@@ -332,10 +419,16 @@ export function applyBatchAnswersToFields(
 export function questionLabelForMatch(label: string): string {
   let core = stripPromptDecorations(label)
     .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/[\u201C\u201D\u2018\u2019]/g, '"')
     .replace(/\s+/g, " ")
     .trim();
   const idx = core.indexOf(" (");
   if (idx > 24) core = core.slice(0, idx).trim();
+  // Long Greenhouse questions often include extra sentences after the main "?".
+  if (core.length > 100) {
+    const qIdx = core.indexOf("?");
+    if (qIdx > 40) core = core.slice(0, qIdx + 1).trim();
+  }
   return core;
 }
 
