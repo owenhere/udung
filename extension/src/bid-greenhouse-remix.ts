@@ -3,8 +3,12 @@ import type { BidJobProfileInfo } from "./bid-api";
 import { prepareBidPage } from "./bid-navigate";
 import { mapFreeformAnswerToChoiceOptions, profileFieldAnswerFromInfo } from "./answer-bank-classify";
 import {
+  findAnswerByLabelVariants,
   findBatchAnswerForLabel,
+  findVisaSponsorshipAnswer,
   isDirectProfileFieldLabel,
+  isVisaSponsorshipQuestionLabel,
+  isWorkAuthorizationWithoutSponsorshipLabel,
   normalizeQuestionKey,
   questionLabelForMatch,
 } from "./chatgpt-parse";
@@ -36,6 +40,7 @@ import {
   isGreenhouseFileFilled,
   isGreenhouseResumeField,
   uploadPdfToInput,
+  uploadGreenhouseCoverLetterDocx,
   isGreenhouseSelectFilled,
   dismissOpenGreenhouseMenus,
   submitGreenhouseApplication,
@@ -145,6 +150,20 @@ function remixPendingIndexForSnap(
   );
   if (exact >= 0) return exact;
 
+  if (isWorkAuthorizationWithoutSponsorshipLabel(snap.label)) {
+    const idx = gptQuestionLabels.findIndex((label) =>
+      isWorkAuthorizationWithoutSponsorshipLabel(label)
+    );
+    if (idx >= 0) return idx;
+  }
+
+  if (isVisaSponsorshipQuestionLabel(snap.label)) {
+    const idx = gptQuestionLabels.findIndex((label) =>
+      isVisaSponsorshipQuestionLabel(label)
+    );
+    if (idx >= 0) return idx;
+  }
+
   if (snapNorm.includes("sponsor") || snapNorm.includes("immigration") || snapNorm.includes("h1b")) {
     const idx = gptQuestionLabels.findIndex((label) => {
       const ln = normalizeQuestionKey(questionLabelForMatch(label));
@@ -203,6 +222,9 @@ function remixAnswerByScanField(
     if (value) return value;
   }
 
+  const fromVariants = findAnswerByLabelVariants(answers, snap.label);
+  if (fromVariants) return fromVariants;
+
   const pendingIndex = remixPendingIndexForSnap(snap, gptQuestionLabels);
   if (pendingIndex >= 0) {
     const numeric =
@@ -242,23 +264,26 @@ function remixAnswerFromAnyEntry(
   answers: Record<string, string>
 ): string {
   const core = normalizeQuestionKey(questionLabelForMatch(snap.label));
-  const isSponsor =
-    core.includes("sponsor") || core.includes("immigration") || core.includes("h1b");
+  const isSponsor = isVisaSponsorshipQuestionLabel(snap.label);
   const isLearn =
     (core.includes("learn") || core.includes("hear") || core.includes("find")) &&
     (core.includes("opportun") || core.includes("about") || core.includes("this"));
 
   if (!isSponsor && !isLearn) return "";
 
+  if (isSponsor) {
+    const sponsorship = findVisaSponsorshipAnswer(answers);
+    if (sponsorship) {
+      const mapped = mapFreeformAnswerToChoiceOptions(snap.label, sponsorship, ["Yes", "No"]);
+      if (mapped) return mapped;
+      if (/^(yes|no)\b/i.test(sponsorship)) return sponsorship;
+    }
+    return "";
+  }
+
   for (const [rawKey, value] of Object.entries(answers)) {
     const v = value.trim();
     if (!v) continue;
-
-    if (isSponsor && rawKey !== "country" && rawKey !== "gh-country") {
-      const mapped = mapFreeformAnswerToChoiceOptions(snap.label, v, ["Yes", "No"]);
-      if (mapped) return mapped;
-      if (/^(yes|no)\b/i.test(v)) return v;
-    }
 
     if (isLearn && v.length >= 2 && v.length <= 255 && !/^(yes|no)\b/i.test(v)) {
       const nk = normalizeQuestionKey(questionLabelForMatch(rawKey));
@@ -680,6 +705,10 @@ function remixKeywordAnswerFromMap(
 ): string {
   const core = normalizeQuestionKey(questionLabelForMatch(snap.label));
   const id = snap.key.replace(/^gh-/, "");
+
+  if (isVisaSponsorshipQuestionLabel(snap.label)) {
+    return findVisaSponsorshipAnswer(answers) ?? "";
+  }
 
   if (id === "country" && !core.includes("reside") && !core.includes("work")) {
     for (const key of [snap.key, "gh-country", "country"]) {
@@ -1211,6 +1240,7 @@ export async function fillGreenhouseRemixBidForm(params: {
   answers: Record<string, string>;
   pdfBytes?: ArrayBuffer | null;
   pdfFilename?: string | null;
+  coverLetterDocxBytes?: ArrayBuffer | null;
   autoSubmit?: boolean;
   skipNavigate?: boolean;
   fillMode?: "all" | "profile" | "answers";
@@ -1223,6 +1253,7 @@ export async function fillGreenhouseRemixBidForm(params: {
     resumeProfile,
     pdfBytes,
     pdfFilename,
+    coverLetterDocxBytes,
     autoSubmit,
     skipNavigate,
     fillMode = "all",
@@ -1313,6 +1344,13 @@ export async function fillGreenhouseRemixBidForm(params: {
       unanswered,
       unansweredKeys,
     });
+
+    if (coverLetterDocxBytes) {
+      if (await uploadGreenhouseCoverLetterDocx(coverLetterDocxBytes)) {
+        filledCount++;
+        remixLog("cover letter docx uploaded");
+      }
+    }
 
     await sleep(REMIX_GH.medium);
     const liveFields = sortGreenhouseFieldsDocumentOrder(collectGreenhouseFormFields());

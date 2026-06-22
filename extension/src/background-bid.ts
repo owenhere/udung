@@ -18,16 +18,46 @@ import {
 } from "./answer-bank-classify";
 import {
   applyBatchAnswersToFields,
+  findAnswerByLabelVariants,
+  findAnswerForInputName,
   findBatchAnswerForLabel,
+  findVisaSponsorshipAnswer,
+  findAnswerInParsedObject,
   isDirectProfileFieldLabel,
+  isVisaSponsorshipQuestionLabel,
+  isWorkAuthorizationWithoutSponsorshipLabel,
   normalizeQuestionKey,
   parseBatchQaJsonResponse,
+  parseLeverBatchQaJsonResponse,
+  parseRawBatchJson,
+  LEVER_BATCH_CHUNK_SIZE,
   questionLabelForMatch,
+  questionLabelsMatchForFuzzy,
 } from "./chatgpt-parse";
 import { ripplingApplyUrl } from "./bid-rippling";
-import { isLeverCurrentLocationLabel } from "./bid-lever";
+import {
+  isLeverAddressComponentLabel,
+  isLeverCardInputName,
+  isLeverCurrentLocationLabel,
+  applyLeverTemplateCardAnswers,
+  backfillLeverCardAnswersFromLabels,
+  buildLeverCardAnswerMap,
+  forceLeverAnswersFromPendingIndex,
+  hydrateLeverCardAnswers,
+  leverGptKeyForField,
+  leverPromptLabelForField,
+  mapLeverBatchAnswersToNamedFields,
+  pickRicherCardTemplates,
+  pendingIndexForLeverField,
+  storeLeverFieldAnswer,
+} from "./bid-lever";
 import { workableApplyUrl } from "./bid-workable";
 import { isConnectionError, sendTabMessage } from "./tab-messaging";
+import {
+  buildCoverLetterDocx,
+  extractCoverLetterTextFromAnswers,
+  isCoverLetterQuestionLabel,
+} from "./cover-letter-docx";
 
 /** Keep in sync with bid-platform.ts STRATEGIES (background SW must not import bid-platform — shared chunk breaks MV3). */
 function getBidPlatformStrategy(platform: BidPlatform): {
@@ -114,10 +144,18 @@ function truncateAnswer(value: string, maxLength?: number): string {
 
 function storeAnswer(
   answers: Record<string, string>,
-  field: { key: string; label: string; maxLength?: number },
+  field: { key: string; label: string; maxLength?: number; inputName?: string },
   value: string
 ): void {
   const trimmed = truncateAnswer(value.trim(), field.maxLength);
+  if (field.inputName) {
+    storeLeverFieldAnswer(answers, field, trimmed);
+    const matchLabel = questionLabelForMatch(field.label);
+    answers[normalizeQuestionKey(field.label)] = trimmed;
+    answers[normalizeQuestionKey(matchLabel)] = trimmed;
+    answers[matchLabel.toLowerCase()] = trimmed;
+    return;
+  }
   const matchLabel = questionLabelForMatch(field.label);
   answers[field.key] = trimmed;
   const bareKey = field.key.replace(/^gh-/, "");
@@ -159,6 +197,7 @@ function shouldResolveField(
     key: string;
     type: string;
     required?: boolean;
+    inputName?: string;
   },
   platform: BidPlatform,
   useChatGpt = false,
@@ -195,14 +234,23 @@ function shouldResolveField(
   }
   // Standard name/email/phone/resume fields — filled from profile, not GPT.
   // Application questions that mention phone/email (e.g. SMS consent) still go to GPT.
-  if (isDirectProfileFieldLabel(field.label)) return false;
+  if (isDirectProfileFieldLabel(field.label)) {
+    if (
+      platform === "lever" &&
+      isLeverCardInputName(field.inputName) &&
+      isLeverAddressComponentLabel(field.label)
+    ) {
+      return true;
+    }
+    return false;
+  }
   if (platform === "greenhouse" && isGreenhouseAsyncLocationLabel(field.label)) return false;
   if (platform === "lever" && isLeverCurrentLocationLabel(field.label)) return false;
   return true;
 }
 
 function dedupeScanFields<
-  T extends { label: string; key: string; options?: string[] }
+  T extends { label: string; key: string; options?: string[]; inputName?: string }
 >(fields: T[]): T[] {
   const byKey = new Map<string, T>();
   for (const field of fields) {
@@ -212,6 +260,36 @@ function dedupeScanFields<
     }
   }
   return Array.from(byKey.values());
+}
+
+/** Merge a post-resume scan into the initial scan (Lever may reveal card fields after upload). */
+function mergeScanFields<
+  T extends { label: string; key: string; inputName?: string; options?: string[] }
+>(base: T[], fresh: T[]): T[] {
+  const byKey = new Map<string, T>();
+  for (const field of base) byKey.set(field.key, field);
+  for (const field of fresh) {
+    const existing = byKey.get(field.key);
+    if (!existing) {
+      byKey.set(field.key, field);
+      continue;
+    }
+    byKey.set(field.key, {
+      ...existing,
+      ...field,
+      options:
+        (field.options?.length ?? 0) > (existing.options?.length ?? 0)
+          ? field.options
+          : existing.options,
+    });
+  }
+  return Array.from(byKey.values());
+}
+
+function countLeverCardScanFields(
+  fields?: Array<{ label: string; key: string; inputName?: string }>
+): number {
+  return fields?.filter((f) => f.inputName?.startsWith("cards[")).length ?? 0;
 }
 
 /** One GPT prompt entry per unique question label (DOM + remix loader can surface the same question twice). */
@@ -237,10 +315,17 @@ async function resolveBatchQuestionAnswers(
     options?: string[];
     choiceMode?: "single" | "multi" | "dropdown";
     maxLength?: number;
+    inputName?: string;
   }[],
   useChatGpt: boolean,
   promptConditions?: string,
-  opts?: { greenhouseRemixEmbed?: boolean }
+  opts?: {
+    greenhouseRemixEmbed?: boolean;
+    cardTemplates?: Record<
+      string,
+      Array<{ label: string; type: string; options?: string[] }>
+    >;
+  }
 ): Promise<{
   answers: Record<string, string>;
   gptQuestionLabels: string[];
@@ -276,14 +361,43 @@ async function resolveBatchQuestionAnswers(
     }
   }
 
-  const pending = dedupeFieldsByQuestionLabel(
-    uniqueFields.filter(
-      (field) =>
-        shouldResolveField(field, platform, useChatGpt, resolveOpts) &&
-        !answers[field.key] &&
-        !answers[normalizeQuestionKey(field.label)]
-    )
+  const filteredPending = uniqueFields.filter((field) => {
+    if (!shouldResolveField(field, platform, useChatGpt, resolveOpts)) return false;
+    if (answers[field.key]?.trim()) return false;
+    if (platform === "lever" && field.inputName) return true;
+    return !answers[normalizeQuestionKey(field.label)];
+  });
+  let pending =
+    platform === "lever" ? filteredPending : dedupeFieldsByQuestionLabel(filteredPending);
+
+  const gptPromptLabel = (field: (typeof pending)[number]) =>
+    platform === "lever" ? leverPromptLabelForField(field, pending) : field.label;
+
+  const gptAnswerKey = (field: (typeof pending)[number]) =>
+    platform === "lever" ? leverGptKeyForField(field) : gptPromptLabel(field);
+
+  const coverLetterFileField = uniqueFields.find(
+    (field) =>
+      field.type === "file" &&
+      field.required !== false &&
+      isCoverLetterQuestionLabel(field.label)
   );
+  if (useChatGpt && coverLetterFileField) {
+    const coverLabel = coverLetterFileField.label.trim() || "Cover Letter";
+    const hasCoverInPending = pending.some((f) => isCoverLetterQuestionLabel(f.label));
+    if (!hasCoverInPending) {
+      pending = dedupeFieldsByQuestionLabel([
+        ...pending,
+        {
+          key: "gh-cover_letter_text",
+          label: coverLabel,
+          type: "textarea",
+          required: true,
+        },
+      ]);
+    }
+  }
+
   if (pending.length === 0 || !useChatGpt) {
     console.log("[Udung BG] resolveBatchQuestionAnswers early return", {
       useChatGpt,
@@ -297,7 +411,7 @@ async function resolveBatchQuestionAnswers(
     });
     return {
       answers,
-      gptQuestionLabels: pending.map((field) => field.label),
+      gptQuestionLabels: pending.map((field) => gptAnswerKey(field)),
       meta: {
         waitedForGpt: false,
         earlyReturnReason: !useChatGpt ? "useChatGpt_disabled" : "no_pending_questions",
@@ -307,135 +421,285 @@ async function resolveBatchQuestionAnswers(
     };
   }
 
-  const prompt = buildBatchQuestionsJsonPrompt({
-    questions: pending.map((field) => ({
-      label: field.label,
-      type: field.type,
-      options: field.options,
-      choiceMode: field.choiceMode,
-      maxLength: field.maxLength,
-    })),
-    company: job.company,
-    title: job.title,
-    jdSnippet: job.jd.slice(0, 2500),
-    profile: job.profile,
-    conditions: promptConditions,
-  });
+  const pendingChunks: (typeof pending)[] =
+    platform === "lever" && pending.length > LEVER_BATCH_CHUNK_SIZE
+      ? Array.from(
+          { length: Math.ceil(pending.length / LEVER_BATCH_CHUNK_SIZE) },
+          (_, i) =>
+            pending.slice(
+              i * LEVER_BATCH_CHUNK_SIZE,
+              (i + 1) * LEVER_BATCH_CHUNK_SIZE
+            )
+        )
+      : [pending];
 
-  const qaJob = await createQaJob({
-    questionLabel: `Application questions (${job.company})`,
-    prompt,
-    profileId: job.profileId,
-    fieldType: "batch",
-    context: {
-      batch: true,
+  const batchAnswers: Record<string, string> = {};
+  let parsedBatch: unknown = null;
+  let lastQaJobId: string | undefined;
+
+  for (let chunkIndex = 0; chunkIndex < pendingChunks.length; chunkIndex++) {
+    const chunk = pendingChunks[chunkIndex]!;
+    const chunkTotal = pendingChunks.length;
+
+    const prompt = buildBatchQuestionsJsonPrompt({
+      questions: chunk.map((field) => ({
+        label: platform === "lever" ? field.label : gptPromptLabel(field),
+        inputName: platform === "lever" ? leverGptKeyForField(field) : undefined,
+        type: field.type,
+        options: field.options,
+        choiceMode: field.choiceMode,
+        maxLength: field.maxLength,
+      })),
+      answerKeyField: platform === "lever" ? "inputName" : "label",
+      responseFormat: platform === "lever" ? "array" : "object",
       company: job.company,
       title: job.title,
-      platform: job.platform,
-      bidFilename: job.filename,
-      questionCount: pending.length,
-      questionLabels: pending.map((field) => field.label),
-    },
-  });
+      jdSnippet: job.jd.slice(0, 1500),
+      profile: job.profile,
+      conditions: promptConditions,
+      batchPart:
+        chunkTotal > 1 ? { index: chunkIndex, total: chunkTotal } : undefined,
+    });
 
-  console.log("[Udung BG] waiting for GPT QA job", {
-    qaJobId: qaJob.id,
-    pendingCount: pending.length,
-    pendingLabels: pending.map((f) => f.label.slice(0, 70)),
-  });
+    const qaJob = await createQaJob({
+      questionLabel:
+        chunkTotal > 1
+          ? `Application questions (${job.company}) ${chunkIndex + 1}/${chunkTotal}`
+          : `Application questions (${job.company})`,
+      prompt,
+      profileId: job.profileId,
+      fieldType: "batch",
+      context: {
+        batch: true,
+        company: job.company,
+        title: job.title,
+        platform: job.platform,
+        bidFilename: job.filename,
+        questionCount: chunk.length,
+        batchIndex: chunkIndex,
+        batchTotal: chunkTotal,
+        questionIds: chunk.map((field) => gptAnswerKey(field)),
+        questionLabels: chunk.map((field) => gptAnswerKey(field)),
+      },
+    });
 
-  const answered = await waitForQaAnswer(qaJob.id, { timeoutMs: 240000 });
-  const raw = answered.rawChatGptResponse || answered.answer || "";
-  const questionLabels = pending.map((field) => field.label);
-  const batchAnswers = parseBatchQaJsonResponse(raw, { questionLabels });
+    console.log("[Udung BG] waiting for GPT QA job", {
+      qaJobId: qaJob.id,
+      chunkIndex: chunkIndex + 1,
+      chunkTotal,
+      pendingCount: chunk.length,
+      pendingLabels: chunk.map((f) => f.label.slice(0, 70)),
+    });
 
-  console.log("[Udung BG] GPT raw response from QA job", {
-    qaJobId: qaJob.id,
-    status: answered.status,
-    rawLength: raw.length,
-    usedRawChatGptResponse: Boolean(answered.rawChatGptResponse?.trim()),
-    answerFieldLength: answered.answer?.length ?? 0,
-    rawPreview: raw.slice(0, 800),
-    parsedKeyCount: Object.keys(batchAnswers).length,
-    parsedEntries: Object.entries(batchAnswers).map(([key, value]) => ({
-      key: key.slice(0, 80),
-      answer: value.slice(0, 80),
-    })),
-  });
+    const answered = await waitForQaAnswer(qaJob.id, { timeoutMs: 240000 });
+    const raw = answered.rawChatGptResponse || answered.answer || "";
+    const chunkPending = chunk.map((field) => ({
+      label: field.label,
+      inputName: gptAnswerKey(field),
+    }));
+    const chunkAnswers =
+      platform === "lever"
+        ? parseLeverBatchQaJsonResponse(raw, chunkPending)
+        : parseBatchQaJsonResponse(raw, {
+            questionLabels: chunk.map((field) => gptAnswerKey(field)),
+          });
+
+    const parsedIds = new Set(
+      Object.keys(chunkAnswers).filter((k) => k.startsWith("cards[") || k === "name" || k === "email" || k === "phone")
+    );
+
+    console.log("[Udung BG] GPT raw response from QA job", {
+      qaJobId: qaJob.id,
+      chunkIndex: chunkIndex + 1,
+      chunkTotal,
+      status: answered.status,
+      rawLength: raw.length,
+      expectedCount: chunk.length,
+      parsedKeyCount: parsedIds.size,
+      usedRawChatGptResponse: Boolean(answered.rawChatGptResponse?.trim()),
+      answerFieldLength: answered.answer?.length ?? 0,
+      rawPreview: raw.slice(0, 800),
+      parsedEntries: Object.entries(chunkAnswers)
+        .filter(([key]) => key.startsWith("cards[") || ["name", "email", "phone"].includes(key))
+        .slice(0, 8)
+        .map(([key, value]) => ({
+          key: key.slice(0, 80),
+          answer: value.slice(0, 80),
+        })),
+    });
+
+    if (parsedIds.size < Math.min(chunk.length, 3)) {
+      console.warn("[Udung BG] GPT batch chunk under-filled", {
+        chunkIndex: chunkIndex + 1,
+        expected: chunk.length,
+        parsed: parsedIds.size,
+        rawTail: raw.slice(-400),
+      });
+    }
+
+    Object.assign(batchAnswers, chunkAnswers);
+    parsedBatch = parseRawBatchJson(raw);
+    lastQaJobId = qaJob.id;
+  }
+
+  const questionLabels = pending.map((field) => gptAnswerKey(field));
   for (const [key, value] of Object.entries(batchAnswers)) {
     const trimmed = value?.trim();
     if (trimmed) answers[key] = trimmed;
   }
+  if (platform === "lever" && opts?.cardTemplates) {
+    const templateMap = applyLeverTemplateCardAnswers({
+      answers,
+      batchAnswers,
+      cardTemplates: opts.cardTemplates,
+      pending,
+      questionLabels,
+      parsedBatch,
+      profileInfo: job.profileInfo,
+      profileRecord: job.profile,
+    });
+    console.log("[Udung BG] lever template card answers applied", {
+      templateCardCount: Object.keys(opts.cardTemplates).length,
+      mappedCount: Object.keys(templateMap).length,
+      street: templateMap["cards[2ff575bd-e7c8-4226-b10c-3ee208d63806][field2]"]?.slice(0, 80) || "",
+      sponsorship:
+        templateMap["cards[2651cb46-966d-4965-9485-9356468fae9b][field4]"]?.slice(0, 40) || "",
+      attendanceEnd:
+        templateMap["cards[568d9ff2-76d4-42a1-9b30-5786deca7798][field5]"]?.slice(0, 40) || "",
+      batchStreet:
+        batchAnswers["cards[2ff575bd-e7c8-4226-b10c-3ee208d63806][field2]"] ||
+        batchAnswers["Street"] ||
+        batchAnswers["street"] ||
+        "",
+      rawStreet: findAnswerInParsedObject(parsedBatch, "Street")?.slice(0, 80) || "",
+    });
+  }
+  if (platform === "lever") {
+    backfillLeverCardAnswersFromLabels(uniqueFields, [batchAnswers, answers], answers);
+  }
   const gptFields = uniqueFields.filter((field) =>
     shouldResolveField(field, platform, useChatGpt, resolveOpts)
   );
-  // Map batch JSON using the same field order/indexes sent to GPT (`pending`).
-  Object.assign(answers, applyBatchAnswersToFields(pending, batchAnswers, answers));
+  if (platform === "lever") {
+    for (const field of pending) {
+      const inputName = gptAnswerKey(field);
+      const ans = findAnswerForInputName(batchAnswers, inputName);
+      if (ans) storeAnswer(answers, field, ans);
+    }
+    for (const field of uniqueFields) {
+      if (!field.inputName || answers[field.key]?.trim()) continue;
+      const ans = findAnswerForInputName(batchAnswers, field.inputName);
+      if (ans) storeAnswer(answers, field, ans);
+    }
+  } else {
+    Object.assign(answers, applyBatchAnswersToFields(pending, batchAnswers, answers, { questionLabels }));
 
-  for (const [index, field] of pending.entries()) {
-    const ans =
-      findBatchAnswerForLabel(batchAnswers, field.label, { index, questionLabels }) ??
-      batchAnswers[String(index + 1)]?.trim() ??
-      batchAnswers[String(index)]?.trim();
-    if (ans) storeAnswer(answers, field, ans);
+    for (const [index, field] of pending.entries()) {
+      const ans =
+        findBatchAnswerForLabel(batchAnswers, gptAnswerKey(field), { index, questionLabels }) ??
+        batchAnswers[String(index + 1)]?.trim() ??
+        batchAnswers[String(index)]?.trim();
+      if (ans) storeAnswer(answers, field, ans);
+    }
+
+    for (const field of uniqueFields) {
+      if (answers[field.key]?.trim()) continue;
+      const pendingIndex = pendingIndexForLeverField(field, pending);
+      if (pendingIndex < 0) continue;
+      const ans =
+        answers[String(pendingIndex + 1)]?.trim() ??
+        answers[String(pendingIndex)]?.trim() ??
+        findBatchAnswerForLabel(batchAnswers, gptAnswerKey(pending[pendingIndex]), {
+          index: pendingIndex,
+          questionLabels,
+        });
+      if (ans) storeAnswer(answers, field, ans);
+    }
+
+    for (const field of gptFields) {
+      if (answers[field.key]) continue;
+      const pendingIndex = pendingIndexForLeverField(field, pending);
+      const ans = findBatchAnswerForLabel(
+        batchAnswers,
+        pendingIndex >= 0 ? gptAnswerKey(pending[pendingIndex]) : field.label,
+        {
+          index: pendingIndex >= 0 ? pendingIndex : undefined,
+          questionLabels,
+        }
+      );
+      if (ans) storeAnswer(answers, field, ans);
+    }
+
+    for (const field of uniqueFields) {
+      if (answers[field.key]?.trim()) continue;
+      if (!shouldResolveField(field, platform, useChatGpt, resolveOpts)) continue;
+      const pendingIndex = pendingIndexForLeverField(field, pending);
+      const promptLabel =
+        pendingIndex >= 0 ? gptAnswerKey(pending[pendingIndex]) : field.label;
+      const ans =
+        findBatchAnswerForLabel(batchAnswers, promptLabel, {
+          index: pendingIndex >= 0 ? pendingIndex : undefined,
+          questionLabels,
+        }) ??
+        findBatchAnswerForLabel(answers, promptLabel, {
+          index: pendingIndex >= 0 ? pendingIndex : undefined,
+          questionLabels,
+        });
+      if (ans) storeAnswer(answers, field, ans);
+    }
   }
 
-  for (const field of uniqueFields) {
-    if (answers[field.key]?.trim()) continue;
-    const pendingIndex = pending.findIndex(
-      (p) => p.key === field.key || normalizeQuestionKey(p.label) === normalizeQuestionKey(field.label)
-    );
-    if (pendingIndex < 0) continue;
-    const ans =
-      answers[String(pendingIndex + 1)]?.trim() ??
-      answers[String(pendingIndex)]?.trim() ??
-      findBatchAnswerForLabel(batchAnswers, field.label, {
-        index: pendingIndex,
-        questionLabels,
-      });
-    if (ans) storeAnswer(answers, field, ans);
-  }
-
-  for (const field of gptFields) {
-    if (answers[field.key]) continue;
-    const pendingIndex = pending.findIndex(
-      (p) => normalizeQuestionKey(p.label) === normalizeQuestionKey(field.label)
-    );
-    const ans = findBatchAnswerForLabel(batchAnswers, field.label, {
-      index: pendingIndex >= 0 ? pendingIndex : undefined,
+  if (platform === "lever") {
+    forceLeverAnswersFromPendingIndex(pending, batchAnswers, questionLabels, answers);
+    mapLeverBatchAnswersToNamedFields({
+      fields: uniqueFields,
+      pending,
+      batchAnswers,
+      answers,
       questionLabels,
+      promptLabelFor: (field, index) => gptAnswerKey(pending[index] ?? field),
     });
-    if (ans) storeAnswer(answers, field, ans);
-  }
-
-  // Map every GPT label key onto scan field keys (handles label-key JSON from ChatGPT).
-  for (const field of uniqueFields) {
-    if (answers[field.key]?.trim()) continue;
-    if (!shouldResolveField(field, platform, useChatGpt, resolveOpts)) continue;
-    const pendingIndex = pending.findIndex(
-      (p) =>
-        p.key === field.key ||
-        normalizeQuestionKey(p.label) === normalizeQuestionKey(field.label)
-    );
-    const ans =
-      findBatchAnswerForLabel(batchAnswers, field.label, {
-        index: pendingIndex >= 0 ? pendingIndex : undefined,
-        questionLabels,
-      }) ??
-      findBatchAnswerForLabel(answers, field.label, {
-        index: pendingIndex >= 0 ? pendingIndex : undefined,
-        questionLabels,
-      });
-    if (ans) storeAnswer(answers, field, ans);
+    backfillLeverCardAnswersFromLabels(uniqueFields, [batchAnswers, answers], answers);
+    hydrateLeverCardAnswers(uniqueFields, answers, {
+      gptQuestionLabels: questionLabels,
+      cardTemplates: opts?.cardTemplates,
+    });
+    for (const field of uniqueFields) {
+      if (field.type !== "radio" && field.type !== "checkbox") continue;
+      if (!isLeverCardInputName(field.inputName)) continue;
+      if (answers[field.key]?.trim()) continue;
+      const ans =
+        findAnswerForInputName(batchAnswers, field.inputName) ??
+        findAnswerForInputName(answers, field.inputName);
+      if (ans) storeLeverFieldAnswer(answers, field, ans);
+    }
+    const personalLabels = ["Street", "City", "State", "Zip Code", "Country"];
+    console.log("[Udung BG] lever personal info answer keys after map", {
+      personalFields: uniqueFields
+        .filter((f) => personalLabels.includes(f.label) && f.inputName?.startsWith("cards["))
+        .map((f) => ({
+          label: f.label,
+          key: f.key,
+          inputName: f.inputName,
+          mappedAnswer: answers[f.key]?.slice(0, 80) || "",
+          labelKeyAnswer: answers[normalizeQuestionKey(f.label)]?.slice(0, 80) || "",
+          inputNameAnswer: f.inputName ? answers[f.inputName]?.slice(0, 80) || "" : "",
+        })),
+      batchStreet:
+        batchAnswers["cards[2ff575bd-e7c8-4226-b10c-3ee208d63806][field2]"] ||
+        batchAnswers["Street"] ||
+        batchAnswers["street"] ||
+        "",
+      batchCity: batchAnswers["City"] || batchAnswers["city"] || "",
+    });
   }
 
   const fieldMapping = pending.map((field) => ({
     key: field.key,
+    inputName: field.inputName?.slice(0, 60) || "",
     label: field.label.slice(0, 70),
     mappedAnswer: answers[field.key]?.slice(0, 80) || "",
-    fromBatch: findBatchAnswerForLabel(batchAnswers, field.label, {
-      questionLabels,
-    })?.slice(0, 80),
+    fromBatch: findAnswerForInputName(batchAnswers, gptAnswerKey(field))?.slice(0, 80),
   }));
 
   console.log("[Udung BG] GPT answers mapped", {
@@ -451,12 +715,14 @@ async function resolveBatchQuestionAnswers(
 
   return {
     answers,
-    gptQuestionLabels: pending.map((field) => field.label),
+    gptQuestionLabels: pending.map((field) => gptAnswerKey(field)),
     meta: {
       waitedForGpt: true,
       pendingCount: pending.length,
-      parsedKeyCount: Object.keys(batchAnswers).length,
-      qaJobId: qaJob.id,
+      parsedKeyCount: Object.keys(batchAnswers).filter(
+        (k) => k.startsWith("cards[") || k === "name" || k === "email" || k === "phone"
+      ).length,
+      qaJobId: lastQaJobId,
     },
   };
 }
@@ -478,6 +744,11 @@ function attachResolvedAnswersToScanFields<
 ): Array<T & { resolvedAnswer?: string }> {
   const pendingIndexForField = (field: T): number => {
     if (!gptQuestionLabels.length) return -1;
+    const inputName = (field as { inputName?: string }).inputName?.trim();
+    if (inputName) {
+      const byName = gptQuestionLabels.findIndex((key) => key === inputName);
+      if (byName >= 0) return byName;
+    }
     const snapNorm = normalizeQuestionKey(questionLabelForMatch(field.label));
     const exact = gptQuestionLabels.findIndex(
       (label) =>
@@ -485,11 +756,17 @@ function attachResolvedAnswersToScanFields<
     );
     if (exact >= 0) return exact;
 
-    if (snapNorm.includes("sponsor") || snapNorm.includes("immigration") || snapNorm.includes("h1b")) {
-      const idx = gptQuestionLabels.findIndex((label) => {
-        const ln = normalizeQuestionKey(questionLabelForMatch(label));
-        return ln.includes("sponsor") || ln.includes("immigration") || ln.includes("h1b");
-      });
+    if (isWorkAuthorizationWithoutSponsorshipLabel(field.label)) {
+      const idx = gptQuestionLabels.findIndex((label) =>
+        isWorkAuthorizationWithoutSponsorshipLabel(label)
+      );
+      if (idx >= 0) return idx;
+    }
+
+    if (isVisaSponsorshipQuestionLabel(field.label)) {
+      const idx = gptQuestionLabels.findIndex((label) =>
+        isVisaSponsorshipQuestionLabel(label)
+      );
       if (idx >= 0) return idx;
     }
 
@@ -513,12 +790,11 @@ function attachResolvedAnswersToScanFields<
     for (let i = 0; i < gptQuestionLabels.length; i++) {
       const ln = normalizeQuestionKey(questionLabelForMatch(gptQuestionLabels[i]));
       if (!ln) continue;
-      if (ln === snapNorm || ln.includes(snapNorm) || snapNorm.includes(ln)) {
-        const score = Math.min(ln.length, snapNorm.length);
-        if (score > bestScore) {
-          bestScore = score;
-          bestIdx = i;
-        }
+      if (!questionLabelsMatchForFuzzy(ln, snapNorm)) continue;
+      const score = Math.min(ln.length, snapNorm.length);
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
       }
     }
     return bestIdx;
@@ -526,15 +802,21 @@ function attachResolvedAnswersToScanFields<
 
   return fields.map((field) => {
     const bareKey = field.key.replace(/^gh-/, "");
+    const inputName = (field as { inputName?: string }).inputName?.trim();
     let resolved =
       answers[field.key]?.trim() ||
       (bareKey ? answers[bareKey]?.trim() : "") ||
+      (inputName ? answers[inputName]?.trim() : "") ||
+      (inputName ? answers[`lever-${inputName}`]?.trim() : "") ||
       "";
 
     const pendingIndex = pendingIndexForField(field);
     if (!resolved && pendingIndex >= 0) {
+      const answerKey = gptQuestionLabels[pendingIndex];
       resolved =
-        findBatchAnswerForLabel(answers, field.label, {
+        (inputName ? answers[inputName]?.trim() : "") ||
+        (answerKey ? answers[answerKey]?.trim() : "") ||
+        findBatchAnswerForLabel(answers, answerKey || field.label, {
           index: pendingIndex,
           questionLabels: gptQuestionLabels,
         })?.trim() ||
@@ -562,18 +844,46 @@ function attachResolvedAnswersToScanFields<
     }
 
     if (!resolved && (field.type === "select" || field.options?.length)) {
-      const core = normalizeQuestionKey(questionLabelForMatch(field.label));
-      if (core.includes("sponsor") || core.includes("immigration") || core.includes("h1b")) {
-        for (const [rawKey, value] of Object.entries(answers)) {
-          const v = value.trim();
-          if (!v || rawKey === "country" || rawKey === "gh-country") continue;
-          const mapped = mapFreeformAnswerToChoiceOptions(field.label, v, field.options ?? ["Yes", "No"]);
-          if (mapped) {
-            resolved = mapped;
-            break;
+      if (isVisaSponsorshipQuestionLabel(field.label)) {
+        const sponsorship = findVisaSponsorshipAnswer(answers);
+        if (sponsorship) {
+          const mapped = mapFreeformAnswerToChoiceOptions(
+            field.label,
+            sponsorship,
+            field.options ?? ["Yes", "No"]
+          );
+          if (mapped) resolved = mapped;
+        }
+        if (!resolved) {
+          for (const [rawKey, value] of Object.entries(answers)) {
+            const v = value.trim();
+            if (!v || rawKey === "country" || rawKey === "gh-country") continue;
+            if (!isVisaSponsorshipQuestionLabel(rawKey)) continue;
+            const mapped = mapFreeformAnswerToChoiceOptions(
+              field.label,
+              v,
+              field.options ?? ["Yes", "No"]
+            );
+            if (mapped) {
+              resolved = mapped;
+              break;
+            }
           }
         }
       }
+    }
+
+    if (
+      !resolved &&
+      inputName &&
+      isLeverCardInputName(inputName) &&
+      isLeverAddressComponentLabel(field.label)
+    ) {
+      resolved = findAnswerByLabelVariants(answers, field.label)?.trim() || "";
+    }
+
+    if (!resolved && isVisaSponsorshipQuestionLabel(field.label)) {
+      resolved = findVisaSponsorshipAnswer(answers)?.trim() || "";
     }
 
     if (!resolved) return field;
@@ -662,7 +972,12 @@ async function applySingleJob(
         options?: string[];
         choiceMode?: "single" | "multi" | "dropdown";
         maxLength?: number;
+        inputName?: string;
       }[];
+      cardTemplates?: Record<
+        string,
+        Array<{ label: string; type: string; options?: string[] }>
+      >;
       greenhouseRemixEmbed?: boolean;
       error?: string;
     };
@@ -756,6 +1071,31 @@ async function applySingleJob(
         await updateBidJobStatusApi(job.runFolder, job.filename, "failed", err);
         return finish({ status: "failed", error: err });
       }
+
+      if (job.platform === "lever") {
+        await sleep(1200);
+        const rescan = await sendTabMessage<ScanBidFormResult>(tab.id, {
+          action: "scanBidForm",
+          platform: job.platform,
+        });
+        if (rescan?.ok && rescan.fields?.length) {
+          const before = countLeverCardScanFields(scanRes.fields);
+          const after = countLeverCardScanFields(rescan.fields);
+          scanRes = {
+            ...scanRes,
+            fields:
+              after > before
+                ? rescan.fields
+                : mergeScanFields(scanRes.fields ?? [], rescan.fields),
+            cardTemplates: pickRicherCardTemplates(scanRes.cardTemplates, rescan.cardTemplates),
+          };
+          console.log("[Udung BG] lever rescan after resume", {
+            beforeCardFields: before,
+            afterCardFields: after,
+            totalFields: scanRes.fields?.length ?? 0,
+          });
+        }
+      }
     }
 
     if (!scanRes?.ok || !scanRes.fields?.length) {
@@ -776,7 +1116,7 @@ async function applySingleJob(
       scanRes.fields,
       options.useChatGpt,
       options.promptConditions,
-      { greenhouseRemixEmbed }
+      { greenhouseRemixEmbed, cardTemplates: scanRes.cardTemplates }
     );
 
     const gptResolvableFields = dedupeScanFields(scanRes.fields).filter((field) =>
@@ -815,13 +1155,89 @@ async function applySingleJob(
     }
 
     const scanFieldsForFill =
-      greenhouseRemixEmbed && scanRes.fields?.length
+      scanRes.fields?.length &&
+      (job.platform === "lever" || greenhouseRemixEmbed)
         ? attachResolvedAnswersToScanFields(scanRes.fields, answers, gptQuestionLabels)
         : scanRes.fields;
+
+    const leverCardAnswers =
+      job.platform === "lever" && scanRes.fields?.length
+        ? buildLeverCardAnswerMap(scanRes.fields, answers, {
+            gptQuestionLabels,
+            scanFields: scanFieldsForFill,
+            cardTemplates: scanRes.cardTemplates,
+          })
+        : undefined;
+
+    if (job.platform === "lever" && leverCardAnswers) {
+      console.log("[Udung BG] leverCardAnswers built", {
+        count: Object.keys(leverCardAnswers).length,
+        street:
+          leverCardAnswers["cards[2ff575bd-e7c8-4226-b10c-3ee208d63806][field2]"]?.slice(0, 80) ||
+          "",
+        sponsorship:
+          leverCardAnswers["cards[2651cb46-966d-4965-9485-9356468fae9b][field4]"]?.slice(0, 40) ||
+          "",
+        sample: Object.entries(leverCardAnswers)
+          .slice(0, 8)
+          .map(([name, value]) => ({ name: name.slice(0, 70), value: value.slice(0, 60) })),
+      });
+    }
+
+    let coverLetterDocxBytes: number[] | undefined;
+    const coverLetterScanField = scanRes.fields?.find(
+      (f) => f.type === "file" && isCoverLetterQuestionLabel(f.label)
+    );
+    if (coverLetterScanField && options.useChatGpt) {
+      const coverText = extractCoverLetterTextFromAnswers(answers, coverLetterScanField.label);
+      if (coverText) {
+        try {
+          const docxBuf = await buildCoverLetterDocx(coverText);
+          coverLetterDocxBytes = Array.from(new Uint8Array(docxBuf));
+          console.log("[Udung BG] cover letter docx built", {
+            label: coverLetterScanField.label.slice(0, 60),
+            textChars: coverText.length,
+            docxBytes: docxBuf.byteLength,
+          });
+        } catch (err) {
+          console.warn("[Udung BG] cover letter docx build failed", err);
+        }
+      } else {
+        console.warn("[Udung BG] cover letter required but GPT returned no text", {
+          label: coverLetterScanField.label.slice(0, 60),
+        });
+      }
+    }
+
+    if (job.platform === "lever" && scanFieldsForFill?.length) {
+      const required = scanFieldsForFill.filter((f) => f.required !== false);
+      const unresolved = required.filter(
+        (f) => !(f as { resolvedAnswer?: string }).resolvedAnswer?.trim()
+      );
+      console.log("[Udung BG] lever resolvedAnswer audit", {
+        requiredCount: required.length,
+        resolvedCount: required.length - unresolved.length,
+        unresolvedSample: unresolved.slice(0, 12).map((f) => ({
+          label: f.label.slice(0, 70),
+          key: f.key.slice(0, 80),
+          inputName: (f as { inputName?: string }).inputName?.slice(0, 60) || "",
+          answerByKey: answers[f.key]?.slice(0, 40) || "",
+          answerByInputName: (f as { inputName?: string }).inputName
+            ? answers[(f as { inputName?: string }).inputName!]?.slice(0, 40) || ""
+            : "",
+        })),
+      });
+    }
 
     console.log("[Udung BG] sending fillBidForm answers pass", {
       answerKeyCount: Object.keys(answers).length,
       gptQuestionLabelCount: gptQuestionLabels.length,
+      cardTemplateCardCount: Object.keys(scanRes.cardTemplates ?? {}).length,
+      leverCardAnswerCount: Object.keys(leverCardAnswers ?? {}).length,
+      leverStreet:
+        leverCardAnswers?.["cards[2ff575bd-e7c8-4226-b10c-3ee208d63806][field2]"]?.slice(0, 80) ||
+        answers["Street"]?.slice(0, 80) ||
+        "",
       answerSample: Object.entries(answers)
         .slice(0, 15)
         .map(([key, value]) => ({
@@ -862,6 +1278,28 @@ async function applySingleJob(
         scanFields: scanFieldsForFill,
         greenhouseRemixEmbed,
         gptQuestionLabels: options.useChatGpt ? gptQuestionLabels : undefined,
+        coverLetterDocxBytes,
+        leverCardAnswers,
+        cardTemplates: job.platform === "lever" ? scanRes.cardTemplates : undefined,
+        bidDebug:
+          job.platform === "lever"
+            ? {
+                answerKeyCount: Object.keys(answers).length,
+                cardTemplateCardCount: Object.keys(scanRes.cardTemplates ?? {}).length,
+                leverCardAnswerCount: Object.keys(leverCardAnswers ?? {}).length,
+                street:
+                  leverCardAnswers?.[
+                    "cards[2ff575bd-e7c8-4226-b10c-3ee208d63806][field2]"
+                  ]?.slice(0, 80) ||
+                  answers["Street"]?.slice(0, 80) ||
+                  "",
+                sponsorship:
+                  leverCardAnswers?.[
+                    "cards[2651cb46-966d-4965-9485-9356468fae9b][field4]"
+                  ]?.slice(0, 40) ||
+                  "",
+              }
+            : undefined,
       });
     } catch (err) {
       if (options.autoSubmit && isConnectionError(err)) {

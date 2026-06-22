@@ -91,6 +91,8 @@ export interface BidFormField {
   ripplingAsyncListSelect?: boolean;
   /** HTML maxlength attribute on text/textarea inputs. */
   maxLength?: number;
+  /** Stable `name` attribute for DOM lookup at fill time (Lever card fields, etc.). */
+  inputName?: string;
 }
 
 export interface BidFillResult {
@@ -822,6 +824,7 @@ export async function fillBidForm(params: {
   answers: Record<string, string>;
   pdfBytes?: ArrayBuffer | null;
   pdfFilename?: string | null;
+  coverLetterDocxBytes?: ArrayBuffer | null;
   autoSubmit?: boolean;
   skipNavigate?: boolean;
   fillMode?: "all" | "profile" | "answers";
@@ -836,6 +839,8 @@ export async function fillBidForm(params: {
   }>;
   greenhouseRemixEmbed?: boolean;
   gptQuestionLabels?: string[];
+  leverCardAnswers?: Record<string, string>;
+  cardTemplates?: Record<string, Array<{ label: string; type: string; options?: string[] }>>;
 }): Promise<BidFillResult> {
   const {
     platform,
@@ -844,12 +849,15 @@ export async function fillBidForm(params: {
     answers,
     pdfBytes,
     pdfFilename,
+    coverLetterDocxBytes,
     autoSubmit,
     skipNavigate,
     fillMode = "all",
     scanFields,
     greenhouseRemixEmbed,
     gptQuestionLabels,
+    leverCardAnswers,
+    cardTemplates,
   } = params;
 
   if (platform === "lever") {
@@ -861,6 +869,11 @@ export async function fillBidForm(params: {
       autoSubmit,
       skipNavigate,
       fillMode,
+      profileRecord: resumeProfile ?? null,
+      scanFields,
+      gptQuestionLabels,
+      leverCardAnswers,
+      cardTemplates,
     });
   }
 
@@ -896,6 +909,7 @@ export async function fillBidForm(params: {
       answers,
       pdfBytes,
       pdfFilename,
+      coverLetterDocxBytes,
       autoSubmit,
       skipNavigate,
       fillMode,

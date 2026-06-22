@@ -355,6 +355,11 @@ function isGreenhouseCoverLetterField(field: BidFormField): boolean {
   return /cover letter|coverletter|motivation letter/i.test(key);
 }
 
+export function isGreenhouseCoverLetterLabel(label: string): boolean {
+  const key = normalizeText(label);
+  return /cover letter|coverletter|motivation letter/i.test(key);
+}
+
 function isGreenhouseResumeField(field: BidFormField): boolean {
   if (field.type !== "file") return false;
   if (isGreenhouseCoverLetterField(field)) return false;
@@ -2867,13 +2872,39 @@ function fillNativeSelectField(
   return setNativeSelectValue(input, value, options);
 }
 
-async function uploadPdfToInput(input: HTMLInputElement, pdfBytes: ArrayBuffer): Promise<void> {
-  const file = new File([pdfBytes], "resume.pdf", { type: "application/pdf" });
+export async function uploadFileToInput(
+  input: HTMLInputElement,
+  bytes: ArrayBuffer,
+  filename: string,
+  mimeType: string
+): Promise<void> {
+  const file = new File([bytes], filename, { type: mimeType });
   const dt = new DataTransfer();
   dt.items.add(file);
   input.files = dt.files;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+async function uploadPdfToInput(input: HTMLInputElement, pdfBytes: ArrayBuffer): Promise<void> {
+  await uploadFileToInput(input, pdfBytes, "resume.pdf", "application/pdf");
+}
+
+const COVER_LETTER_DOCX_MIME =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+export async function uploadGreenhouseCoverLetterDocx(docxBytes: ArrayBuffer): Promise<boolean> {
+  const fields = collectGreenhouseFormFields();
+  for (const field of fields) {
+    if (field.type !== "file" || !isGreenhouseCoverLetterField(field)) continue;
+    const block = resolveGreenhouseBlock(field);
+    if (isGreenhouseFileFilled(block)) return true;
+    const fileInput = block.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!fileInput) continue;
+    await uploadFileToInput(fileInput, docxBytes, "cover-letter.docx", COVER_LETTER_DOCX_MIME);
+    return isGreenhouseFileFilled(block);
+  }
+  return false;
 }
 
 function resolveGreenhouseInput(
@@ -3271,6 +3302,7 @@ export async function fillGreenhouseBidForm(params: {
   answers: Record<string, string>;
   pdfBytes?: ArrayBuffer | null;
   pdfFilename?: string | null;
+  coverLetterDocxBytes?: ArrayBuffer | null;
   autoSubmit?: boolean;
   skipNavigate?: boolean;
   fillMode?: "all" | "profile" | "answers";
@@ -3282,6 +3314,7 @@ export async function fillGreenhouseBidForm(params: {
     answers,
     pdfBytes,
     pdfFilename,
+    coverLetterDocxBytes,
     autoSubmit,
     skipNavigate,
     fillMode = "all",
@@ -3344,7 +3377,27 @@ export async function fillGreenhouseBidForm(params: {
     if (fillMode === "profile") {
       if (field.type !== "file") continue;
     } else if (fillMode === "answers") {
-      if (field.type === "file") continue;
+      if (field.type === "file") {
+        if (
+          coverLetterDocxBytes &&
+          isGreenhouseCoverLetterField(field) &&
+          !isGreenhouseFileFilled(resolveGreenhouseBlock(field))
+        ) {
+          const fileInput = resolveGreenhouseBlock(field).querySelector<HTMLInputElement>(
+            'input[type="file"]'
+          );
+          if (fileInput) {
+            await uploadFileToInput(
+              fileInput,
+              coverLetterDocxBytes,
+              "cover-letter.docx",
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            );
+            if (isGreenhouseFileFilled(resolveGreenhouseBlock(field))) filledCount++;
+          }
+        }
+        continue;
+      }
       if (!field.required) {
         if (isGreenhouseOptionalProfileField(field)) {
           if (tryFillGreenhouseProfileField(field, profileInfo, resumeProfile)) {
@@ -3558,6 +3611,7 @@ export {
   refreshGreenhouseCheckboxGroup,
   isGreenhouseFileFilled,
   isGreenhouseResumeField,
+  isGreenhouseCoverLetterField,
   uploadPdfToInput,
   isGreenhouseSelectFilled,
   greenhouseSelectDisplayValue,

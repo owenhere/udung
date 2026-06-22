@@ -78,8 +78,40 @@ function ingestBatchEntry(result: Record<string, string>, question: string, answ
   }
 }
 
+/** Store a batch answer under a stable field id (Lever `name`, `cards[uuid][fieldN]`, etc.). */
+function ingestBatchEntryById(result: Record<string, string>, id: string, answer: string): void {
+  const key = id.trim();
+  const a = answer.trim();
+  if (!key || !a) return;
+  result[key] = a;
+  result[`lever-${key}`] = a;
+  result[normalizeQuestionKey(key)] = a;
+  result[key.toLowerCase()] = a;
+}
+
+function idTextFromRow(row: Record<string, unknown>): string {
+  for (const key of ["id", "inputName", "fieldId", "key", "name"]) {
+    const value = row[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
+}
+
+function primaryIdFromRow(row: Record<string, unknown>): string {
+  const uniqids = row.uniqids;
+  if (Array.isArray(uniqids) && uniqids.length > 0) {
+    const first = uniqids[0];
+    if (first && typeof first === "object") {
+      const id = (first as Record<string, unknown>).id;
+      if (typeof id === "string" && id.trim()) return id.trim();
+    }
+  }
+  if (typeof row.id === "string" && row.id.trim()) return row.id.trim();
+  return idTextFromRow(row);
+}
+
 function questionTextFromRow(row: Record<string, unknown>): string {
-  for (const key of ["question", "label", "key", "name", "field", "title"]) {
+  for (const key of ["question", "label", "field", "title", "text"]) {
     const value = row[key];
     if (typeof value === "string" && value.trim()) return value.trim();
   }
@@ -103,9 +135,14 @@ function parseBatchFromArray(items: unknown[], result: Record<string, string>): 
     }
     if (!item || typeof item !== "object") continue;
     const row = item as Record<string, unknown>;
+    const id = primaryIdFromRow(row);
     const question = questionTextFromRow(row);
     const answer = answerTextFromRow(row);
-    if (question && answer) {
+    if (!answer) continue;
+    if (id) {
+      ingestBatchEntryById(result, id, answer);
+      found = true;
+    } else if (question) {
       ingestBatchEntry(result, question, answer);
       found = true;
     }
@@ -164,9 +201,18 @@ function mapNumberedBatchKeys(
   result: Record<string, string>
 ): void {
   if (Array.isArray(parsed)) {
-    questionLabels.forEach((label, index) => {
-      const answer = coerceAnswerValue(parsed[index]);
-      if (answer) ingestBatchEntry(result, label, answer);
+    parsed.forEach((item, index) => {
+      const answer = coerceAnswerValue(item);
+      if (!answer) return;
+      if (item && typeof item === "object") {
+        const id = primaryIdFromRow(item as Record<string, unknown>);
+        if (id) {
+          ingestBatchEntryById(result, id, answer);
+          return;
+        }
+      }
+      const label = questionLabels[index];
+      if (label) ingestBatchEntryById(result, label, answer);
     });
     return;
   }
@@ -305,6 +351,287 @@ function extractBatchAnswersFromBrokenJson(
   return result;
 }
 
+export function parseRawBatchJson(raw: string): unknown {
+  return tryParseJson(raw);
+}
+
+/** Look up an answer from the raw GPT JSON object by question label (before alias expansion). */
+export function findAnswerInParsedObject(parsed: unknown, label: string): string | undefined {
+  if (!parsed || typeof parsed !== "object") return undefined;
+  const want = normalizeLabelForLookup(questionLabelForMatch(label));
+
+  const read = (obj: Record<string, unknown>): string | undefined => {
+    for (const [key, value] of Object.entries(obj)) {
+      if (BATCH_WRAPPER_KEYS.includes(key)) continue;
+      const answer = coerceAnswerValue(value);
+      if (!answer) continue;
+      const keyNorm = normalizeLabelForLookup(questionLabelForMatch(key));
+      if (keyNorm === want) return answer;
+      if (isVisaSponsorshipQuestionLabel(label) && isVisaSponsorshipQuestionLabel(key)) {
+        return answer;
+      }
+      if (
+        isWorkAuthorizationWithoutSponsorshipLabel(label) &&
+        isWorkAuthorizationWithoutSponsorshipLabel(key)
+      ) {
+        return answer;
+      }
+      if (/attend\w* end date/i.test(label) && /attend\w* end date/i.test(key)) {
+        return answer;
+      }
+      if (want.length >= 20 && keyNorm.startsWith(want.slice(0, 40))) return answer;
+      if (want.length >= 20 && want.startsWith(keyNorm.slice(0, 40))) return answer;
+    }
+    return undefined;
+  };
+
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as Record<string, unknown>;
+      const id = primaryIdFromRow(row);
+      const question = questionTextFromRow(row);
+      const answer = answerTextFromRow(row);
+      if (id && answer && id === want) return answer;
+      if (question && answer && normalizeLabelForLookup(questionLabelForMatch(question)) === want) {
+        return answer;
+      }
+    }
+    return undefined;
+  }
+
+  const direct = read(parsed as Record<string, unknown>);
+  if (direct) return direct;
+
+  for (const wrapperKey of BATCH_WRAPPER_KEYS) {
+    const nested = (parsed as Record<string, unknown>)[wrapperKey];
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+      const fromNested = read(nested as Record<string, unknown>);
+      if (fromNested) return fromNested;
+    }
+  }
+
+  return undefined;
+}
+
+/** Look up an answer from parsed GPT JSON by stable field id (`name`, `cards[uuid][fieldN]`, etc.). */
+export function findAnswerInParsedObjectById(parsed: unknown, id: string): string | undefined {
+  const want = id.trim();
+  if (!want || !parsed) return undefined;
+
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as Record<string, unknown>;
+      if (primaryIdFromRow(row) !== want) continue;
+      const answer = answerTextFromRow(row);
+      if (answer) return answer;
+    }
+    return undefined;
+  }
+
+  if (typeof parsed === "object") {
+    const obj = parsed as Record<string, unknown>;
+    const direct = coerceAnswerValue(obj[want]);
+    if (direct) return direct;
+    for (const wrapperKey of BATCH_WRAPPER_KEYS) {
+      const nested = obj[wrapperKey];
+      if (Array.isArray(nested)) {
+        const fromArray = findAnswerInParsedObjectById(nested, want);
+        if (fromArray) return fromArray;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+/** True when a key is a stable HTML field name (Lever `name`, `cards[uuid][fieldN]`, etc.). */
+export function isStableFieldId(key: string): boolean {
+  const k = key.trim();
+  if (!k) return false;
+  if (k === "name" || k === "email" || k === "phone" || k === "location" || k === "org") {
+    return true;
+  }
+  return k.startsWith("cards[") || k.startsWith("urls[");
+}
+
+function matchPendingInputNameByQuestion(
+  question: string,
+  pending: Array<{ label: string; inputName?: string }>
+): string | undefined {
+  const want = normalizeQuestionKey(questionLabelForMatch(stripPromptDecorations(question)));
+  if (!want) return undefined;
+  for (const field of pending) {
+    if (!field.inputName?.trim()) continue;
+    const fieldWant = normalizeQuestionKey(questionLabelForMatch(stripPromptDecorations(field.label)));
+    if (fieldWant === want) return field.inputName.trim();
+  }
+  return undefined;
+}
+
+function answerForLeverBatchRow(
+  item: unknown,
+  index: number,
+  pending: Array<{ label: string; inputName?: string }>
+): { id?: string; answer: string } | null {
+  if (item && typeof item === "object") {
+    const row = item as Record<string, unknown>;
+    const answer = answerTextFromRow(row);
+    if (!answer) return null;
+    const id = primaryIdFromRow(row);
+    if (id) return { id, answer };
+    const question = questionTextFromRow(row);
+    const fromQuestion = question ? matchPendingInputNameByQuestion(question, pending) : undefined;
+    if (fromQuestion) return { id: fromQuestion, answer };
+    const pendingField = pending[index];
+    if (pendingField?.inputName) return { id: pendingField.inputName, answer };
+    return { answer };
+  }
+  const answer = coerceAnswerValue(item);
+  if (!answer) return null;
+  const pendingField = pending[index];
+  if (pendingField?.inputName) return { id: pendingField.inputName, answer };
+  return { answer };
+}
+
+function ingestLeverArrayItems(
+  items: unknown[],
+  pending: Array<{ label: string; inputName?: string }>,
+  storeId: (id: string, answer: string) => void
+): void {
+  items.forEach((item, index) => {
+    const row = answerForLeverBatchRow(item, index, pending);
+    if (!row) return;
+    if (row.id) storeId(row.id, row.answer);
+  });
+}
+
+/** Pull Lever answers from broken GPT JSON by stable `cards[uuid][fieldN]` ids. */
+function extractLeverAnswersByFieldIds(
+  raw: string,
+  fieldIds: string[]
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  const text = stripMarkdownCodeFences(raw);
+
+  for (const id of fieldIds) {
+    if (!id.trim() || result[id]) continue;
+    const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+    const keyRe = new RegExp(`"${escapedId}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`);
+    const keyMatch = text.match(keyRe);
+    if (keyMatch?.[1]) {
+      const val = keyMatch[1].replace(/\\"/g, '"').trim();
+      if (val) {
+        result[id] = val;
+        continue;
+      }
+    }
+
+    const idIdx = text.indexOf(id);
+    if (idIdx < 0) continue;
+    const slice = text.slice(idIdx, idIdx + 2500);
+    const answerMatch = slice.match(/"answer"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    if (answerMatch?.[1]) {
+      const val = answerMatch[1].replace(/\\"/g, '"').trim();
+      if (val) result[id] = val;
+    }
+  }
+
+  return result;
+}
+
+function mapLabelKeyedBatchToPendingIds(
+  labelAnswers: Record<string, string>,
+  pending: Array<{ label: string; inputName?: string }>,
+  storeId: (id: string, answer: string) => void,
+  existing?: Record<string, string>
+): void {
+  for (const field of pending) {
+    if (!field.inputName?.trim()) continue;
+    if (findAnswerForInputName(existing ?? {}, field.inputName)) continue;
+    const label = field.label.trim();
+    const core = questionLabelForMatch(label);
+    const candidates = [
+      label,
+      core,
+      normalizeQuestionKey(label),
+      normalizeQuestionKey(core),
+      label.toLowerCase(),
+      core.toLowerCase(),
+    ];
+    for (const key of candidates) {
+      const value = labelAnswers[key]?.trim();
+      if (value) {
+        storeId(field.inputName, value);
+        break;
+      }
+    }
+  }
+}
+
+/**
+ * Parse Lever GPT batch JSON — map answers only by stable field id (`inputName` / uniqids[0].id).
+ * Never uses fuzzy label matching (prevents "I have read this" leaking to unrelated fields).
+ */
+export function parseLeverBatchQaJsonResponse(
+  raw: string,
+  pending: Array<{ label: string; inputName?: string }>
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  const parsed = tryParseJson(raw);
+
+  const storeId = (id: string, answer: string) => {
+    const key = id.trim();
+    const value = answer.trim();
+    if (!key || !value) return;
+    ingestBatchEntryById(result, key, value);
+  };
+
+  if (Array.isArray(parsed)) {
+    ingestLeverArrayItems(parsed, pending, storeId);
+  } else if (parsed && typeof parsed === "object") {
+    const obj = parsed as Record<string, unknown>;
+
+    for (const [key, value] of Object.entries(obj)) {
+      const answer = coerceAnswerValue(value);
+      if (!answer) continue;
+      if (isStableFieldId(key)) storeId(key, answer);
+    }
+
+    for (const wrapperKey of BATCH_WRAPPER_KEYS) {
+      const nested = obj[wrapperKey];
+      if (Array.isArray(nested)) ingestLeverArrayItems(nested, pending, storeId);
+    }
+  }
+
+  if (parsed) {
+    for (const field of pending) {
+      if (!field.inputName?.trim() || findAnswerForInputName(result, field.inputName)) continue;
+      const fromId = findAnswerInParsedObjectById(parsed, field.inputName);
+      if (fromId) storeId(field.inputName, fromId);
+    }
+  }
+
+  const labelKeyed = parseBatchQaJsonResponse(raw, {
+    questionLabels: pending.map((f) => f.inputName || f.label),
+  });
+  mapLabelKeyedBatchToPendingIds(labelKeyed, pending, storeId, result);
+
+  const missingIds = pending
+    .map((f) => f.inputName?.trim())
+    .filter((id): id is string => Boolean(id && !findAnswerForInputName(result, id)));
+  if (missingIds.length > 0 && looksLikeBatchJson(raw)) {
+    const extracted = extractLeverAnswersByFieldIds(raw, missingIds);
+    for (const [id, answer] of Object.entries(extracted)) {
+      storeId(id, answer);
+    }
+  }
+
+  return result;
+}
+
 export function parseBatchQaJsonResponse(
   raw: string,
   options?: { questionLabels?: string[] }
@@ -349,12 +676,59 @@ export function looksLikeBatchJson(raw: string): boolean {
   return text.includes("{") && text.includes('"') && text.length > 20;
 }
 
+const MIN_FUZZY_LABEL_LEN = 8;
+
+/** Short/generic form labels must match exactly — never via substring (e.g. "state" in "United States"). */
+export function isExactMatchOnlyLabel(label: string): boolean {
+  const key = normalizeQuestionKey(questionLabelForMatch(label));
+  if (!key) return true;
+  if (key.length < MIN_FUZZY_LABEL_LEN) return true;
+  return /^(street|city|state|zip|country|county|email|phone|name|zip code|postal code|first name|last name|email address|phone number)$/.test(
+    key
+  );
+}
+
+/** Safer label overlap for fuzzy matching — requires word boundaries, not raw substring. */
+export function questionLabelsMatchForFuzzy(a: string, b: string): boolean {
+  const left = normalizeQuestionKey(questionLabelForMatch(a));
+  const right = normalizeQuestionKey(questionLabelForMatch(b));
+  if (!left || !right) return false;
+  if (left === right) return true;
+  if (isExactMatchOnlyLabel(left) || isExactMatchOnlyLabel(right)) return false;
+
+  const shorter = left.length <= right.length ? left : right;
+  const longer = left.length <= right.length ? right : left;
+  if (shorter.length < MIN_FUZZY_LABEL_LEN) return false;
+  if (!longer.includes(shorter)) return false;
+
+  const idx = longer.indexOf(shorter);
+  const beforeOk = idx === 0 || /\s/.test(longer[idx - 1]!);
+  const afterIdx = idx + shorter.length;
+  const afterOk = afterIdx >= longer.length || /\s/.test(longer[afterIdx]!);
+  return beforeOk && afterOk;
+}
+
+/** Find a batch answer by stable HTML input `name` (Lever cards, etc.). */
+export function findAnswerForInputName(
+  answers: Record<string, string>,
+  inputName?: string
+): string | undefined {
+  if (!inputName?.trim()) return undefined;
+  const name = inputName.trim();
+  const direct = answers[name]?.trim() || answers[`lever-${name}`]?.trim();
+  return direct || undefined;
+}
+
 /** Find a batch answer by exact, numbered, or fuzzy question label match. */
 export function findBatchAnswerForLabel(
   batchAnswers: Record<string, string>,
   label: string,
   options?: { index?: number; questionLabels?: string[] }
 ): string | undefined {
+  if (isStableFieldId(label)) {
+    return findAnswerForInputName(batchAnswers, label);
+  }
+
   const coreLabel = questionLabelForMatch(label);
   const normalized = normalizeQuestionKey(coreLabel);
 
@@ -377,32 +751,50 @@ export function findBatchAnswerForLabel(
     if (numeric) return numeric;
   }
 
+  if (isExactMatchOnlyLabel(label)) {
+    const want = normalized;
+    for (const [key, value] of Object.entries(batchAnswers)) {
+      if (!value?.trim()) continue;
+      const keyNorm = normalizeQuestionKey(questionLabelForMatch(stripPromptDecorations(key)));
+      if (keyNorm === want || normalizeLabelForLookup(key) === want) return value;
+    }
+    return undefined;
+  }
+
   let best: { score: number; value: string } | null = null;
   for (const [key, value] of Object.entries(batchAnswers)) {
     const keyNorm = normalizeQuestionKey(questionLabelForMatch(stripPromptDecorations(key)));
-    if (!keyNorm) continue;
-    if (keyNorm === normalized || keyNorm.includes(normalized) || normalized.includes(keyNorm)) {
-      const score = Math.min(keyNorm.length, normalized.length);
-      if (!best || score > best.score) best = { score, value };
-    }
+    if (!keyNorm || !value?.trim()) continue;
+    if (!questionLabelsMatchForFuzzy(keyNorm, normalized)) continue;
+    const score = Math.min(keyNorm.length, normalized.length);
+    if (!best || score > best.score) best = { score, value };
   }
   return best?.value;
 }
 
 export function applyBatchAnswersToFields(
-  fields: Array<{ key: string; label: string }>,
+  fields: Array<{ key: string; label: string; inputName?: string }>,
   batchAnswers: Record<string, string>,
-  existing: Record<string, string> = {}
+  existing: Record<string, string> = {},
+  options?: { questionLabels?: string[] }
 ): Record<string, string> {
   const answers = { ...existing };
-  const questionLabels = fields.map((field) => field.label);
+  const questionLabels = options?.questionLabels ?? fields.map((field) => field.label);
 
   fields.forEach((field, index) => {
     if (answers[field.key]) return;
-    const ans = findBatchAnswerForLabel(batchAnswers, field.label, { index, questionLabels });
+    const promptLabel = questionLabels[index] ?? field.label;
+    const ans =
+      findAnswerForInputName(batchAnswers, field.inputName) ||
+      findBatchAnswerForLabel(batchAnswers, promptLabel, { index, questionLabels });
     if (!ans) return;
-    const matchLabel = questionLabelForMatch(field.label);
     answers[field.key] = ans;
+    if (field.inputName) {
+      answers[field.inputName] = ans;
+      answers[`lever-${field.inputName}`] = ans;
+      return;
+    }
+    const matchLabel = questionLabelForMatch(field.label);
     const bareKey = field.key.replace(/^gh-/, "");
     if (bareKey) answers[bareKey] = ans;
     answers[field.label.toLowerCase()] = ans;
@@ -415,21 +807,60 @@ export function applyBatchAnswersToFields(
   return answers;
 }
 
-/** Strip bracket hints and trailing description parentheses for answer matching. */
+/** Strip bracket hints and trailing disambiguator suffixes for answer matching. */
 export function questionLabelForMatch(label: string): string {
   let core = stripPromptDecorations(label)
     .replace(/[\u200B-\u200D\uFEFF]/g, "")
     .replace(/[\u201C\u201D\u2018\u2019]/g, '"')
     .replace(/\s+/g, " ")
     .trim();
-  const idx = core.indexOf(" (");
-  if (idx > 24) core = core.slice(0, idx).trim();
-  // Long Greenhouse questions often include extra sentences after the main "?".
-  if (core.length > 100) {
+  core = core
+    .replace(/\s*\(#\d+\)\s*$/i, "")
+    .replace(/\s*\(employer\s+\d+\)\s*$/i, "")
+    .replace(/\s*\(entry\s+\d+\)\s*$/i, "")
+    .trim();
+  if (core.length > 120) {
     const qIdx = core.indexOf("?");
     if (qIdx > 40) core = core.slice(0, qIdx + 1).trim();
   }
   return core;
+}
+
+export function normalizeLabelForLookup(label: string): string {
+  return normalizeQuestionKey(label.replace(/[\u201C\u201D\u2018\u2019]/g, '"'));
+}
+
+/** Scan all answer keys for a short/exact label (e.g. Street, City). */
+export function findAnswerByLabelVariants(
+  answers: Record<string, string>,
+  label: string
+): string | undefined {
+  const direct = findBatchAnswerForLabel(answers, label);
+  if (direct?.trim()) return direct.trim();
+
+  const want = new Set([
+    normalizeLabelForLookup(label),
+    normalizeLabelForLookup(questionLabelForMatch(label)),
+  ]);
+  for (const [key, value] of Object.entries(answers)) {
+    const trimmed = value?.trim();
+    if (!trimmed) continue;
+    const keyNorm = normalizeLabelForLookup(key);
+    if (want.has(keyNorm)) return trimmed;
+    if (want.has(normalizeLabelForLookup(questionLabelForMatch(key)))) return trimmed;
+  }
+  return undefined;
+}
+
+/** Find the future visa-sponsorship answer (not work-authorization without sponsorship). */
+export function findVisaSponsorshipAnswer(answers: Record<string, string>): string | undefined {
+  for (const [key, value] of Object.entries(answers)) {
+    const trimmed = value?.trim();
+    if (!trimmed) continue;
+    if (isWorkAuthorizationWithoutSponsorshipLabel(key)) continue;
+    if (isVisaSponsorshipQuestionLabel(key)) return trimmed;
+  }
+  return undefined;
 }
 
 /** True when the label is a standard profile/contact field — not an application question that mentions phone/email. */
@@ -493,6 +924,26 @@ export function normalizeQuestionKey(label: string): string {
     .trim();
 }
 
+/** Work authorization without employer visa sponsorship (not the future-sponsorship question). */
+export function isWorkAuthorizationWithoutSponsorshipLabel(label: string): boolean {
+  const key = normalizeLabelForLookup(label);
+  return (
+    /legally authorized/.test(key) &&
+    (/without sponsorship/.test(key) || /authorized to work/.test(key))
+  );
+}
+
+/** Future H-1B / employment-based visa sponsorship question (distinct from "without sponsorship"). */
+export function isVisaSponsorshipQuestionLabel(label: string): boolean {
+  const key = normalizeLabelForLookup(label);
+  if (isWorkAuthorizationWithoutSponsorshipLabel(label)) return false;
+  return (
+    /require.*sponsor|commence.*sponsor|immigration case|employment based visa|h ?1 ?b/.test(
+      key
+    ) || (key.includes("sponsor") && key.includes("future"))
+  );
+}
+
 function appendPromptConditions(lines: string[], conditions?: string): void {
   const trimmed = conditions?.trim();
   if (!trimmed) return;
@@ -503,6 +954,46 @@ function appendPromptConditions(lines: string[], conditions?: string): void {
     "",
     "When a question relates to any condition above, choose the listed option or write text that matches these preferences. Do not contradict them."
   );
+}
+
+/** Max Lever questions per GPT call — larger batches cause truncated single-item responses. */
+export const LEVER_BATCH_CHUNK_SIZE = 20;
+
+/** Slim profile for batch prompts — full JSON blows the context window and crowds out answers. */
+export function profileForBatchPrompt(
+  profile: Record<string, unknown> | null | undefined
+): Record<string, unknown> | null {
+  if (!profile || !Object.keys(profile).length) return null;
+
+  const experience = Array.isArray(profile.experience)
+    ? (profile.experience as Record<string, unknown>[]).map((job) => ({
+        title: job.title,
+        company: job.company,
+        startDate: job.startDate,
+        endDate: job.endDate,
+        location: job.location,
+        descriptionLines: Array.isArray(job.descriptionLines)
+          ? (job.descriptionLines as string[]).slice(0, 2)
+          : undefined,
+      }))
+    : undefined;
+
+  const skills = Array.isArray(profile.skills)
+    ? (profile.skills as { skills?: string[] }[])
+        .flatMap((g) => (g.skills ?? []).slice(0, 6))
+        .slice(0, 36)
+    : undefined;
+
+  return {
+    info: profile.info,
+    title: profile.title,
+    summary:
+      typeof profile.summary === "string" ? profile.summary.slice(0, 600) : profile.summary,
+    experience,
+    education: profile.education,
+    certifications: profile.certifications,
+    skills,
+  };
 }
 
 export function buildSingleQuestionJsonPrompt(params: {
@@ -568,8 +1059,13 @@ function isPhoneQuestionForPrompt(label: string): boolean {
   );
 }
 
+function isCoverLetterQuestionLabel(label: string): boolean {
+  return /cover letter|coverletter|motivation letter/i.test((label || "").trim().toLowerCase());
+}
+
 export function formatQuestionForPrompt(q: {
   label: string;
+  inputName?: string;
   type?: string;
   options?: string[];
   choiceMode?: "single" | "multi" | "dropdown";
@@ -580,10 +1076,12 @@ export function formatQuestionForPrompt(q: {
   const optsStr = opts.join(", ");
   const mode =
     q.choiceMode ??
-    (q.type === "select" ? "dropdown" : q.type === "radio" ? "single" : q.type === "checkbox" ? "multi" : undefined);
+    (q.type === "select" ? "dropdown" : q.type === "radio" ? "single" : undefined);
 
   let base: string;
-  if (mode === "multi") {
+  if (q.type === "checkbox" && opts.length === 1) {
+    base = `${q.label} [required acknowledgment checkbox — answer with exactly: ${opts[0]}]`;
+  } else if (mode === "multi") {
     base = opts.length
       ? `${q.label} [multi-select — choose all that apply: ${optsStr}]`
       : `${q.label} [multi-select checkbox]`;
@@ -597,6 +1095,8 @@ export function formatQuestionForPrompt(q: {
       : `${q.label} [single-select — Yes or No]`;
   } else if (q.type === "checkbox") {
     base = `${q.label} [checkbox — answer Yes or No]`;
+  } else if (isCoverLetterQuestionLabel(q.label)) {
+    base = `${q.label} [write a complete tailored cover letter — plain text, 250-400 words, multiple paragraphs]`;
   } else {
     base = q.label;
     if (isPhoneQuestionForPrompt(q.label)) {
@@ -610,57 +1110,176 @@ export function formatQuestionForPrompt(q: {
   if (q.maxLength && q.maxLength > 0) {
     base += ` [max ${q.maxLength} characters]`;
   }
+  if (q.inputName?.trim()) {
+    return `name="${q.inputName.trim()}" — ${base}`;
+  }
   return base;
+}
+
+export type LeverUniqIdPayload = { id: string; option?: string };
+
+export type BatchQuestionPayloadItem = {
+  question: string;
+  uniqids: LeverUniqIdPayload[];
+};
+
+/** One question row for array-style GPT batch prompts (Lever uses stable field ids in uniqids). */
+export function buildBatchQuestionPayloadItem(q: {
+  label: string;
+  inputName?: string;
+  type?: string;
+  options?: string[];
+  choiceMode?: "single" | "multi" | "dropdown";
+  preferredAnswer?: string;
+  maxLength?: number;
+}): BatchQuestionPayloadItem {
+  const id = q.inputName?.trim() || q.label.trim();
+  const question = formatQuestionForPrompt({ ...q, inputName: undefined });
+  const opts = (q.options ?? []).filter(Boolean);
+  const isChoice =
+    q.type === "radio" ||
+    q.type === "select" ||
+    q.type === "checkbox" ||
+    q.choiceMode === "single" ||
+    q.choiceMode === "multi" ||
+    q.choiceMode === "dropdown";
+  if (opts.length > 0 && isChoice) {
+    return {
+      question,
+      uniqids: opts.map((option) => ({ id, option })),
+    };
+  }
+  return { question, uniqids: [{ id }] };
 }
 
 export function buildBatchQuestionsJsonPrompt(params: {
   questions: Array<{
     label: string;
+    inputName?: string;
     type?: string;
     options?: string[];
     choiceMode?: "single" | "multi" | "dropdown";
     preferredAnswer?: string;
     maxLength?: number;
   }>;
+  answerKeyField?: "label" | "inputName";
+  responseFormat?: "object" | "array";
   company?: string;
   title?: string;
   jdSnippet?: string;
   profile?: Record<string, unknown> | null;
   maxWords?: number;
   conditions?: string;
+  batchPart?: { index: number; total: number };
 }): string {
-  const maxWords = params.maxWords ?? 150;
+  const useInputName = params.answerKeyField === "inputName";
+  const useArrayFormat = params.responseFormat === "array" || useInputName;
+  const hasCoverLetter = params.questions.some((q) => isCoverLetterQuestionLabel(q.label));
+  const maxWords = params.maxWords ?? (hasCoverLetter ? 400 : 150);
+  const questionCount = params.questions.length;
+  const questionPayload = params.questions.map((q) => buildBatchQuestionPayloadItem(q));
   const formatted = params.questions.map((q) => formatQuestionForPrompt(q));
   const numbered = formatted.map((q, i) => `${i + 1}. ${q}`).join("\n");
-  const exampleQuestion = params.questions[0]?.label || "Question text here";
+  const exampleQuestion = questionPayload[0]?.question || "Question text here";
+  const exampleUniqids = questionPayload[0]?.uniqids ?? [{ id: "name" }];
+  const exampleQuestion2 = questionPayload[1]?.question || exampleQuestion;
+  const exampleUniqids2 = questionPayload[1]?.uniqids ?? exampleUniqids;
+  const exampleKey = useInputName
+    ? exampleUniqids[0]?.id || "name"
+    : params.questions[0]?.label || "Question text here";
   const personalHints = params.questions
     .filter((q) => q.preferredAnswer?.trim())
-    .map((q) => `- ${q.label}: ${q.preferredAnswer!.trim()}`);
+    .map((q) => {
+      const id = q.inputName?.trim() || q.label;
+      return useArrayFormat ? `- ${id}: ${q.preferredAnswer!.trim()}` : `- ${q.label}: ${q.preferredAnswer!.trim()}`;
+    });
   const charLimits = params.questions
     .filter((q) => q.maxLength && q.maxLength > 0)
-    .map((q) => `- ${q.label}: max ${q.maxLength} characters`);
+    .map((q) => {
+      const id = q.inputName?.trim() || q.label;
+      return useArrayFormat
+        ? `- ${id}: max ${q.maxLength} characters`
+        : `- ${q.label}: max ${q.maxLength} characters`;
+    });
+
+  const sharedRules = [
+    "- For single-select / dropdown: answer with exactly one listed option — copy option text verbatim from the options list",
+    "- For multi-select: answer with comma-separated option texts copied verbatim from the options list",
+    "- For required acknowledgment checkboxes: answer with the exact option text shown (e.g. I have read this)",
+    "- When (preferred: ...) is shown, pick the listed option that best matches that intent; still copy exact option text, not the preferred phrase",
+    `- Each answer is plain text only (no markdown), max ${maxWords} words unless [max N characters] is shown — then stay within N characters`,
+    ...(hasCoverLetter
+      ? [
+          "- For Cover Letter / motivation letter: write a full tailored letter (250-400 words), plain text with paragraph breaks",
+        ]
+      : []),
+    "- For phone number fields: use the national number only (10 digits for US), no country code and no +1 prefix",
+  ];
+
   const lines = [
     "You are helping complete a job application form with multiple questions.",
     "Respond with ONLY valid JSON inside a ```json code block.",
     "Do not include any text outside the JSON code block.",
     "",
-    "Required JSON shape — use each question label as the key and the answer as the value:",
-    `{"${exampleQuestion.replace(/"/g, '\\"')}":"<paste-ready answer>"}`,
-    "",
-    "Rules:",
-    "- JSON keys must exactly match the question label text (do not include the bracket hints or preferred hints)",
-    "- For single-select / dropdown: answer with exactly one listed option — copy option text verbatim from the list",
-    "- For multi-select: answer with comma-separated option texts copied verbatim from the list",
-    "- When (preferred: ...) is shown, pick the listed option that best matches that intent; still copy exact option text, not the preferred phrase",
-    `- Each value is plain text only (no markdown), max ${maxWords} words unless [max N characters] is shown — then stay within N characters`,
-    "- For phone number fields: use the national number only (10 digits for US), no country code and no +1 prefix",
-    "- No extra keys, no explanation, no nested objects",
   ];
+
+  if (useArrayFormat) {
+    const batchNote =
+      params.batchPart && params.batchPart.total > 1
+        ? ` (batch ${params.batchPart.index + 1} of ${params.batchPart.total})`
+        : "";
+    const itemTemplate = (q: string, uniqids: LeverUniqIdPayload[], answerPlaceholder: string) =>
+      `{"question":"${q.replace(/"/g, '\\"')}","uniqids":${JSON.stringify(uniqids)},"answer":"${answerPlaceholder}"}`;
+    const exampleItems = [
+      itemTemplate(exampleQuestion, exampleUniqids, "<answer for question 1>"),
+      itemTemplate(exampleQuestion2, exampleUniqids2, "<answer for question 2>"),
+      `... ${Math.max(0, questionCount - 2)} more objects — one per remaining question below, same shape ...`,
+    ];
+    const multiItemExample = `[\n  ${exampleItems.join(",\n  ")}\n]`;
+    lines.push(
+      `You must answer ALL ${questionCount} questions${batchNote} in ONE JSON array.`,
+      `The array MUST contain exactly ${questionCount} objects — NOT 1, NOT 2 — exactly ${questionCount}.`,
+      "Never stop after the first question. A single-item array is wrong and will be rejected.",
+      "",
+      `CORRECT — array of ${questionCount} objects (showing first 2 + ellipsis):`,
+      multiItemExample,
+      "",
+      "WRONG — do NOT return only one object:",
+      `[${itemTemplate(exampleQuestion, exampleUniqids, "<answer for question 1>")}]`,
+      "",
+      "Each object in your array must include question, uniqids, and answer:",
+      "- question: copy exactly from the question list below",
+      "- uniqids: copy exactly from the question list below (same ids and options)",
+      "- answer: your paste-ready answer (for choices, copy one option text verbatim)",
+      "",
+      "Rules:",
+      `- Before responding, verify your JSON array has length === ${questionCount}`,
+      "- Return one array item per question below, in the same order",
+      "- For text inputs uniqids has one entry with id only; for radio/select uniqids lists each option with the same id",
+      "- Keep employment summaries and long text answers concise (1-3 sentences) so you can complete every item",
+      ...sharedRules,
+      "- No extra keys, no explanation, no wrapper object"
+    );
+  } else {
+    lines.push(
+      "Required JSON shape — use each question label as the key and the answer as the value:",
+      `{"${exampleKey.replace(/"/g, '\\"')}":"<paste-ready answer>"}`,
+      "",
+      "Rules:",
+      "- JSON keys must exactly match the question label text (do not include the bracket hints or preferred hints)",
+      ...sharedRules,
+      "- No extra keys, no explanation, no nested objects"
+    );
+  }
   if (params.conditions?.trim()) {
     lines.push("- Follow the candidate answer conditions below for every answer");
   }
   appendPromptConditions(lines, params.conditions);
-  lines.push("", "Questions:", numbered);
+  if (useArrayFormat) {
+    lines.push("", `Questions (${questionCount} total — answer all ${questionCount}):`, JSON.stringify(questionPayload));
+  } else {
+    lines.push("", "Questions:", numbered);
+  }
   if (personalHints.length > 0) {
     lines.push(
       "",
@@ -673,9 +1292,10 @@ export function buildBatchQuestionsJsonPrompt(params: {
   }
   if (params.company) lines.push("", `Company: ${params.company}`);
   if (params.title) lines.push(`Role: ${params.title}`);
-  if (params.jdSnippet) lines.push("", "Job description excerpt:", params.jdSnippet.slice(0, 2500));
-  if (params.profile && Object.keys(params.profile).length > 0) {
-    lines.push("", "Full candidate profile (JSON):", JSON.stringify(params.profile, null, 2));
+  if (params.jdSnippet) lines.push("", "Job description excerpt:", params.jdSnippet.slice(0, 1500));
+  const profileJson = profileForBatchPrompt(params.profile);
+  if (profileJson && Object.keys(profileJson).length > 0) {
+    lines.push("", "Candidate profile (JSON):", JSON.stringify(profileJson));
   }
   return lines.join("\n");
 }

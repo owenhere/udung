@@ -6,7 +6,7 @@ import { detectPlatformFromUrl, getBidPlatformStrategy } from "./bid-platform";
 import { filterAshbyScanFields } from "./bid-ashby";
 import { filterGreenhouseScanFields } from "./bid-greenhouse";
 import { isGreenhouseRemixEmbedForm } from "./bid-greenhouse-remix";
-import { filterLeverScanFields } from "./bid-lever";
+import { exportLeverCardTemplatesFromDom, filterLeverScanFields } from "./bid-lever";
 import { filterRipplingScanFields } from "./bid-rippling";
 import { filterWorkableScanFields } from "./bid-workable";
 import { prepareBidPage } from "./bid-navigate";
@@ -61,6 +61,19 @@ type ContentMessage =
       }>;
       greenhouseRemixEmbed?: boolean;
       gptQuestionLabels?: string[];
+      coverLetterDocxBytes?: number[];
+      leverCardAnswers?: Record<string, string>;
+      cardTemplates?: Record<
+        string,
+        Array<{ label: string; type: string; options?: string[] }>
+      >;
+      bidDebug?: {
+        answerKeyCount?: number;
+        cardTemplateCardCount?: number;
+        leverCardAnswerCount?: number;
+        street?: string;
+        sponsorship?: string;
+      };
     }
   | { action: "bidPing" }
   | { action: "chatgptPing" }
@@ -107,6 +120,10 @@ type ContentResponse =
       steps?: number;
       formReady?: boolean;
       greenhouseRemixEmbed?: boolean;
+      cardTemplates?: Record<
+        string,
+        Array<{ label: string; type: string; options?: string[] }>
+      >;
     }
   | { ok: false; error: string };
 
@@ -907,6 +924,7 @@ function registerMessageListener(): void {
           options: field.options,
           choiceMode: field.choiceMode,
           maxLength: field.maxLength,
+          inputName: field.inputName,
         }));
         if (fields.length === 0) {
           sendResponse({ ok: false, error: "No form fields found after navigation" });
@@ -915,6 +933,8 @@ function registerMessageListener(): void {
         sendResponse({
           ok: true,
           fields,
+          cardTemplates:
+            platform === "lever" ? exportLeverCardTemplatesFromDom() : undefined,
           greenhouseRemixEmbed: platform === "greenhouse" && isGreenhouseRemixEmbedForm(),
           steps: prep.steps,
           formReady: prep.formReady,
@@ -936,6 +956,7 @@ function registerMessageListener(): void {
           platform: msg.platform,
           fillMode: msg.fillMode ?? "all",
           url: location.href,
+          bidDebug: msg.bidDebug ?? null,
           greenhouseRemixEmbedFlag: msg.greenhouseRemixEmbed === true,
           remixOnPage,
           willUseRemix:
@@ -953,6 +974,27 @@ function registerMessageListener(): void {
               key: key.slice(0, 80),
               answer: String(value).slice(0, 80),
             })),
+          leverPersonalAnswers:
+            msg.platform === "lever"
+              ? Object.entries(msg.answers ?? {})
+                  .filter(
+                    ([key]) =>
+                      /^(street|city|state|zip|country)$/i.test(key) ||
+                      /cards\[.*\]\[field[0-8]\]/i.test(key) ||
+                      key.startsWith("lever-cards[")
+                  )
+                  .map(([key, value]) => ({
+                    key: key.slice(0, 90),
+                    answer: String(value).slice(0, 80),
+                  }))
+              : [],
+          leverCardAnswersSample:
+            msg.platform === "lever" && msg.leverCardAnswers
+              ? Object.entries(msg.leverCardAnswers).slice(0, 10).map(([name, value]) => ({
+                  name: name.slice(0, 80),
+                  answer: String(value).slice(0, 80),
+                }))
+              : [],
           scanFieldCount: Array.isArray(msg.scanFields) ? msg.scanFields.length : 0,
           scanWithResolved: Array.isArray(msg.scanFields)
             ? msg.scanFields.filter(
@@ -976,6 +1018,10 @@ function registerMessageListener(): void {
           Array.isArray(msg.pdfBytes) && msg.pdfBytes.length > 0
             ? new Uint8Array(msg.pdfBytes).buffer
             : null;
+        const coverLetterDocxBytes =
+          Array.isArray(msg.coverLetterDocxBytes) && msg.coverLetterDocxBytes.length > 0
+            ? new Uint8Array(msg.coverLetterDocxBytes).buffer
+            : null;
         const result = await fillBidForm({
           platform: msg.platform,
           profileInfo: msg.profileInfo,
@@ -983,12 +1029,21 @@ function registerMessageListener(): void {
           answers: msg.answers ?? {},
           pdfBytes,
           pdfFilename: msg.pdfFilename ?? null,
+          coverLetterDocxBytes,
           autoSubmit: msg.autoSubmit === true,
           skipNavigate: true,
           fillMode: msg.fillMode ?? "all",
           scanFields: Array.isArray(msg.scanFields) ? msg.scanFields : undefined,
           greenhouseRemixEmbed: msg.greenhouseRemixEmbed === true,
           gptQuestionLabels: Array.isArray(msg.gptQuestionLabels) ? msg.gptQuestionLabels : undefined,
+          leverCardAnswers:
+            msg.leverCardAnswers && typeof msg.leverCardAnswers === "object"
+              ? msg.leverCardAnswers
+              : undefined,
+          cardTemplates:
+            msg.cardTemplates && typeof msg.cardTemplates === "object"
+              ? msg.cardTemplates
+              : undefined,
         });
         if (!result.ok) {
           sendResponse({ ok: false, error: result.error || "Fill failed" });

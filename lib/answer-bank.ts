@@ -18,56 +18,6 @@ export interface AnswerBankDoc {
 
 export function classifyQuestion(label: string): AnswerBankCategory {
   const key = normalizeQuestionKey(label);
-  const personalPatterns = [
-    "authorized to work",
-    "work authorization",
-    "legally authorized",
-    "require sponsorship",
-    "visa sponsorship",
-    "h1b",
-    "salary",
-    "compensation",
-    "expected pay",
-    "desired salary",
-    "start date",
-    "available to start",
-    "how did you hear",
-    "referral",
-    "gender",
-    "sex",
-    "male",
-    "female",
-    "hispanic",
-    "latino",
-    "race",
-    "ethnicity",
-    "veteran",
-    "disability",
-    "pronouns",
-    "date of birth",
-    "citizenship",
-    "security clearance",
-    "willing to relocate",
-    "remote",
-    "hybrid",
-    "years of experience",
-    "phone number",
-    "email address",
-    "full name",
-    "first name",
-    "last name",
-    "address",
-    "city",
-    "state",
-    "zip",
-    "country",
-    "linkedin",
-    "website",
-    "portfolio",
-    "github",
-  ];
-
-  if (personalPatterns.some((p) => key.includes(p))) return "personal";
   if (
     key.includes("describe") ||
     key.includes("explain") ||
