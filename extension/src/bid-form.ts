@@ -85,6 +85,8 @@ export interface BidFormField {
   ashbyLocation?: boolean;
   /** Ashby async list combobox (`aria-autocomplete="list"`): type to search, pick first option. */
   ashbyAsyncListSelect?: boolean;
+  /** Ashby SMS consent radios nested inside another field entry (e.g. Phone Number). */
+  ashbyNestedConsent?: boolean;
   /** Rippling location autocomplete field. */
   ripplingLocation?: boolean;
   /** Rippling async list select (`aria-autocomplete="list"`): type to search, pick first option. */
@@ -935,6 +937,7 @@ export async function fillBidForm(params: {
       autoSubmit,
       skipNavigate,
       fillMode,
+      scanFields,
     });
   }
 

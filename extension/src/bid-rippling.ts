@@ -919,9 +919,55 @@ export function collectRipplingFormFields(): BidFormField[] {
   return Array.from(byKey.values());
 }
 
-export async function collectRipplingFormFieldsAsync(): Promise<BidFormField[]> {
+type RipplingScanSnapshot = {
+  key: string;
+  label: string;
+  type?: string;
+  options?: string[];
+  choiceMode?: BidFormField["choiceMode"];
+};
+
+function mergeRipplingScanSnapshot(
+  fields: BidFormField[],
+  scanFields?: RipplingScanSnapshot[]
+): BidFormField[] {
+  if (!scanFields?.length) return fields;
+  const byKey = new Map(scanFields.map((entry) => [entry.key, entry]));
+
+  for (const field of fields) {
+    const snap = byKey.get(field.key);
+    if (!snap) continue;
+
+    if (snap.type === "radio") {
+      field.type = "radio";
+      field.customSelect = false;
+      field.choiceMode = snap.choiceMode ?? field.choiceMode ?? "single";
+    } else if (snap.type === "select") {
+      field.type = "select";
+      if (!field.ripplingAsyncListSelect) field.customSelect = true;
+      field.choiceMode = snap.choiceMode ?? "dropdown";
+    } else if (snap.type === "textarea") {
+      field.type = "textarea";
+      field.customSelect = false;
+    } else if (snap.type === "text") {
+      field.type = "text";
+      field.customSelect = false;
+    }
+
+    if (snap.options?.length) field.options = snap.options;
+  }
+
+  return fields;
+}
+
+export async function collectRipplingFormFieldsAsync(options?: {
+  skipOptionDiscovery?: boolean;
+  skipScroll?: boolean;
+}): Promise<BidFormField[]> {
   await waitForRipplingApplicationReady();
-  await scrollRipplingFormForScan();
+  if (!options?.skipScroll) {
+    await scrollRipplingFormForScan();
+  }
   const fields = collectRipplingFormFields();
   for (const field of fields) {
     const block = findRipplingFieldBlock(field.label) ?? field.element;
@@ -943,6 +989,7 @@ export async function collectRipplingFormFieldsAsync(): Promise<BidFormField[]> 
     }
 
     if (!field.customSelect || !field.element) continue;
+    if (options?.skipOptionDiscovery && field.options?.length) continue;
     const clicked = await readCustomSelectOptions(block);
     if (clicked.length) field.options = clicked;
     await sleep(250);
@@ -1224,9 +1271,18 @@ export async function fillRipplingBidForm(params: {
   autoSubmit?: boolean;
   skipNavigate?: boolean;
   fillMode?: "all" | "profile" | "answers";
+  scanFields?: RipplingScanSnapshot[];
 }): Promise<BidFillResult> {
-  const { profileInfo, answers, pdfBytes, pdfFilename, autoSubmit, skipNavigate, fillMode = "all" } =
-    params;
+  const {
+    profileInfo,
+    answers,
+    pdfBytes,
+    pdfFilename,
+    autoSubmit,
+    skipNavigate,
+    fillMode = "all",
+    scanFields,
+  } = params;
 
   if (!skipNavigate) {
     const prep = await prepareRipplingApplyPage();
@@ -1245,7 +1301,32 @@ export async function fillRipplingBidForm(params: {
     await waitForRipplingApplicationReady();
   }
 
-  const fields = await collectRipplingFormFieldsAsync();
+  if (fillMode === "profile") {
+    let filledCount = 0;
+    if (pdfBytes && pdfFilename) {
+      const fileInput = ripplingResumeInput();
+      if (fileInput && !fileInput.files?.length) {
+        await uploadRipplingFile(fileInput, pdfBytes);
+      }
+      if (fileInput?.files?.length) filledCount++;
+    }
+    return {
+      ok: true,
+      platform: "rippling",
+      filledCount,
+      unanswered: [],
+      submitted: false,
+    };
+  }
+
+  const useScanSnapshot = fillMode === "answers" && !!scanFields?.length;
+  let fields = await collectRipplingFormFieldsAsync({
+    skipOptionDiscovery: useScanSnapshot,
+    skipScroll: useScanSnapshot,
+  });
+  if (useScanSnapshot) {
+    fields = mergeRipplingScanSnapshot(fields, scanFields);
+  }
   if (fields.length === 0) {
     return {
       ok: false,
@@ -1263,25 +1344,8 @@ export async function fillRipplingBidForm(params: {
   for (const field of fields) {
     const block = findRipplingFieldBlock(field.label) ?? field.element;
 
-    if (fillMode === "profile") {
-      if (!isRipplingResumeField(field) || field.type !== "file") continue;
-    } else if (fillMode === "answers") {
-      if (field.type === "file") continue;
-      if (!field.required) continue;
-    }
-
-    if (field.type === "file") {
-      if (fillMode === "profile" && pdfBytes && pdfFilename && isRipplingResumeField(field)) {
-        const fileInput = ripplingResumeInput();
-        if (fileInput && !isRipplingFieldFilled(field)) {
-          await uploadRipplingFile(fileInput, pdfBytes);
-        }
-        if (isRipplingFieldFilled(field)) filledCount++;
-      }
-      continue;
-    }
-
-    if (fillMode !== "answers") continue;
+    if (field.type === "file") continue;
+    if (!field.required) continue;
 
     const value = ripplingAnswerValue(field, answers, profileInfo);
     if (!value) {
@@ -1338,7 +1402,7 @@ export async function fillRipplingBidForm(params: {
 
   let submitted = false;
   let submitClicked = false;
-  if (autoSubmit && unanswered.length === 0 && fillMode !== "profile") {
+  if (autoSubmit && unanswered.length === 0) {
     await sleep(1500);
     const result = await submitRipplingApplication();
     submitted = result.submitted;

@@ -222,6 +222,83 @@ function findAshbyTextInput(block: HTMLElement): HTMLInputElement | null {
   return null;
 }
 
+function ashbyNestedConsentContainer(block: HTMLElement): HTMLElement | null {
+  return (
+    block.querySelector(".ashby-application-form-texting-consent-description") ||
+    block.querySelector('[class*="phoneNumberConsentLegalText"]') ||
+    block.querySelector('[class*="_phoneNumberConsentLegalText_"]')
+  );
+}
+
+/** Primary input tied to the field entry title (excludes nested consent radios). */
+function findAshbyPrimaryLabeledInput(block: HTMLElement): HTMLInputElement | null {
+  const consentContainer = ashbyNestedConsentContainer(block);
+  const titleEl = block.querySelector(
+    ".ashby-application-form-question-title, label[class*='question-title'], label[class*='_label_']"
+  );
+  const forId = titleEl?.getAttribute("for");
+  if (forId) {
+    const el = document.getElementById(forId);
+    if (el instanceof HTMLInputElement) {
+      const type = (el.type || "text").toLowerCase();
+      if (
+        !["hidden", "file", "radio", "checkbox", "submit", "button"].includes(type) &&
+        !(consentContainer && consentContainer.contains(el))
+      ) {
+        return el;
+      }
+    }
+  }
+  for (const input of block.querySelectorAll<HTMLInputElement>("input")) {
+    if (consentContainer?.contains(input)) continue;
+    const type = (input.type || "text").toLowerCase();
+    if (["hidden", "file", "radio", "checkbox", "submit", "button"].includes(type)) continue;
+    if (isAshbyAsyncListCombobox(input)) continue;
+    return input;
+  }
+  return null;
+}
+
+function ashbyConsentQuestionLabel(consentContainer: HTMLElement): string {
+  const firstP = consentContainer.querySelector("p");
+  const text = (firstP?.textContent || "").trim();
+  if (/text message|sms/i.test(text)) {
+    return "Do you consent to receiving text message updates regarding your job application?";
+  }
+  if (text) return cleanFieldLabel(text.slice(0, 160));
+  return "Do you consent to receiving text messages?";
+}
+
+function collectAshbyNestedConsentField(
+  block: HTMLElement,
+  nestedRadios: HTMLInputElement[],
+  index: number,
+  required: boolean
+): BidFormField {
+  const consentContainer = ashbyNestedConsentContainer(block)!;
+  const domOptions = nestedRadios
+    .map((r) => optionLabelForInput(r))
+    .filter((o) => o && !/^option$/i.test(o));
+  const label = ashbyConsentQuestionLabel(consentContainer);
+  const fieldPath = block.getAttribute("data-field-path");
+  return {
+    key: fieldPath
+      ? `ashby-${fieldPath}-consent`
+      : `ashby-consent-${index}-${normalizeText(label)}`,
+    label,
+    type: "radio",
+    required,
+    element: consentContainer,
+    input: nestedRadios[0],
+    options:
+      domOptions.length >= 2 ? domOptions : nestedRadios.map((r) => optionLabelForInput(r)),
+    groupInputs: nestedRadios,
+    choiceMode: "single",
+    ashbyFieldPath: fieldPath ? `${fieldPath}-consent` : undefined,
+    ashbyNestedConsent: true,
+  };
+}
+
 function isAshbyAsyncListCombobox(
   input: HTMLElement | null | undefined
 ): input is HTMLInputElement {
@@ -418,8 +495,38 @@ export function collectAshbyFields(): BidFormField[] {
 
     const radios = Array.from(block.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
     if (radios.length > 0) {
-      radios.forEach((r) => seenInputs.add(r));
-      const domOptions = radios.map((r) => optionLabelForInput(r)).filter((o) => o && !/^option$/i.test(o));
+      const consentContainer = ashbyNestedConsentContainer(block);
+      const nestedConsentRadios = consentContainer
+        ? radios.filter((r) => consentContainer.contains(r))
+        : [];
+      const primaryInput = findAshbyPrimaryLabeledInput(block);
+
+      if (primaryInput && nestedConsentRadios.length >= 2 && !seenInputs.has(primaryInput)) {
+        seenInputs.add(primaryInput);
+        nestedConsentRadios.forEach((r) => seenInputs.add(r));
+        fields.push({
+          key,
+          label,
+          type: "text",
+          required,
+          element: block,
+          input: primaryInput,
+          ashbyFieldPath: fieldPath,
+          maxLength: ashbyInputMaxLength(primaryInput),
+        });
+        fields.push(collectAshbyNestedConsentField(block, nestedConsentRadios, index, required));
+        return;
+      }
+
+      const mainRadios = consentContainer
+        ? radios.filter((r) => !consentContainer.contains(r))
+        : radios;
+      if (mainRadios.length === 0) return;
+
+      mainRadios.forEach((r) => seenInputs.add(r));
+      const domOptions = mainRadios
+        .map((r) => optionLabelForInput(r))
+        .filter((o) => o && !/^option$/i.test(o));
       const options =
         domOptions.length >= 2
           ? domOptions
@@ -432,9 +539,9 @@ export function collectAshbyFields(): BidFormField[] {
         type: "radio",
         required,
         element: block,
-        input: radios[0],
-        options: options.length ? options : radios.map((r) => optionLabelForInput(r)),
-        groupInputs: radios,
+        input: mainRadios[0],
+        options: options.length ? options : mainRadios.map((r) => optionLabelForInput(r)),
+        groupInputs: mainRadios,
         choiceMode: "single",
         ashbyFieldPath: fieldPath,
       });
@@ -885,6 +992,10 @@ export function consolidateAshbyFields(fields: BidFormField[]): BidFormField[] {
     }
 
     if (field.type === "radio") {
+      if (field.ashbyNestedConsent) {
+        result.push(field);
+        continue;
+      }
       const inputs = field.groupInputs?.length
         ? field.groupInputs
         : [field.input as HTMLInputElement];
@@ -1085,7 +1196,7 @@ function resolveAshbyControl(
       const sel = block.querySelector<HTMLSelectElement>("select");
       if (sel) return sel;
     }
-    const text = findAshbyTextInput(block);
+    const text = findAshbyPrimaryLabeledInput(block) ?? findAshbyTextInput(block);
     if (text) return text;
     const ta = block.querySelector<HTMLTextAreaElement>("textarea");
     if (ta) return ta;
@@ -1522,13 +1633,17 @@ function isAshbyValueSelectFilled(block: HTMLElement): boolean {
 function isAshbyFieldFilledLive(field: BidFormField): boolean {
   const block = resolveAshbyChoiceBlock(field) ?? findAshbyFieldBlock(field) ?? field.element;
   if (block) {
-    if (isAshbyBooleanFilled(block)) return true;
-    const radios = Array.from(block.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
-    if (radios.some((r) => isAshbyRadioSelected(r))) return true;
-    const checkboxes = Array.from(
-      block.querySelectorAll<HTMLInputElement>('input[type="checkbox"][name]')
-    );
-    if (checkboxes.length > 1 && checkboxes.some((c) => isAshbyCheckboxSelected(c))) return true;
+    if (field.type === "radio" && field.ashbyBoolean && isAshbyBooleanFilled(block)) return true;
+    if (field.type === "radio") {
+      const radios = resolveAshbyRadioInputs(field);
+      if (radios.some((r) => isAshbyRadioSelected(r))) return true;
+    }
+    if (field.type === "checkbox") {
+      const checkboxes = Array.from(
+        block.querySelectorAll<HTMLInputElement>('input[type="checkbox"][name]')
+      );
+      if (checkboxes.length > 1 && checkboxes.some((c) => isAshbyCheckboxSelected(c))) return true;
+    }
     if (field.customSelect || field.type === "select") {
       if (isAshbyValueSelectFilled(block)) return true;
     }
