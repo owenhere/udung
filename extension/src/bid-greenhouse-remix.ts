@@ -30,8 +30,11 @@ import {
   fillGreenhouseRemixStaticSelect,
   fillGreenhouseTypeaheadSelect,
   isGreenhouseAsyncTypeaheadSelect,
+  isGreenhouseLocationField,
   greenhouseTypeaheadSearchText,
   fillGreenhouseRequiredCheckboxFields,
+  ensureGreenhouseConsentChecked,
+  isGreenhouseConsentCheckbox,
   fillNativeSelectField,
   setRadioFromAnswer,
   setCheckboxFromAnswer,
@@ -841,7 +844,7 @@ function isRemixFieldFilled(field: BidFormField): boolean {
   }
   if (field.type === "checkbox") {
     const group = refreshGreenhouseCheckboxGroup(field);
-    if (group.length > 1) return group.some((input) => input.checked);
+    if (group.length >= 1) return group.some((input) => input.checked);
   }
   const input = resolveGreenhouseInput(field);
   if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
@@ -980,6 +983,7 @@ async function fillRemixLiveSelectField(
     if (
       await fillGreenhouseTypeaheadSelect(block, resolved, {
         searchText,
+        preferFirstOption: isGreenhouseLocationField(field),
       })
     ) {
       return true;
@@ -1086,6 +1090,14 @@ async function fillRemixLiveField(params: {
   }
 
   await dismissOpenGreenhouseMenus();
+
+  if (
+    field.type === "checkbox" &&
+    isGreenhouseConsentCheckbox(field) &&
+    field.required
+  ) {
+    return ensureGreenhouseConsentChecked(field);
+  }
 
   const answer = remixAnswerForLiveField(
     field,

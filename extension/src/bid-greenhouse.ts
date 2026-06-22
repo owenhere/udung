@@ -1,4 +1,5 @@
 import type { BidFormField, BidFillResult } from "./bid-form";
+import { AUTOCOMPLETE_OPTIONS_SETTLE_MS } from "./bid-form";
 import type { BidJobProfileInfo } from "./bid-api";
 import { prepareBidPage } from "./bid-navigate";
 import { isDirectProfileFieldLabel, normalizeQuestionKey, questionLabelForMatch } from "./chatgpt-parse";
@@ -333,6 +334,10 @@ function collectGreenhouseQuestionBlocks(form: HTMLElement): HTMLElement[] {
     add(wrapper ?? fieldset);
   });
 
+  form
+    .querySelectorAll<HTMLElement>(".checkbox--full-width.checkbox, .checkbox--full-width")
+    .forEach((checkbox) => add(checkbox));
+
   // Employment / education repeaters (Coinbase embed) are outside .field-wrapper.
   form
     .querySelectorAll<HTMLElement>(
@@ -392,6 +397,37 @@ function isGreenhouseLocationField(field: BidFormField): boolean {
   return isGreenhouseAsyncTypeaheadSelect(field);
 }
 
+function isGreenhouseLocationTypeaheadBlock(block: HTMLElement): boolean {
+  const combobox = greenhouseCombobox(block);
+  if (combobox?.id === "candidate-location") return true;
+  const label = greenhouseRawLabelFromBlock(block) || greenhouseScanLabelFromBlock(block);
+  return isGreenhouseAsyncLocationLabel(label);
+}
+
+function isGreenhouseConsentCheckbox(field: BidFormField): boolean {
+  const input = field.input;
+  if (!(input instanceof HTMLInputElement) || input.type !== "checkbox") return false;
+  const name = input.name.toLowerCase();
+  if (/gdpr|consent|data.?processing|privacy.?consent/.test(name)) return true;
+  const label = normalizeText(field.label);
+  if (!label) return false;
+  return (
+    /consent to collect|process my data|gdpr|data for the purpose|considering me for employment/i.test(
+      label
+    ) ||
+    /accurate and truthful|fraud detection|i agree|i acknowledge|i have read|i accept/i.test(label)
+  );
+}
+
+function ensureGreenhouseConsentChecked(field: BidFormField): boolean {
+  const inputs = refreshGreenhouseCheckboxGroup(field);
+  const input = inputs[0];
+  if (!(input instanceof HTMLInputElement)) return false;
+  if (input.checked) return true;
+  input.click();
+  return input.checked;
+}
+
 function greenhouseTypeaheadSearchText(field: BidFormField, answer: string): string {
   if (isGreenhouseLocationField(field)) return greenhouseLocationSearchText(answer);
   const key = normalizeText(field.label);
@@ -442,7 +478,10 @@ async function waitForGreenhouseAsyncSelectOptions(
   while (Date.now() < deadline) {
     const menu = getGreenhouseMenuForBlock(block);
     const options = greenhouseMenuOptions(menu);
-    if (options.length > 0) return options;
+    if (options.length > 0) {
+      await sleep(AUTOCOMPLETE_OPTIONS_SETTLE_MS);
+      return options;
+    }
     await sleep(GH.menuPoll);
   }
   return greenhouseMenuOptions(getGreenhouseMenuForBlock(block));
@@ -451,7 +490,7 @@ async function waitForGreenhouseAsyncSelectOptions(
 async function fillGreenhouseTypeaheadSelect(
   block: HTMLElement,
   answer: string,
-  options?: { otherFallback?: boolean; searchText?: string }
+  options?: { otherFallback?: boolean; searchText?: string; preferFirstOption?: boolean }
 ): Promise<boolean> {
   const trimmed = answer.trim();
   if (!trimmed) return false;
@@ -490,10 +529,17 @@ async function fillGreenhouseTypeaheadSelect(
       .map((el) => ({ el, text: (el.textContent || "").trim() }))
       .filter((item) => item.text);
     const liveTexts = liveOptions.map((item) => item.text);
-    const { targets } = greenhouseMatchSelectAnswer(trimmed, liveTexts);
-    const optionEl =
-      greenhouseFindLiveSelectOption(liveOptions, targets.length ? targets : [searchValue]) ??
-      liveOptions[0]?.el;
+    const preferFirst =
+      options?.preferFirstOption === true || isGreenhouseLocationTypeaheadBlock(block);
+    let optionEl: HTMLElement | null | undefined;
+    if (preferFirst) {
+      optionEl = liveOptions[0]?.el ?? null;
+    } else {
+      const { targets } = greenhouseMatchSelectAnswer(trimmed, liveTexts);
+      optionEl =
+        greenhouseFindLiveSelectOption(liveOptions, targets.length ? targets : [searchValue]) ??
+        liveOptions[0]?.el;
+    }
     if (!optionEl) {
       await finalizeGreenhouseSelectFill(block);
       return false;
@@ -2241,18 +2287,23 @@ function collectGreenhouseFields(): BidFormField[] {
     const checkboxes = Array.from(
       block.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
     ).filter((cb) => !isGreenhouseStubInput(cb));
-    if (checkboxes.length > 1) {
+    if (checkboxes.length > 0) {
       checkboxes.forEach((cb) => handledInputs.add(cb));
+      const options = checkboxes.map((input) => optionLabelForInput(input));
+      const checkboxLabel =
+        checkboxes.length === 1
+          ? cleanFieldLabel(options[0] || label)
+          : label;
       fields.push({
-        key: greenhouseFieldKey(checkboxes[0], label, index, checkboxes[0].name),
-        label,
+        key: greenhouseFieldKey(checkboxes[0], checkboxLabel, index, checkboxes[0].name),
+        label: checkboxLabel,
         type: "checkbox",
-        required: isGreenhouseBlockRequired(block, checkboxes[0]),
+        required: isGreenhouseBlockRequired(block, checkboxes[0]) || checkboxes.some((cb) => cb.required),
         element: block,
         input: checkboxes[0],
-        options: checkboxes.map((input) => optionLabelForInput(input)),
+        options,
         groupInputs: checkboxes,
-        choiceMode: "multi",
+        choiceMode: checkboxes.length > 1 ? "multi" : "single",
       });
       return;
     }
@@ -3163,6 +3214,7 @@ async function fillGreenhouseRequiredSelectFields(params: {
         await fillGreenhouseTypeaheadSelect(block, answer, {
           otherFallback,
           searchText,
+          preferFirstOption: isGreenhouseLocationField(field),
         })
       ) {
         filled++;
@@ -3206,6 +3258,7 @@ async function fillGreenhouseRequiredSelectFields(params: {
       filledSelect = await fillGreenhouseTypeaheadSelect(block, resolvedAnswer, {
         otherFallback,
         searchText,
+        preferFirstOption: isGreenhouseLocationField(field),
       });
     }
     if (filledSelect) {
@@ -3232,17 +3285,23 @@ async function fillGreenhouseRequiredCheckboxFields(params: {
   let filled = 0;
   const fields = sortGreenhouseFieldsDocumentOrder(collectGreenhouseFormFields()).filter((field) => {
     if (field.type !== "checkbox") return false;
-    const groupInputs = refreshGreenhouseCheckboxGroup(field);
-    if (groupInputs.length <= 1) return false;
     if (!field.required) return false;
+    const groupInputs = refreshGreenhouseCheckboxGroup(field);
+    if (groupInputs.length <= 1) return isGreenhouseConsentCheckbox(field);
     if (!params.onlyUnfilled) return true;
     return !groupInputs.some((input) => input.checked);
   });
 
   for (const field of fields) {
+    const groupInputs = refreshGreenhouseCheckboxGroup(field);
+    if (groupInputs.length <= 1 && isGreenhouseConsentCheckbox(field)) {
+      if (ensureGreenhouseConsentChecked(field)) filled++;
+      await sleep(GH.betweenFields);
+      continue;
+    }
+
     const answer = greenhouseAnswerForField(field, params.answers);
     if (!answer) continue;
-    const groupInputs = refreshGreenhouseCheckboxGroup(field);
     if (setCheckboxGroupFromAnswer(groupInputs, answer, field.label)) {
       filled++;
     } else if (!params.onlyUnfilled) {
@@ -3439,6 +3498,10 @@ export async function fillGreenhouseBidForm(params: {
 
     if (field.type === "checkbox" && field.input instanceof HTMLInputElement) {
       if (fillMode === "answers") {
+        if (isGreenhouseConsentCheckbox(field) && field.required) {
+          if (ensureGreenhouseConsentChecked(field)) filledCount++;
+          continue;
+        }
         const groupInputs = refreshGreenhouseCheckboxGroup(field);
         if (groupInputs.length > 1) {
           if (fromAnswers && setCheckboxGroupFromAnswer(groupInputs, fromAnswers, field.label)) {
@@ -3596,12 +3659,15 @@ export {
   fillGreenhouseRemixStaticSelect,
   fillGreenhouseTypeaheadSelect,
   isGreenhouseAsyncTypeaheadSelect,
+  isGreenhouseLocationField,
   greenhouseScanOptionsForField,
   readGreenhouseSelectOptions,
   matchLiveGreenhouseField,
   dismissOpenGreenhouseMenus,
   submitGreenhouseApplication,
   fillGreenhouseRequiredCheckboxFields,
+  ensureGreenhouseConsentChecked,
+  isGreenhouseConsentCheckbox,
   fillGreenhouseRequiredSelectFields,
   sortGreenhouseFieldsDocumentOrder,
   fillNativeSelectField,

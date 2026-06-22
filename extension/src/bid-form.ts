@@ -106,6 +106,9 @@ export interface BidFillResult {
   error?: string;
 }
 
+/** Extra pause after autocomplete dropdown options appear, before selecting the first. */
+export const AUTOCOMPLETE_OPTIONS_SETTLE_MS = 400;
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

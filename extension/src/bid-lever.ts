@@ -1,4 +1,5 @@
 import type { BidFormField, BidFillResult } from "./bid-form";
+import { AUTOCOMPLETE_OPTIONS_SETTLE_MS } from "./bid-form";
 import type { BidJobProfileInfo } from "./bid-api";
 import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
 import {
@@ -1844,7 +1845,10 @@ async function waitForLeverLocationOptions(
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const options = leverLocationOptions(block, input);
-    if (options.length > 0) return options;
+    if (options.length > 0) {
+      await sleep(AUTOCOMPLETE_OPTIONS_SETTLE_MS);
+      return options;
+    }
     await sleep(120);
   }
   return leverLocationOptions(block, input);

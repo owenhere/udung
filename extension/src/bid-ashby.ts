@@ -1,4 +1,5 @@
 import type { BidFormField, BidFillResult } from "./bid-form";
+import { AUTOCOMPLETE_OPTIONS_SETTLE_MS } from "./bid-form";
 import type { BidJobProfileInfo } from "./bid-api";
 import {
   findCustomSelectControl,
@@ -308,7 +309,10 @@ async function waitForAshbyListOptions(
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const options = ashbyListOptionElements(block);
-    if (options.length > 0) return options;
+    if (options.length > 0) {
+      await sleep(AUTOCOMPLETE_OPTIONS_SETTLE_MS);
+      return options;
+    }
     await sleep(80);
   }
   return ashbyListOptionElements(block);
