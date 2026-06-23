@@ -1,7 +1,7 @@
 import type { BidFillResult, BidFormField } from "./bid-form";
 import type { BidJobProfileInfo } from "./bid-api";
 import { prepareBidPage } from "./bid-navigate";
-import { mapFreeformAnswerToChoiceOptions, profileFieldAnswerFromInfo } from "./answer-bank-classify";
+import { mapFreeformAnswerToChoiceOptions, matchPersonalAnswerToOptions, profileFieldAnswerFromInfo } from "./answer-bank-classify";
 import {
   findAnswerByLabelVariants,
   findBatchAnswerForLabel,
@@ -53,6 +53,7 @@ import {
   greenhouseScanOptionsForField,
   isGreenhouseProfileFieldKey,
   isGreenhouseCustomQuestionKey,
+  isGreenhouseConditionalEeocFieldId,
   tryFillGreenhouseProfileField,
 } from "./bid-greenhouse";
 
@@ -248,6 +249,9 @@ function remixAnswerByScanField(
   const fromAny = remixAnswerFromAnyEntry(snap, answers);
   if (fromAny) return fromAny;
 
+  const eeocDefault = remixDefaultEeocAnswer(snap);
+  if (eeocDefault) return eeocDefault;
+
   const snapNorm = normalizeQuestionKey(questionLabelForMatch(snap.label));
   let best: { score: number; value: string } | null = null;
   for (const [rawKey, value] of Object.entries(answers)) {
@@ -260,6 +264,23 @@ function remixAnswerByScanField(
     }
   }
   return best?.value ?? "";
+}
+
+const GREENHOUSE_EEOC_DECLINE_OPTIONS = [
+  "Decline To Self Identify",
+  "Decline to Self Identify",
+  "I do not wish to answer",
+  "I don't wish to answer",
+];
+
+function remixDefaultEeocAnswer(snap: RemixScanField): string {
+  const id = snap.key.replace(/^gh-/, "");
+  if (!isGreenhouseConditionalEeocFieldId(id) && !normalizeQuestionKey(snap.label).includes("race")) {
+    return "";
+  }
+  return (
+    matchPersonalAnswerToOptions(snap.label, snap.options ?? GREENHOUSE_EEOC_DECLINE_OPTIONS) ?? ""
+  );
 }
 
 function remixAnswerFromAnyEntry(
@@ -356,7 +377,10 @@ function remixResolveAnswer(
   return "";
 }
 
-async function remixWaitForFieldElement(id: string, timeoutMs = 4000): Promise<HTMLElement | null> {
+async function remixWaitForFieldElement(
+  id: string,
+  timeoutMs = 4000
+): Promise<HTMLElement | null> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const el = document.getElementById(id);
@@ -642,9 +666,12 @@ async function fillGreenhouseRemixFromScanSnapshot(params: {
       continue;
     }
 
-    const live = await remixWaitForFieldElement(id);
+    const live = await remixWaitForFieldElement(
+      id,
+      isGreenhouseConditionalEeocFieldId(id) ? 8000 : 4000
+    );
     if (!live) {
-      if (remixIsCustomQuestionSnap(snap)) {
+      if (remixIsCustomQuestionSnap(snap) || isGreenhouseConditionalEeocFieldId(id)) {
         remixLog("skip: unanswered — DOM missing", { id, label: remixFieldLabel(snap) });
         const stub = document.createElement("input");
         stub.id = id;
@@ -694,6 +721,9 @@ async function fillGreenhouseRemixFromScanSnapshot(params: {
       )
     ) {
       filledCount++;
+      if (id === "hispanic_ethnicity") {
+        await sleep(450);
+      }
     }
     await sleep(REMIX_GH.betweenFields);
   }

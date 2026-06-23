@@ -16,7 +16,13 @@ export function greenhouseShouldSendToGpt(field: { type: string; required?: bool
 }
 
 export function filterGreenhouseScanFields(fields: BidFormField[]): BidFormField[] {
-  return fields.filter((field) => field.required || field.type === "file");
+  return fields
+    .filter((field) => field.required || field.type === "file")
+    .map((field) => {
+      const sanitized = sanitizeGreenhouseFieldOptions(field, field.options);
+      if (sanitized === field.options) return field;
+      return { ...field, options: sanitized };
+    });
 }
 
 function sleep(ms: number): Promise<void> {
@@ -972,63 +978,223 @@ function applyGreenhouseRemixQuestionToField(
   if (options?.length) field.options = options;
 }
 
+/** EEOC selects that mount only after another answer (e.g. race after Hispanic/Latino = No). */
+const GREENHOUSE_CONDITIONAL_EEOC_FIELDS = [
+  { id: "race", defaultLabel: "Please identify your race" },
+] as const;
+
+function hasGreenhouseEeocSection(form: HTMLElement | null): boolean {
+  return !!form?.querySelector(
+    ".eeoc__container, .eeoc__section, #demographic-section, .eeoc__question__wrapper"
+  );
+}
+
+export function isGreenhouseConditionalEeocFieldId(id: string): boolean {
+  return GREENHOUSE_CONDITIONAL_EEOC_FIELDS.some((field) => field.id === id);
+}
+
+const GREENHOUSE_STANDARD_RACE_OPTIONS = [
+  "American Indian or Alaska Native (Not Hispanic or Latino)",
+  "Asian (Not Hispanic or Latino)",
+  "Black or African American (Not Hispanic or Latino)",
+  "Hispanic or Latino",
+  "Native Hawaiian or Other Pacific Islander (Not Hispanic or Latino)",
+  "White (Not Hispanic or Latino)",
+  "Two or More Races (Not Hispanic or Latino)",
+  "Decline To Self Identify",
+] as const;
+
+function isGreenhouseCountryDialCodeOption(option: string): boolean {
+  const text = option.trim();
+  return /\s\+\d{1,4}$/.test(text) || /^\+\d{1,4}(\s|$)/.test(text);
+}
+
+function isGreenhouseCountryDialCodeOptionList(options: string[]): boolean {
+  if (options.length < 8) return false;
+  const dialMatches = options.filter(isGreenhouseCountryDialCodeOption).length;
+  return dialMatches / options.length >= 0.4;
+}
+
+function isGreenhouseEeocDemographicField(field: Pick<BidFormField, "key" | "label" | "input">): boolean {
+  const id = field.input?.id || field.key.replace(/^gh-/, "");
+  const labelKey = normalizeQuestionKey(field.label);
+  return (
+    isGreenhouseConditionalEeocFieldId(id) ||
+    id === "gender" ||
+    id === "hispanic_ethnicity" ||
+    id === "veteran_status" ||
+    id === "disability_status" ||
+    labelKey.includes("identify your race") ||
+    labelKey.includes("hispanic") ||
+    labelKey.includes("veteran") ||
+    labelKey.includes("disability") ||
+    labelKey === "gender"
+  );
+}
+
+function greenhouseStandardEeocOptionsForField(
+  field: Pick<BidFormField, "key" | "label" | "input">
+): string[] | undefined {
+  const id = field.input?.id || field.key.replace(/^gh-/, "");
+  if (id === "race" || normalizeQuestionKey(field.label).includes("identify your race")) {
+    return [...GREENHOUSE_STANDARD_RACE_OPTIONS];
+  }
+  return undefined;
+}
+
+function sanitizeGreenhouseFieldOptions(
+  field: Pick<BidFormField, "key" | "label" | "input">,
+  options?: string[]
+): string[] | undefined {
+  if (!options?.length) return options;
+  if (isGreenhouseEeocDemographicField(field) && isGreenhouseCountryDialCodeOptionList(options)) {
+    return greenhouseStandardEeocOptionsForField(field);
+  }
+  return options;
+}
+
+function greenhouseFieldSelectContainer(field: BidFormField): HTMLElement | null {
+  const inputId = field.input?.id;
+  if (inputId) {
+    const live = document.getElementById(inputId);
+    const fromLive = live?.closest(".select__container") as HTMLElement | null;
+    if (fromLive?.querySelector(`#${CSS.escape(inputId)}`)) return fromLive;
+  }
+
+  const block = resolveGreenhouseBlock(field);
+  if (!block?.isConnected) return null;
+  const container = block.classList.contains("select__container")
+    ? block
+    : (block.closest(".select__container") as HTMLElement | null);
+  if (!container) return null;
+  if (!inputId) return container;
+  return container.querySelector(`#${CSS.escape(inputId)}`) ? container : null;
+}
+
+function supplementGreenhouseRemixQuestions(
+  result: BidFormField[],
+  knownKeys: Set<string>,
+  remixOptions: Map<string, string[]>,
+  questions: GreenhouseRemixQuestion[] | undefined,
+  requiredOnly = true
+): void {
+  for (const question of questions ?? []) {
+    if (requiredOnly && !question.required) continue;
+
+    const label = cleanFieldLabel(question.label);
+    if (!label) continue;
+    const labelKey = normalizeQuestionKey(label);
+
+    const primaryField = question.fields?.[0];
+    if (!primaryField || GREENHOUSE_PROFILE_FIELD_NAMES.has(primaryField.name)) continue;
+
+    const domBlock = document
+      .getElementById(primaryField.name)
+      ?.closest(".select__container, .field-wrapper") as HTMLElement | null;
+    const scanLabel = domBlock ? greenhouseScanLabelFromBlock(domBlock) : label;
+
+    const key = `gh-${primaryField.name}`;
+    const existing = findGreenhouseFieldForRemixQuestion(result, labelKey, primaryField.name);
+    if (existing) {
+      if (scanLabel.length > existing.label.length) existing.label = scanLabel;
+      applyGreenhouseRemixQuestionToField(existing, question, primaryField, remixOptions);
+      knownKeys.add(existing.key);
+      continue;
+    }
+
+    if (knownKeys.has(key)) continue;
+
+    const mapped = mapGreenhouseRemixFieldType(primaryField);
+    const options = greenhouseRemixOptionsForQuestion(remixOptions, primaryField, key);
+
+    const liveInput = document.getElementById(primaryField.name);
+    const stubInput =
+      liveInput instanceof HTMLInputElement ||
+      liveInput instanceof HTMLTextAreaElement ||
+      liveInput instanceof HTMLSelectElement
+        ? liveInput
+        : document.createElement("input");
+    if (!(liveInput instanceof HTMLElement)) {
+      (stubInput as HTMLInputElement).id = primaryField.name;
+    }
+
+    result.push({
+      key,
+      label: scanLabel,
+      type: mapped.type,
+      required: question.required !== false,
+      element: liveInput?.closest(".field-wrapper, .select__container") ?? stubInput,
+      input: stubInput as HTMLInputElement,
+      options,
+      customSelect: mapped.customSelect,
+      choiceMode: mapped.choiceMode,
+    });
+
+    knownKeys.add(key);
+  }
+}
+
+function appendGreenhouseConditionalEeocFields(
+  fields: BidFormField[],
+  handledInputs: Set<HTMLElement>,
+  form: HTMLElement | null
+): void {
+  if (!hasGreenhouseEeocSection(form)) return;
+
+  const remixOptions = extractGreenhouseRemixSelectOptions();
+
+  for (const def of GREENHOUSE_CONDITIONAL_EEOC_FIELDS) {
+    if (fields.some((field) => field.key === `gh-${def.id}` || field.input?.id === def.id)) {
+      continue;
+    }
+    if (
+      def.id === "race" &&
+      !form?.querySelector("#hispanic_ethnicity, label[for='hispanic_ethnicity']")
+    ) {
+      continue;
+    }
+
+    const liveInput = document.getElementById(def.id);
+    const block = liveInput?.closest(".select__container") as HTMLElement | null;
+    const label = block ? greenhouseScanLabelFromBlock(block) : def.defaultLabel;
+    const combobox = block?.querySelector<HTMLInputElement>(
+      'input.select__input[role="combobox"], input[role="combobox"]'
+    );
+    const stubInput = combobox ?? document.createElement("input");
+    if (!(liveInput instanceof HTMLElement) && !(combobox instanceof HTMLElement)) {
+      (stubInput as HTMLInputElement).id = def.id;
+    }
+    if (combobox) handledInputs.add(combobox);
+
+    const options =
+      sanitizeGreenhouseFieldOptions(
+        { key: `gh-${def.id}`, label, input: stubInput as HTMLInputElement },
+        remixOptions.get(def.id) ?? remixOptions.get(`gh-${def.id}`)
+      ) ?? greenhouseStandardEeocOptionsForField({ key: `gh-${def.id}`, label, input: stubInput as HTMLInputElement });
+
+    fields.push({
+      key: `gh-${def.id}`,
+      label: cleanFieldLabel(label),
+      type: "select",
+      required: true,
+      element: block ?? (stubInput as HTMLElement),
+      input: combobox ?? (stubInput as HTMLInputElement),
+      customSelect: true,
+      choiceMode: "dropdown",
+      options,
+    });
+  }
+}
+
 function supplementGreenhouseFieldsFromRemix(fields: BidFormField[]): BidFormField[] {
   const result = [...fields];
   const knownKeys = new Set(fields.map((field) => field.key));
   const remixOptions = extractGreenhouseRemixSelectOptions();
 
   for (const jobPost of getGreenhouseRemixJobPosts()) {
-    for (const question of jobPost.questions ?? []) {
-      if (!question.required) continue;
-
-      const label = cleanFieldLabel(question.label);
-      if (!label) continue;
-      const labelKey = normalizeQuestionKey(label);
-
-      const primaryField = question.fields?.[0];
-      if (!primaryField || GREENHOUSE_PROFILE_FIELD_NAMES.has(primaryField.name)) continue;
-
-      const domBlock = document.getElementById(primaryField.name)?.closest(".select__container, .field-wrapper") as HTMLElement | null;
-      const scanLabel = domBlock ? greenhouseScanLabelFromBlock(domBlock) : label;
-
-      const key = `gh-${primaryField.name}`;
-      const existing = findGreenhouseFieldForRemixQuestion(result, labelKey, primaryField.name);
-      if (existing) {
-        if (scanLabel.length > existing.label.length) existing.label = scanLabel;
-        applyGreenhouseRemixQuestionToField(existing, question, primaryField, remixOptions);
-        knownKeys.add(existing.key);
-        continue;
-      }
-
-      if (knownKeys.has(key)) continue;
-
-      const mapped = mapGreenhouseRemixFieldType(primaryField);
-      const options = greenhouseRemixOptionsForQuestion(remixOptions, primaryField, key);
-
-      const liveInput = document.getElementById(primaryField.name);
-      const stubInput =
-        liveInput instanceof HTMLInputElement ||
-        liveInput instanceof HTMLTextAreaElement ||
-        liveInput instanceof HTMLSelectElement
-          ? liveInput
-          : document.createElement("input");
-      if (!(liveInput instanceof HTMLElement)) {
-        (stubInput as HTMLInputElement).id = primaryField.name;
-      }
-
-      result.push({
-        key,
-        label: scanLabel,
-        type: mapped.type,
-        required: true,
-        element: liveInput?.closest(".field-wrapper, .select__container") ?? stubInput,
-        input: stubInput as HTMLInputElement,
-        options,
-        customSelect: mapped.customSelect,
-        choiceMode: mapped.choiceMode,
-      });
-
-      knownKeys.add(key);
+    supplementGreenhouseRemixQuestions(result, knownKeys, remixOptions, jobPost.questions);
+    for (const section of jobPost.eeoc_sections ?? []) {
+      supplementGreenhouseRemixQuestions(result, knownKeys, remixOptions, section.questions);
     }
   }
 
@@ -2413,6 +2579,7 @@ function collectGreenhouseFields(): BidFormField[] {
     });
   });
 
+  appendGreenhouseConditionalEeocFields(fields, handledInputs, form);
   appendGreenhouseFallbackFields(fields, handledInputs, form);
 
   return fields;
@@ -2512,8 +2679,14 @@ export async function collectGreenhouseFormFieldsAsync(options?: {
 
   for (const field of fields) {
     if (!field.customSelect || !field.required) continue;
-    const block = resolveGreenhouseBlock(field);
-    field.element = block;
+    const selectContainer = greenhouseFieldSelectContainer(field);
+    if (!selectContainer) {
+      const remixOptions = sanitizeGreenhouseFieldOptions(field, greenhouseRemixOptionsForField(field));
+      const standard = greenhouseStandardEeocOptionsForField(field);
+      field.options = remixOptions?.length ? remixOptions : standard;
+      continue;
+    }
+    field.element = selectContainer;
     if (isGreenhouseAsyncTypeaheadSelect(field)) {
       field.options = undefined;
       continue;
@@ -2522,15 +2695,21 @@ export async function collectGreenhouseFormFieldsAsync(options?: {
       field.options = field.options?.length ? field.options : greenhouseMonthOptions();
       continue;
     }
-    const remixOptions = greenhouseRemixOptionsForField(field);
+    const remixOptions = sanitizeGreenhouseFieldOptions(field, greenhouseRemixOptionsForField(field));
     if (remixOptions?.length) {
       field.options = remixOptions;
       continue;
     }
-    await scrollGreenhouseSelectIntoView(block);
-    const clickedOptions = await readGreenhouseSelectOptions(block);
-    if (clickedOptions.length) {
+    await scrollGreenhouseSelectIntoView(selectContainer);
+    const clickedOptions = sanitizeGreenhouseFieldOptions(
+      field,
+      await readGreenhouseSelectOptions(selectContainer)
+    );
+    if (clickedOptions?.length) {
       field.options = clickedOptions;
+    } else {
+      const standard = greenhouseStandardEeocOptionsForField(field);
+      if (standard?.length) field.options = standard;
     }
     await sleep(GH.betweenFields);
   }
@@ -3088,9 +3267,11 @@ function greenhouseScanOptionsForField(
     if (field.options?.length) return field.options;
     return greenhouseMonthOptions();
   }
-  const remix = greenhouseRemixOptionsForField(field);
+  const remix = sanitizeGreenhouseFieldOptions(field, greenhouseRemixOptionsForField(field));
   if (remix?.length) return remix;
-  if (!scanFields?.length) return field.options;
+  if (!scanFields?.length) {
+    return sanitizeGreenhouseFieldOptions(field, field.options);
+  }
   const labelKey = normalizeQuestionKey(questionLabelForMatch(field.label));
   const match = scanFields.find(
     (sf) =>
@@ -3100,7 +3281,8 @@ function greenhouseScanOptionsForField(
       normalizeQuestionKey(sf.label) === labelKey ||
       sf.label === field.label
   );
-  return match?.options?.length ? match.options : field.options;
+  const fromScan = match?.options?.length ? match.options : field.options;
+  return sanitizeGreenhouseFieldOptions(field, fromScan);
 }
 
 function matchLiveGreenhouseField(template: BidFormField, pool: BidFormField[]): BidFormField {

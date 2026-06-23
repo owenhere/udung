@@ -14,6 +14,7 @@ import {
 } from "./qa-api";
 import {
   mapFreeformAnswerToChoiceOptions,
+  matchPersonalAnswerToOptions,
   isGreenhouseAsyncLocationLabel,
   profileTextAnswerFromJob,
 } from "./answer-bank-classify";
@@ -375,6 +376,26 @@ async function resolveBatchQuestionAnswers(
       } else if (info?.location && (labelKey.includes("address") || labelKey.includes("location"))) {
         storeAnswer(answers, field, info.location);
       }
+    }
+  }
+
+  if (platform === "greenhouse") {
+    for (const field of uniqueFields) {
+      const labelKey = normalizeQuestionKey(questionLabelForMatch(field.label));
+      const isRaceField =
+        field.key === "gh-race" || labelKey.includes("identify your race");
+      if (!isRaceField) continue;
+      if (answers[field.key]?.trim() || answers[normalizeQuestionKey(field.label)]) continue;
+      const mapped = matchPersonalAnswerToOptions(
+        field.label,
+        field.options ?? [
+          "Decline To Self Identify",
+          "Decline to Self Identify",
+          "I do not wish to answer",
+          "I don't wish to answer",
+        ]
+      );
+      if (mapped) storeAnswer(answers, field, mapped);
     }
   }
 
@@ -1129,6 +1150,27 @@ async function applySingleJob(
             beforeCardFields: before,
             afterCardFields: after,
             totalFields: scanRes.fields?.length ?? 0,
+          });
+        }
+      }
+
+      if (job.platform === "greenhouse" && scanRes.greenhouseRemixEmbed === true) {
+        await sleep(800);
+        const rescan = await sendTabMessage<ScanBidFormResult>(tab.id, {
+          action: "scanBidForm",
+          platform: job.platform,
+        });
+        if (rescan?.ok && rescan.fields?.length) {
+          const before = scanRes.fields?.length ?? 0;
+          scanRes = {
+            ...scanRes,
+            fields: mergeScanFields(scanRes.fields ?? [], rescan.fields),
+            greenhouseRemixEmbed: true,
+          };
+          console.log("[Udung BG] greenhouse rescan after profile", {
+            beforeFieldCount: before,
+            afterFieldCount: scanRes.fields?.length ?? 0,
+            addedRace: scanRes.fields?.some((f) => f.key === "gh-race") ?? false,
           });
         }
       }
