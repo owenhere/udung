@@ -11,6 +11,7 @@ import {
   isDirectProfileFieldLabel,
 } from "./chatgpt-parse";
 import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
+import { isCoverLetterQuestionLabel } from "./cover-letter-docx";
 
 /** Workable bid policy — update here when changing Workable auto-apply behavior. */
 export const WORKABLE_BID_STRATEGY = {
@@ -35,6 +36,10 @@ type WorkableFormSection = {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function logWorkablePhone(step: string, data?: Record<string, unknown>): void {
+  console.log("[Udung Workable Phone]", step, data ?? "");
 }
 
 function normalizeText(value: string): string {
@@ -260,6 +265,27 @@ function workableFieldInput(fieldId: string): HTMLElement | null {
     if (phone) return phone;
   }
 
+  const uiRoot = root.querySelector<HTMLElement>(`[data-ui="${CSS.escape(fieldId)}"]`);
+  if (uiRoot) {
+    const tel = uiRoot.querySelector<HTMLInputElement>('input[type="tel"]');
+    if (tel) return tel;
+    const combobox = uiRoot.querySelector<HTMLInputElement>('[role="combobox"]');
+    if (combobox) return combobox;
+    const hidden = uiRoot.querySelector<HTMLInputElement>(
+      'input[name][tabindex="-1"], input[type="hidden"]'
+    );
+    if (hidden) return hidden;
+    const plain = uiRoot.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      "input:not([type='hidden']), textarea"
+    );
+    if (plain) return plain;
+  }
+
+  const hiddenByName = root.querySelector<HTMLInputElement>(
+    `input[name="${CSS.escape(fieldId)}"][tabindex="-1"], input[name="${CSS.escape(fieldId)}"]`
+  );
+  if (hiddenByName) return hiddenByName;
+
   return root.querySelector<HTMLElement>(
     `input[data-ui="${CSS.escape(fieldId)}"], textarea[data-ui="${CSS.escape(fieldId)}"], select[data-ui="${CSS.escape(fieldId)}"], input#${CSS.escape(fieldId)}, textarea#${CSS.escape(fieldId)}, select#${CSS.escape(fieldId)}`
   );
@@ -269,8 +295,10 @@ type WorkableScanSnapshot = {
   key: string;
   label: string;
   type?: string;
+  required?: boolean;
   options?: string[];
   choiceMode?: BidFormField["choiceMode"];
+  maxLength?: number;
 };
 
 function workableFieldIdFromBlock(block: HTMLElement): string {
@@ -280,15 +308,79 @@ function workableFieldIdFromBlock(block: HTMLElement): string {
   const fileInput = block.querySelector<HTMLInputElement>('input[type="file"][data-ui]');
   if (fileInput?.getAttribute("data-ui")) return fileInput.getAttribute("data-ui")!;
 
-  const control = block.querySelector<HTMLElement>(
-    "input[data-ui], textarea[data-ui], select[data-ui]"
+  const uiContainer = block.querySelector<HTMLElement>(
+    '[data-ui][data-input-type], [data-ui="phone"], [data-ui="email"], [data-ui^="CA_"], [data-ui^="QA_"]'
   );
+  if (uiContainer) {
+    const ui = uiContainer.getAttribute("data-ui") || "";
+    if (ui && !["section-fields", "application-form", "phone"].includes(ui)) return ui;
+    if (ui === "phone") return "phone";
+  }
+
+  const hiddenNamed = block.querySelector<HTMLInputElement>(
+    'input[name][tabindex="-1"][aria-hidden="true"]'
+  );
+  if (hiddenNamed?.name) return hiddenNamed.name;
+
+  const control = block.querySelector<HTMLElement>("input[data-ui], textarea[data-ui], select[data-ui]");
   if (control?.getAttribute("data-ui")) return control.getAttribute("data-ui")!;
 
   const labeled = block.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
-  if (labeled?.id) return labeled.id;
+  if (labeled?.id) {
+    const fromInputId = labeled.id.match(/^input_(.+)_input$/);
+    if (fromInputId?.[1]) return fromInputId[1];
+    return labeled.id;
+  }
 
   return "";
+}
+
+function workableFormFieldBlocks(form: HTMLFormElement): HTMLElement[] {
+  const blocks = new Set<HTMLElement>();
+
+  for (const child of form.querySelectorAll<HTMLElement>('[data-ui="section-fields"] > div')) {
+    blocks.add(child);
+  }
+
+  for (const labelEl of form.querySelectorAll<HTMLElement>("[id$='_label']")) {
+    const block =
+      (labelEl.closest("label")?.parentElement as HTMLElement | null) ??
+      (labelEl.closest("div") as HTMLElement | null);
+    if (block && form.contains(block)) blocks.add(block);
+  }
+
+  for (const ui of form.querySelectorAll<HTMLElement>(
+    '[data-ui="phone"], [data-ui="email"], [data-ui^="CA_"], [data-ui^="QA_"], [data-input-type="select"]'
+  )) {
+    const block =
+      (ui.closest("label")?.parentElement as HTMLElement | null) ??
+      (ui.parentElement?.parentElement as HTMLElement | null) ??
+      ui.parentElement;
+    if (block && form.contains(block)) blocks.add(block);
+  }
+
+  return Array.from(blocks);
+}
+
+function findWorkableApiFieldForDom(
+  domField: BidFormField,
+  apiByKey: Map<string, BidFormField>
+): BidFormField | undefined {
+  const existing = apiByKey.get(domField.key);
+  if (existing) return existing;
+
+  const domId = domField.key.replace(/^workable-/, "");
+  const fromInputId = domId.match(/^input_(.+)_input$/);
+  if (fromInputId?.[1]) {
+    const byId = apiByKey.get(`workable-${fromInputId[1]}`);
+    if (byId) return byId;
+  }
+
+  const domNorm = normalizeText(domField.label);
+  for (const field of apiByKey.values()) {
+    if (normalizeText(field.label) === domNorm) return field;
+  }
+  return undefined;
 }
 
 function mergeWorkableDomIntoApiField(existing: BidFormField, dom: BidFormField): void {
@@ -490,7 +582,7 @@ function collectWorkableFormFieldsFromDom(): BidFormField[] {
   const fields: BidFormField[] = [];
   const seen = new Set<string>();
 
-  for (const block of form.querySelectorAll<HTMLElement>('[data-ui="section-fields"] > div')) {
+  for (const block of workableFormFieldBlocks(form)) {
     const labelEl = block.querySelector<HTMLElement>("[id$='_label'], label > span[id$='_label']");
     const rawLabel = labelEl?.textContent || block.querySelector("label")?.textContent || "";
     const label = cleanFieldLabel(rawLabel.replace(/\(optional\)/gi, ""));
@@ -528,11 +620,13 @@ function collectWorkableFormFieldsFromDom(): BidFormField[] {
     }
 
     const required =
-      !!block.querySelector("strong")?.textContent?.includes("*") ||
-      /[\*✱]/.test(rawLabel) ||
-      !/\(optional\)/i.test(rawLabel) && !!fileInput?.required ||
-      !!input?.getAttribute("aria-required") ||
-      !!input?.hasAttribute("required");
+      !/\(optional\)/i.test(rawLabel) &&
+      !/\(optional\)/i.test(label) &&
+      (!!block.querySelector("strong")?.textContent?.includes("*") ||
+        /[\*✱]/.test(rawLabel) ||
+        (!/\(optional\)/i.test(rawLabel) && !!fileInput?.required) ||
+        !!input?.getAttribute("aria-required") ||
+        !!input?.hasAttribute("required"));
 
     fields.push({
       key: `workable-${fieldId}`,
@@ -563,12 +657,37 @@ function readInputMaxLength(input?: HTMLInputElement | HTMLTextAreaElement): num
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
+function isWorkableProfileField(field: BidFormField): boolean {
+  const fieldId = field.key.replace(/^workable-/, "");
+  if (/^(firstname|lastname|email|phone|address)$/i.test(fieldId)) return true;
+  return isDirectProfileFieldLabel(field.label);
+}
+
+function isWorkableOptionalField(field: BidFormField): boolean {
+  if (/\(optional\)/i.test(field.label)) return true;
+  const fieldId = field.key.replace(/^workable-/, "");
+  return fieldId === "summary";
+}
+
 export function filterWorkableScanFields(fields: BidFormField[]): BidFormField[] {
-  return fields.filter((field) => {
-    if (field.type === "file") return false;
+  const filtered = fields.filter((field) => {
+    if (isWorkableOptionalField(field)) return false;
+    if (field.type === "file") {
+      return isWorkableCoverLetterField(field) && field.required !== false;
+    }
     if (isWorkablePhotoField(field)) return false;
+    if (isWorkableProfileField(field)) return true;
     return field.required;
   });
+  console.log("[Udung Workable] scan filter", {
+    inputCount: fields.length,
+    outputCount: filtered.length,
+    profileFields: filtered
+      .filter(isWorkableProfileField)
+      .map((f) => ({ key: f.key, label: f.label, required: f.required })),
+    phoneIncluded: filtered.some(isWorkablePhoneField),
+  });
+  return filtered;
 }
 
 export function collectWorkableFormFields(): BidFormField[] {
@@ -591,7 +710,7 @@ async function collectWorkableFormFieldsWithApi(): Promise<BidFormField[]> {
   }
 
   for (const field of collectWorkableFormFieldsFromDom()) {
-    const existing = byKey.get(field.key);
+    const existing = findWorkableApiFieldForDom(field, byKey);
     if (!existing) {
       byKey.set(field.key, field);
       continue;
@@ -604,9 +723,12 @@ async function collectWorkableFormFieldsWithApi(): Promise<BidFormField[]> {
 
 export async function collectWorkableFormFieldsAsync(options?: {
   skipOptionDiscovery?: boolean;
+  skipScroll?: boolean;
 }): Promise<BidFormField[]> {
   await waitForWorkableApplicationReady();
-  await scrollWorkableFormForScan();
+  if (!options?.skipScroll) {
+    await scrollWorkableFormForScan();
+  }
   const fields = await collectWorkableFormFieldsWithApi();
 
   for (const field of fields) {
@@ -625,12 +747,92 @@ export async function collectWorkableFormFieldsAsync(options?: {
     if (!field.customSelect || !field.element) continue;
     if (options?.skipOptionDiscovery && field.options?.length) continue;
     const block = findWorkableFieldBlock(field.key.replace(/^workable-/, ""), field.label) ?? field.element;
-    const clicked = await readCustomSelectOptions(block);
+    const clicked = await readWorkableCustomSelectOptions(block);
     if (clicked.length) field.options = clicked;
     await sleep(200);
   }
 
   return fields;
+}
+
+function workableFieldFromSnapshot(snap: WorkableScanSnapshot): BidFormField {
+  const fieldId = snap.key.replace(/^workable-/, "");
+  const block = findWorkableFieldBlock(fieldId, snap.label) ?? document.createElement("div");
+  const input = workableFieldInput(fieldId);
+  const fileInput = block.querySelector<HTMLInputElement>('input[type="file"]');
+  const radioGroup = findWorkableRadioGroup(fieldId);
+  const boolOptions = radioGroup ? collectWorkableBooleanOptions(radioGroup) : [];
+
+  let type: BidFormField["type"] = (snap.type as BidFormField["type"]) || "text";
+  if (fileInput) type = "file";
+  else if (boolOptions.length >= 2 || snap.type === "radio") type = "radio";
+  else if (snap.type === "textarea") type = "textarea";
+  else if (snap.type === "select") type = "select";
+
+  const customSelect =
+    snap.type === "select" || (!!block.querySelector('[role="combobox"]') && type === "select");
+
+  return {
+    key: snap.key,
+    label: snap.label,
+    type,
+    required: snap.required !== false,
+    element: block,
+    input: (input ?? fileInput ?? document.createElement("input")) as HTMLInputElement,
+    options: snap.options,
+    groupInputs:
+      boolOptions.length >= 2 ? (boolOptions as unknown as HTMLInputElement[]) : undefined,
+    customSelect,
+    choiceMode: snap.choiceMode ?? (type === "radio" ? "single" : undefined),
+    maxLength: snap.maxLength,
+  };
+}
+
+/** Reuse initial scan during fill — DOM lookup only, no API fetch / scroll / dropdown probing. */
+function collectWorkableFieldsForFill(scanFields: WorkableScanSnapshot[]): BidFormField[] {
+  const domFields = collectWorkableFormFieldsFromDom();
+  let fields = mergeWorkableScanSnapshot(domFields, scanFields);
+  const byKey = new Map(fields.map((field) => [field.key, field]));
+  for (const snap of scanFields) {
+    const existing = byKey.get(snap.key);
+    if (!existing) {
+      byKey.set(snap.key, workableFieldFromSnapshot(snap));
+      continue;
+    }
+    if (snap.required !== false) existing.required = true;
+    if (snap.options?.length) existing.options = snap.options;
+  }
+  console.log("[Udung Workable] fill from snapshot", {
+    snapshotCount: scanFields.length,
+    domCount: domFields.length,
+    mergedCount: byKey.size,
+    phoneIncluded: Array.from(byKey.values()).some(isWorkablePhoneField),
+  });
+  return Array.from(byKey.values());
+}
+
+async function fillWorkableProfileFields(profileInfo: BidJobProfileInfo): Promise<number> {
+  let filledCount = 0;
+  for (const field of collectWorkableFormFieldsFromDom()) {
+    if (field.type === "file" || !isWorkableProfileField(field)) continue;
+    const fieldId = field.key.replace(/^workable-/, "");
+    const block = findWorkableFieldBlock(fieldId, field.label) ?? field.element;
+    const value = profileValueForLabel(field.label, profileInfo);
+    if (!value) continue;
+
+    if (isWorkablePhoneField(field)) {
+      logWorkablePhone("profile pass fill", { value, key: field.key });
+      if (await fillWorkablePhoneField(block, value)) filledCount++;
+      continue;
+    }
+
+    const input = resolveWorkableInput(field);
+    if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
+      await typeWorkableInputValue(input, value);
+      if (isWorkableFieldFilled(field)) filledCount++;
+    }
+  }
+  return filledCount;
 }
 
 async function scrollWorkableFormForScan(): Promise<void> {
@@ -641,6 +843,241 @@ async function scrollWorkableFormForScan(): Promise<void> {
   }
   window.scrollTo({ top: 0, behavior: "instant" });
   await sleep(200);
+}
+
+function workableOptionMatches(target: string, optionText: string): boolean {
+  const t = normalizeText(target);
+  const o = normalizeText(optionText);
+  if (!t || !o) return false;
+  if (o === t || o.includes(t) || t.includes(o)) return true;
+  const tWords = t.split(" ").filter((w) => w.length > 3);
+  const matchedWords = tWords.filter((w) => o.includes(w));
+  return matchedWords.length >= Math.min(3, tWords.length);
+}
+
+function workableListboxOptionElements(combobox: HTMLElement): HTMLElement[] {
+  const listboxId = combobox.getAttribute("aria-owns") || combobox.getAttribute("aria-controls");
+  if (listboxId) {
+    const listbox = document.getElementById(listboxId);
+    if (listbox) {
+      return Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]')).filter(
+        (el) => !!(el.textContent || "").trim()
+      );
+    }
+  }
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')).filter(
+    (el) => !!(el.textContent || "").trim()
+  );
+}
+
+async function readWorkableCustomSelectOptions(block: HTMLElement): Promise<string[]> {
+  const combobox = block.querySelector<HTMLInputElement>('[role="combobox"]');
+  if (!combobox) return readCustomSelectOptions(block);
+
+  combobox.focus();
+  combobox.click();
+  await sleep(400);
+
+  const options = workableListboxOptionElements(combobox)
+    .map((el) => (el.textContent || "").trim())
+    .filter(Boolean);
+
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await sleep(150);
+  return options;
+}
+
+async function setWorkableCustomSelectValue(block: HTMLElement, value: string): Promise<boolean> {
+  const combobox = block.querySelector<HTMLInputElement>('[role="combobox"]');
+  if (!combobox) return setCustomSelectValue(block, value);
+
+  const current = combobox.value?.trim();
+  if (current && workableOptionMatches(value, current)) return true;
+
+  combobox.focus();
+  combobox.click();
+  await sleep(400);
+
+  for (const opt of workableListboxOptionElements(combobox)) {
+    const text = (opt.textContent || "").trim();
+    if (!workableOptionMatches(value, text)) continue;
+    opt.scrollIntoView({ block: "nearest" });
+    opt.click();
+    await sleep(250);
+    combobox.dispatchEvent(new Event("input", { bubbles: true }));
+    combobox.dispatchEvent(new Event("change", { bubbles: true }));
+    return !!combobox.value?.trim() || !!block.querySelector<HTMLInputElement>(
+      'input[tabindex="-1"][name]'
+    )?.value?.trim();
+  }
+
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await sleep(100);
+  return false;
+}
+
+function isWorkablePhoneField(field: BidFormField): boolean {
+  const fieldId = field.key.replace(/^workable-/, "");
+  if (fieldId === "phone") return true;
+  return normalizeText(field.label) === "phone";
+}
+
+function isWorkableCoverLetterField(field: BidFormField): boolean {
+  if (field.type !== "file") return false;
+  if (isCoverLetterQuestionLabel(field.label)) return true;
+  const fieldId = field.key.replace(/^workable-/, "");
+  return fieldId.startsWith("CA_") && isCoverLetterQuestionLabel(field.label);
+}
+
+function getWorkableItiInstance(
+  tel: HTMLInputElement
+): { setNumber: (n: string) => void } | null {
+  const w = window as unknown as {
+    intlTelInputGlobals?: { getInstance?: (el: Element) => { setNumber: (n: string) => void } };
+    intlTelInput?: { getInstance?: (el: Element) => { setNumber: (n: string) => void } };
+  };
+  return (
+    w.intlTelInputGlobals?.getInstance?.(tel) ??
+    w.intlTelInput?.getInstance?.(tel) ??
+    (tel as unknown as { intlTelInput?: { setNumber: (n: string) => void } }).intlTelInput ??
+    null
+  );
+}
+
+function workablePhoneDigits(value: string): string {
+  const national = stripPhoneCountryCode(value);
+  const digits = national.replace(/\D/g, "");
+  if (digits.length === 11 && digits.startsWith("1")) return digits.slice(1);
+  return digits;
+}
+
+function isWorkablePhoneFilled(tel: HTMLInputElement): boolean {
+  return tel.value.replace(/\D/g, "").length >= 7;
+}
+
+async function typeWorkableInputValue(
+  input: HTMLInputElement | HTMLTextAreaElement,
+  value: string
+): Promise<void> {
+  input.scrollIntoView({ block: "nearest", behavior: "instant" });
+  input.focus({ preventScroll: true });
+  input.click();
+  await sleep(80);
+
+  setReactInputValue(input, "");
+  input.dispatchEvent(
+    new InputEvent("input", { bubbles: true, cancelable: true, inputType: "deleteContentBackward" })
+  );
+  await sleep(40);
+
+  for (const char of value) {
+    const next = `${input.value}${char}`;
+    setReactInputValue(input, next);
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: char, bubbles: true, cancelable: true })
+    );
+    input.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: char,
+      })
+    );
+    input.dispatchEvent(
+      new KeyboardEvent("keyup", { key: char, bubbles: true, cancelable: true })
+    );
+    await sleep(12);
+  }
+
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  input.blur();
+  await sleep(80);
+}
+
+async function fillWorkablePhoneField(block: HTMLElement, value: string): Promise<boolean> {
+  logWorkablePhone("fillWorkablePhoneField start", {
+    valueIn: value,
+    blockTag: block.tagName,
+    blockHasPhoneUi: !!block.querySelector('[data-ui="phone"]'),
+    blockHasTel: !!block.querySelector('input[type="tel"]'),
+  });
+
+  const tel =
+    block.querySelector<HTMLInputElement>(
+      '[data-ui="phone"] input[type="tel"], input[name="phone"][type="tel"]'
+    ) ??
+    block.querySelector<HTMLInputElement>('input[type="tel"].iti__tel-input, input[type="tel"]') ??
+    workableFieldInput("phone");
+  if (!(tel instanceof HTMLInputElement)) {
+    logWorkablePhone("fillWorkablePhoneField abort", { reason: "tel input not found" });
+    return false;
+  }
+
+  const nationalDigits = workablePhoneDigits(value);
+  logWorkablePhone("tel resolved", {
+    id: tel.id,
+    name: tel.name,
+    className: tel.className,
+    valueBefore: tel.value,
+    nationalDigits,
+    formattedNational: stripPhoneCountryCode(value),
+  });
+  if (!nationalDigits) {
+    logWorkablePhone("fillWorkablePhoneField abort", { reason: "no digits after normalize" });
+    return false;
+  }
+
+  tel.scrollIntoView({ block: "nearest", behavior: "instant" });
+  tel.focus({ preventScroll: true });
+  tel.click();
+  await sleep(80);
+
+  const w = window as unknown as {
+    intlTelInputGlobals?: unknown;
+    intlTelInput?: unknown;
+  };
+  const iti = getWorkableItiInstance(tel);
+  logWorkablePhone("intl-tel-input", {
+    hasIntlTelInputGlobals: !!w.intlTelInputGlobals,
+    hasIntlTelInput: !!w.intlTelInput,
+    hasItiInstance: !!iti,
+    hasSetNumber: !!iti?.setNumber,
+    telIntlTelInputProp: !!(tel as unknown as { intlTelInput?: unknown }).intlTelInput,
+  });
+
+  if (iti?.setNumber) {
+    const e164 =
+      nationalDigits.length === 10
+        ? `+1${nationalDigits}`
+        : value.trim().startsWith("+")
+          ? value.trim()
+          : `+${nationalDigits}`;
+    logWorkablePhone("iti.setNumber", { e164 });
+    iti.setNumber(e164);
+    await sleep(150);
+    tel.dispatchEvent(new Event("input", { bubbles: true }));
+    tel.dispatchEvent(new Event("change", { bubbles: true }));
+    const filledAfterIti = isWorkablePhoneFilled(tel);
+    logWorkablePhone("after iti.setNumber", { value: tel.value, filled: filledAfterIti });
+    if (filledAfterIti) {
+      tel.blur();
+      return true;
+    }
+  }
+
+  logWorkablePhone("fallback type digits", { text: nationalDigits });
+  await typeWorkableInputValue(tel, nationalDigits);
+  let filled = isWorkablePhoneFilled(tel);
+  logWorkablePhone("after type digits", { value: tel.value, filled });
+  if (filled) return true;
+
+  const formatted = stripPhoneCountryCode(value);
+  logWorkablePhone("fallback type formatted", { text: formatted });
+  await typeWorkableInputValue(tel, formatted);
+  filled = isWorkablePhoneFilled(tel);
+  logWorkablePhone("fillWorkablePhoneField done", { value: tel.value, filled });
+  return filled;
 }
 
 function setReactInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
@@ -742,8 +1179,69 @@ function workableResumeFileInput(): HTMLInputElement | null {
   return workableApplicationForm()?.querySelector<HTMLInputElement>('input[data-ui="resume"]') ?? null;
 }
 
-async function uploadWorkableFile(input: HTMLInputElement, pdfBytes: ArrayBuffer): Promise<void> {
-  const file = new File([pdfBytes], "resume.pdf", { type: "application/pdf" });
+function workableCoverLetterFileInput(field: BidFormField): HTMLInputElement | null {
+  const fieldId = field.key.replace(/^workable-/, "");
+  const form = workableApplicationForm();
+  if (form && fieldId) {
+    const byUi = form.querySelector<HTMLInputElement>(
+      `input[type="file"][data-ui="${CSS.escape(fieldId)}"]`
+    );
+    if (byUi) return byUi;
+  }
+  return field.element?.querySelector<HTMLInputElement>('input[type="file"]') ?? null;
+}
+
+const WORKABLE_COVER_LETTER_DOCX_MIME =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+async function uploadWorkableCoverLetterDocx(docxBytes: ArrayBuffer): Promise<boolean> {
+  const form = workableApplicationForm();
+  if (!form) return false;
+
+  for (const labelEl of form.querySelectorAll<HTMLElement>("[id$='_label']")) {
+    const label = cleanFieldLabel(labelEl.textContent || "");
+    if (!isCoverLetterQuestionLabel(label)) continue;
+    const block =
+      (labelEl.closest('[data-ui="section-fields"] > div') as HTMLElement | null) ??
+      labelEl.closest("div");
+    const fileInput = block?.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!fileInput || fileInput.files?.length) continue;
+    await uploadWorkableFile(
+      fileInput,
+      docxBytes,
+      "cover-letter.docx",
+      WORKABLE_COVER_LETTER_DOCX_MIME
+    );
+    await sleep(500);
+    return !!fileInput.files?.length;
+  }
+
+  for (const fileInput of form.querySelectorAll<HTMLInputElement>('input[type="file"][required]')) {
+    const ui = fileInput.getAttribute("data-ui") || "";
+    const labelEl = form.querySelector<HTMLElement>(`[id="${CSS.escape(ui)}_label"]`);
+    const label = cleanFieldLabel(labelEl?.textContent || "");
+    if (!isCoverLetterQuestionLabel(label)) continue;
+    if (fileInput.files?.length) return true;
+    await uploadWorkableFile(
+      fileInput,
+      docxBytes,
+      "cover-letter.docx",
+      WORKABLE_COVER_LETTER_DOCX_MIME
+    );
+    await sleep(500);
+    return !!fileInput.files?.length;
+  }
+
+  return false;
+}
+
+async function uploadWorkableFile(
+  input: HTMLInputElement,
+  bytes: ArrayBuffer,
+  filename = "resume.pdf",
+  mimeType = "application/pdf"
+): Promise<void> {
+  const file = new File([bytes], filename, { type: mimeType });
   const dt = new DataTransfer();
   dt.items.add(file);
   input.files = dt.files;
@@ -964,8 +1462,16 @@ function isWorkableFieldFilled(field: BidFormField): boolean {
       const input = workableResumeFileInput();
       return !!input?.files?.length;
     }
+    if (isWorkableCoverLetterField(field)) {
+      const input = workableCoverLetterFileInput(field);
+      return !!input?.files?.length;
+    }
     const input = field.element.querySelector<HTMLInputElement>('input[type="file"]');
     return !!input?.files?.length;
+  }
+  if (isWorkablePhoneField(field)) {
+    const tel = workableFieldInput("phone");
+    if (tel instanceof HTMLInputElement && isWorkablePhoneFilled(tel)) return true;
   }
   if (field.type === "radio") {
     const fieldId = field.key.replace(/^workable-/, "");
@@ -979,7 +1485,15 @@ function isWorkableFieldFilled(field: BidFormField): boolean {
   if (field.type === "select" && field.input instanceof HTMLSelectElement && !field.customSelect) {
     return !!field.input.value;
   }
-  if (field.customSelect) return isCustomSelectFilled(field.element);
+  if (field.customSelect) {
+    const combo = field.element?.querySelector<HTMLInputElement>('[role="combobox"]');
+    if (combo?.value?.trim() && !/select an option/i.test(combo.value)) return true;
+    const hidden = field.element?.querySelector<HTMLInputElement>(
+      'input[tabindex="-1"][name], input[aria-hidden="true"][name]'
+    );
+    if (hidden?.value?.trim()) return true;
+    return isCustomSelectFilled(field.element);
+  }
   const input = resolveWorkableInput(field);
   if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
     return !!input.value?.trim();
@@ -1036,7 +1550,11 @@ async function fillWorkableAnswerField(
   if (!value) return false;
 
   if (field.customSelect) {
-    return setCustomSelectValue(block, value);
+    return setWorkableCustomSelectValue(block, value);
+  }
+
+  if (isWorkablePhoneField(field)) {
+    return fillWorkablePhoneField(block, value);
   }
 
   if (isWorkableRadioField(field)) {
@@ -1066,8 +1584,24 @@ async function retryWorkableAnswerFields(
   for (const field of fields) {
     if (field.type === "file" || !field.required) continue;
     if (isWorkableFieldFilled(field)) continue;
-    if (!workableAnswerValue(field, answers, profileInfo)) continue;
-    if (await fillWorkableAnswerField(field, answers, profileInfo, scanFields)) filledCount++;
+    const retryValue = workableAnswerValue(field, answers, profileInfo);
+    if (isWorkablePhoneField(field)) {
+      logWorkablePhone("retry phone", {
+        key: field.key,
+        retryValue: retryValue || "",
+        alreadyFilled: isWorkableFieldFilled(field),
+      });
+    }
+    if (!retryValue) continue;
+    const retryOk = await fillWorkableAnswerField(field, answers, profileInfo, scanFields);
+    if (isWorkablePhoneField(field)) {
+      const liveTel = workableFieldInput("phone");
+      logWorkablePhone("retry phone result", {
+        retryOk,
+        liveTelValue: liveTel instanceof HTMLInputElement ? liveTel.value : null,
+      });
+    }
+    if (retryOk) filledCount++;
   }
   return filledCount;
 }
@@ -1077,6 +1611,7 @@ export async function fillWorkableBidForm(params: {
   answers: Record<string, string>;
   pdfBytes?: ArrayBuffer | null;
   pdfFilename?: string | null;
+  coverLetterDocxBytes?: ArrayBuffer | null;
   autoSubmit?: boolean;
   skipNavigate?: boolean;
   fillMode?: "all" | "profile" | "answers";
@@ -1087,6 +1622,7 @@ export async function fillWorkableBidForm(params: {
     answers,
     pdfBytes,
     pdfFilename,
+    coverLetterDocxBytes,
     autoSubmit,
     skipNavigate,
     fillMode = "all",
@@ -1110,12 +1646,35 @@ export async function fillWorkableBidForm(params: {
     await waitForWorkableApplicationReady();
   }
 
+  if (fillMode === "profile") {
+    let filledCount = 0;
+    if (pdfBytes && pdfFilename) {
+      const fileInput = workableResumeFileInput();
+      if (fileInput && !fileInput.files?.length) {
+        await uploadWorkableFile(fileInput, pdfBytes);
+      }
+      if (fileInput?.files?.length) filledCount++;
+    }
+    filledCount += await fillWorkableProfileFields(profileInfo);
+    logWorkablePhone("profile pass done", {
+      filledCount,
+      profilePhone: profileInfo.phone || "",
+    });
+    return {
+      ok: true,
+      platform: "workable",
+      filledCount,
+      unanswered: [],
+      submitted: false,
+    };
+  }
+
   const useScanSnapshot = fillMode === "answers" && !!scanFields?.length;
-  let fields = await collectWorkableFormFieldsAsync({
-    skipOptionDiscovery: useScanSnapshot,
-  });
+  let fields: BidFormField[];
   if (useScanSnapshot) {
-    fields = mergeWorkableScanSnapshot(fields, scanFields);
+    fields = collectWorkableFieldsForFill(scanFields);
+  } else {
+    fields = await collectWorkableFormFieldsAsync();
   }
   if (fields.length === 0) {
     return {
@@ -1131,40 +1690,99 @@ export async function fillWorkableBidForm(params: {
   let filledCount = 0;
   const unanswered: BidFillResult["unanswered"] = [];
 
+  const phoneFields = fields.filter(isWorkablePhoneField);
+  logWorkablePhone("fillWorkableBidForm", {
+    fillMode,
+    totalFields: fields.length,
+    phoneFieldCount: phoneFields.length,
+    phoneFields: phoneFields.map((f) => ({
+      key: f.key,
+      label: f.label,
+      required: f.required,
+      type: f.type,
+    })),
+    profilePhone: profileInfo.phone || "",
+    answerPhoneKeys: Object.keys(answers).filter((k) => /phone/i.test(k)),
+    answerPhoneSample: Object.fromEntries(
+      Object.entries(answers)
+        .filter(([k]) => /phone/i.test(k))
+        .map(([k, v]) => [k, v.slice(0, 40)])
+    ),
+  });
+
   for (const field of fields) {
     const fieldId = field.key.replace(/^workable-/, "");
     const block = findWorkableFieldBlock(fieldId, field.label) ?? field.element;
 
-    if (fillMode === "profile") {
-      if (!isWorkableResumeField(field) || field.type !== "file") continue;
-    } else if (fillMode === "answers") {
-      if (field.type === "file") continue;
+    if (fillMode === "answers") {
+      if (field.type === "file" && !isWorkableCoverLetterField(field)) continue;
       if (!field.required) continue;
     }
 
     if (field.type === "file") {
       if (isWorkablePhotoField(field)) continue;
-      if (fillMode === "profile" && pdfBytes && pdfFilename && isWorkableResumeField(field)) {
-        const fileInput = workableResumeFileInput();
+      if (
+        fillMode === "answers" &&
+        isWorkableCoverLetterField(field) &&
+        coverLetterDocxBytes
+      ) {
+        const fileInput = workableCoverLetterFileInput(field);
         if (fileInput && !isWorkableFieldFilled(field)) {
-          await uploadWorkableFile(fileInput, pdfBytes);
+          await uploadWorkableFile(
+            fileInput,
+            coverLetterDocxBytes,
+            "cover-letter.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          );
+          await sleep(500);
         }
         if (isWorkableFieldFilled(field)) filledCount++;
+        else if (field.required) {
+          unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+        }
       }
       continue;
     }
 
     if (fillMode !== "answers") continue;
 
+    if (isWorkableProfileField(field) && isWorkableFieldFilled(field)) continue;
+
     const value = workableAnswerValue(field, answers, profileInfo);
+    if (isWorkablePhoneField(field)) {
+      logWorkablePhone("loop phone field", {
+        key: field.key,
+        label: field.label,
+        required: field.required,
+        resolvedValue: value || "",
+        blockFound: !!block,
+        alreadyFilled: isWorkableFieldFilled(field),
+      });
+    }
     if (!value) {
       if (field.required) unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+      if (isWorkablePhoneField(field)) {
+        logWorkablePhone("loop phone skipped", { reason: "no resolved value" });
+      }
       continue;
     }
 
     if (field.customSelect) {
-      if (await setCustomSelectValue(block, value)) filledCount++;
+      if (await setWorkableCustomSelectValue(block, value)) filledCount++;
       else unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+      continue;
+    }
+
+    if (isWorkablePhoneField(field)) {
+      const phoneOk = await fillWorkablePhoneField(block, value);
+      const liveTel = workableFieldInput("phone");
+      logWorkablePhone("loop phone result", {
+        fillOk: phoneOk,
+        isWorkableFieldFilled: isWorkableFieldFilled(field),
+        liveTelValue: liveTel instanceof HTMLInputElement ? liveTel.value : null,
+      });
+      if (phoneOk) filledCount++;
+      else if (field.required) unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
       continue;
     }
 
@@ -1192,12 +1810,20 @@ export async function fillWorkableBidForm(params: {
   if (fillMode === "answers") {
     await sleep(400);
     filledCount += await retryWorkableAnswerFields(fields, answers, profileInfo, scanFields);
+    if (coverLetterDocxBytes) {
+      const coverAlreadyUploaded = fields.some(
+        (field) => isWorkableCoverLetterField(field) && isWorkableFieldFilled(field)
+      );
+      if (!coverAlreadyUploaded && (await uploadWorkableCoverLetterDocx(coverLetterDocxBytes))) {
+        filledCount++;
+      }
+    }
   }
 
   let submitted = false;
   let submitClicked = false;
   let captchaRequired = false;
-  if (autoSubmit && unanswered.length === 0 && fillMode !== "profile") {
+  if (autoSubmit && unanswered.length === 0) {
     await sleep(1500);
     const result = await submitWorkableApplication();
     submitted = result.submitted;

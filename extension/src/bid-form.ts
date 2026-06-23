@@ -947,6 +947,7 @@ export async function fillBidForm(params: {
       answers,
       pdfBytes,
       pdfFilename,
+      coverLetterDocxBytes,
       autoSubmit,
       skipNavigate,
       fillMode,

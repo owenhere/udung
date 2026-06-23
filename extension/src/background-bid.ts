@@ -15,6 +15,7 @@ import {
 import {
   mapFreeformAnswerToChoiceOptions,
   isGreenhouseAsyncLocationLabel,
+  profileTextAnswerFromJob,
 } from "./answer-bank-classify";
 import {
   applyBatchAnswersToFields,
@@ -204,9 +205,14 @@ function shouldResolveField(
   opts?: { greenhouseRemixEmbed?: boolean }
 ): boolean {
   if (field.type === "file") return false;
-  if (useChatGpt) {
+    if (useChatGpt) {
     if (platform === "rippling") return field.required === true;
-    if (platform === "workable") return field.required === true;
+    if (platform === "workable") {
+      if (isDirectProfileFieldLabel(field.label)) return false;
+      const bareKey = field.key.replace(/^workable-/, "");
+      if (/^(firstname|lastname|name|email|phone)$/i.test(bareKey)) return false;
+      return field.required === true;
+    }
     if (platform === "greenhouse" && opts?.greenhouseRemixEmbed) {
       if (!field.required) return false;
       if (isDirectProfileFieldLabel(field.label)) return false;
@@ -341,6 +347,36 @@ async function resolveBatchQuestionAnswers(
   const uniqueFields = dedupeScanFields(fields);
   const platform = job.platform;
   const resolveOpts = { greenhouseRemixEmbed: opts?.greenhouseRemixEmbed };
+
+  for (const field of uniqueFields) {
+    if (platform === "workable" && isDirectProfileFieldLabel(field.label)) {
+      const fromProfile = profileTextAnswerFromJob(field.label, job.profile);
+      if (fromProfile) {
+        storeAnswer(answers, field, fromProfile);
+        continue;
+      }
+      const info = job.profileInfo;
+      const labelKey = field.label.trim().toLowerCase();
+      if (info?.phone && labelKey.includes("phone")) {
+        console.log("[Udung Workable Phone] preseed from profileInfo", {
+          label: field.label,
+          key: field.key,
+          phone: info.phone.slice(0, 30),
+        });
+        storeAnswer(answers, field, info.phone);
+      } else if (info?.email && labelKey.includes("email")) {
+        storeAnswer(answers, field, info.email);
+      } else if (info?.name) {
+        if (labelKey.includes("first name")) {
+          storeAnswer(answers, field, info.name.split(" ")[0] ?? info.name);
+        } else if (labelKey.includes("last name")) {
+          storeAnswer(answers, field, info.name.split(" ").slice(1).join(" ") || info.name);
+        }
+      } else if (info?.location && (labelKey.includes("address") || labelKey.includes("location"))) {
+        storeAnswer(answers, field, info.location);
+      }
+    }
+  }
 
   for (const field of uniqueFields) {
     if (!shouldResolveField(field, platform, useChatGpt, resolveOpts)) continue;
@@ -1226,6 +1262,24 @@ async function applySingleJob(
             ? answers[(f as { inputName?: string }).inputName!]?.slice(0, 40) || ""
             : "",
         })),
+      });
+    }
+
+    if (job.platform === "workable") {
+      console.log("[Udung Workable Phone] answers pass payload", {
+        profileInfoPhone: job.profileInfo?.phone?.slice(0, 30) || "",
+        phoneAnswerKeys: Object.keys(answers).filter((k) => /phone/i.test(k)),
+        phoneAnswers: Object.fromEntries(
+          Object.entries(answers)
+            .filter(([k]) => /phone/i.test(k))
+            .map(([k, v]) => [k, v.slice(0, 40)])
+        ),
+        scanHasPhoneField: scanRes.fields?.some(
+          (f) => f.key === "workable-phone" || /phone/i.test(f.label)
+        ),
+        scanPhoneFields: scanRes.fields
+          ?.filter((f) => f.key === "workable-phone" || /phone/i.test(f.label))
+          .map((f) => ({ key: f.key, label: f.label, required: f.required, type: f.type })),
       });
     }
 

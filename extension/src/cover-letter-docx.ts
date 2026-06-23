@@ -54,6 +54,11 @@ export function extractCoverLetterTextFromAnswers(
     if (direct) return direct;
   }
 
+  const synthetic =
+    answers["gh-cover_letter_text"]?.trim() ||
+    answers["workable-cover_letter_text"]?.trim();
+  if (synthetic) return synthetic;
+
   for (const [key, value] of Object.entries(answers)) {
     if (!value?.trim()) continue;
     if (isCoverLetterQuestionLabel(key)) return value.trim();
