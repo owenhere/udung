@@ -19,6 +19,39 @@ export const WORKABLE_BID_STRATEGY = {
   gptScope: "all_required" as const,
 };
 
+/** Workable address expects city, region, and country — not a street address. */
+export function workableLocationAnswer(
+  info: Pick<BidJobProfileInfo, "location">,
+  fallback?: string
+): string {
+  const raw = (info.location?.trim() || fallback?.trim() || "").replace(/\s+/g, " ");
+  if (!raw) return "";
+
+  if (!/^\d/.test(raw) && !/\b(ave|avenue|st\b|street|dr\b|drive|blvd|boulevard|ln\b|lane|way|ct\b|court|rd\b|road)\b/i.test(raw)) {
+    return workableEnsureCountry(raw);
+  }
+
+  const parts = raw.split(",").map((part) => part.trim()).filter(Boolean);
+  if (parts.length >= 2) {
+    const last = parts[parts.length - 1]!;
+    const city = parts[parts.length - 2]!;
+    const state = last.replace(/\d{5}(-\d{4})?/g, "").trim();
+    if (city && state && /^[A-Z]{2}$/i.test(state)) {
+      return workableEnsureCountry(`${city}, ${state.toUpperCase()}`);
+    }
+    if (parts.length >= 3) {
+      return workableEnsureCountry(`${city}, ${state}`);
+    }
+  }
+
+  return workableEnsureCountry(raw);
+}
+
+function workableEnsureCountry(value: string): string {
+  if (/united states|usa\b|u\.s\./i.test(value)) return value;
+  return `${value}, United States`;
+}
+
 type WorkableApiField = {
   id: string;
   required?: boolean;
@@ -62,8 +95,10 @@ function cleanFieldLabel(rawLabel: string): string {
 export function workableJobShortcode(url?: string): string | null {
   try {
     const u = new URL(url || location.href);
-    const m = u.pathname.match(/\/j\/([^/]+)/i);
-    return m?.[1] ?? null;
+    const hosted = u.pathname.match(/\/j\/([^/]+)/i);
+    if (hosted?.[1]) return hosted[1];
+    const jobsBoard = u.pathname.match(/\/view\/([^/]+)/i);
+    return jobsBoard?.[1] ?? null;
   } catch {
     return null;
   }
@@ -74,6 +109,11 @@ export function workableApplyUrl(url: string): string {
     const u = new URL(url);
     if (!/workable\.com/i.test(u.hostname)) return url;
     if (/\/apply\/?$/i.test(u.pathname)) return url;
+    // jobs.workable.com opens the application form in-page after clicking Apply.
+    if (/jobs\.workable\.com/i.test(u.hostname) && /\/view\//i.test(u.pathname)) {
+      return url;
+    }
+
     const jobMatch = u.pathname.match(/^(.*\/j\/[^/]+)/i);
     if (!jobMatch) return url;
     u.pathname = `${jobMatch[1]}/apply`;
@@ -83,27 +123,111 @@ export function workableApplyUrl(url: string): string {
   }
 }
 
-async function fetchWorkableFormSchema(): Promise<WorkableApiField[]> {
-  const shortcode = workableJobShortcode();
-  if (!shortcode) return [];
+function isWorkableJobsBoardView(url = location.href): boolean {
   try {
-    const res = await fetch(`https://apply.workable.com/api/v1/jobs/${shortcode}/form`, {
-      credentials: "include",
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as WorkableFormSection[] | { form_fields?: WorkableApiField[] };
-    if (Array.isArray(data)) {
-      return data.flatMap((section) => section.fields ?? []);
-    }
-    if (Array.isArray(data.form_fields)) return data.form_fields;
-    return [];
+    const u = new URL(url);
+    return /jobs\.workable\.com/i.test(u.hostname) && /\/view\//i.test(u.pathname);
   } catch {
-    return [];
+    return false;
   }
 }
 
+function parseWorkableFormApiPayload(
+  data: WorkableFormSection[] | { form_fields?: WorkableApiField[] }
+): WorkableApiField[] {
+  if (Array.isArray(data)) {
+    return data.flatMap((section) => section.fields ?? []);
+  }
+  if (Array.isArray(data.form_fields)) return data.form_fields;
+  return [];
+}
+
+async function fetchWorkableFormSchema(): Promise<WorkableApiField[]> {
+  const shortcode = workableJobShortcode();
+  if (!shortcode) return [];
+
+  const onJobsBoard = /jobs\.workable\.com/i.test(location.hostname);
+  const endpoints = onJobsBoard
+    ? [
+        `https://jobs.workable.com/api/v1/jobs/${shortcode}/form`,
+        `https://apply.workable.com/api/v1/jobs/${shortcode}/form`,
+      ]
+    : [
+        `https://apply.workable.com/api/v1/jobs/${shortcode}/form`,
+        `https://jobs.workable.com/api/v1/jobs/${shortcode}/form`,
+      ];
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetch(endpoint, { credentials: "include" });
+      if (!res.ok) continue;
+      const fields = parseWorkableFormApiPayload(
+        (await res.json()) as WorkableFormSection[] | { form_fields?: WorkableApiField[] }
+      );
+      if (fields.length) return fields;
+    } catch {
+      // try next endpoint
+    }
+  }
+  return [];
+}
+
+/** Fast scan path — Workable API only, no DOM scroll or dropdown probing. */
+export async function collectWorkableApiScanFields(): Promise<BidFormField[]> {
+  const apiFields = await fetchWorkableFormSchema();
+  if (!apiFields.length) return [];
+  const fields = apiFields
+    .map((apiField) => apiFieldToBidField(apiField))
+    .filter((field): field is BidFormField => !!field);
+  normalizeWorkableRequiredFields(fields, apiFields);
+  return fields;
+}
+
 function workableApplicationRoot(): HTMLElement {
+  const dialogForm = document.querySelector('[role="dialog"] form[data-ui="application-form"]');
+  const dialog = dialogForm?.closest('[role="dialog"]');
+  if (dialog instanceof HTMLElement) return dialog;
+
+  const form = document.querySelector('form[data-ui="application-form"]');
+  if (form?.parentElement instanceof HTMLElement) return form.parentElement;
+
   return document.querySelector("main") ?? document.querySelector("#app") ?? document.body;
+}
+
+function isWorkableVisible(el: HTMLElement): boolean {
+  const rect = el.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return false;
+  const style = window.getComputedStyle(el);
+  return style.visibility !== "hidden" && style.display !== "none" && parseFloat(style.opacity) !== 0;
+}
+
+function isWorkableApplyButtonLabel(text: string): boolean {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  return (
+    /^apply for this job$/i.test(normalized) ||
+    /^apply now$/i.test(normalized) ||
+    normalized === "Apply"
+  );
+}
+
+async function waitForWorkableJobPageReady(timeoutMs = 20000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (workableApplicationForm()) return true;
+    if (findWorkableApplyButton()) return true;
+    if (document.querySelector("h1")) return true;
+    await sleep(400);
+  }
+  return false;
+}
+
+async function waitForWorkableApplyButton(timeoutMs = 20000): Promise<HTMLElement | null> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const btn = findWorkableApplyButton();
+    if (btn) return btn;
+    await sleep(400);
+  }
+  return null;
 }
 
 function dismissWorkableCookieConsent(): void {
@@ -122,14 +246,22 @@ function dismissWorkableCookieConsent(): void {
 export async function waitForWorkableApplicationReady(timeoutMs = 20000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    const form = workableApplicationForm();
+    if (form?.querySelector("#firstname, #email, input:not([type='hidden']), textarea")) {
+      return true;
+    }
     const root = workableApplicationRoot();
     const hasForm =
+      !!root.querySelector('form[data-ui="application-form"]') ||
       !!root.querySelector("#firstname, #email, input[id='firstname'], [class*='field-items'] input") ||
       !!root.querySelector("form input:not([type='hidden'])");
     if (hasForm) return true;
     await sleep(400);
   }
-  return !!workableApplicationRoot().querySelector("input:not([type='hidden']), textarea");
+  return !!(
+    workableApplicationForm()?.querySelector("input:not([type='hidden']), textarea") ??
+    workableApplicationRoot().querySelector("input:not([type='hidden']), textarea")
+  );
 }
 
 export async function prepareWorkableApplyPage(): Promise<{
@@ -137,34 +269,54 @@ export async function prepareWorkableApplyPage(): Promise<{
   steps: number;
   error?: string;
 }> {
-  await sleep(1200);
+  dismissWorkableCookieConsent();
+
+  if (workableApplicationForm()) {
+    const ready = await waitForWorkableApplicationReady(8000);
+    if (ready) return { ok: true, steps: 0 };
+  }
+
+  await sleep(600);
   dismissWorkableCookieConsent();
 
   if (/\/apply\/?$/i.test(location.pathname)) {
-    const ready = await waitForWorkableApplicationReady();
+    const ready = await waitForWorkableApplicationReady(10000);
     return ready
       ? { ok: true, steps: 0 }
       : { ok: false, steps: 0, error: "Workable application form did not finish loading." };
+  }
+
+  if (isWorkableJobsBoardView()) {
+    await waitForWorkableJobPageReady(10000);
+    dismissWorkableCookieConsent();
+    const applyBtn = await waitForWorkableApplyButton(10000);
+    if (applyBtn) {
+      applyBtn.scrollIntoView({ block: "center", behavior: "instant" });
+      applyBtn.click();
+      await sleep(1500);
+      dismissWorkableCookieConsent();
+      if (await waitForWorkableApplicationReady(10000)) return { ok: true, steps: 1 };
+    }
+  } else {
+    const applyUrl = workableApplyUrl(location.href);
+    if (applyUrl !== location.href) {
+      window.location.assign(applyUrl);
+      await sleep(2000);
+      dismissWorkableCookieConsent();
+      if (await waitForWorkableApplicationReady(10000)) return { ok: true, steps: 1 };
+    }
   }
 
   const applyBtn = findWorkableApplyButton();
   if (applyBtn) {
     applyBtn.scrollIntoView({ block: "center", behavior: "instant" });
     applyBtn.click();
-    await sleep(2500);
+    await sleep(1500);
     dismissWorkableCookieConsent();
-    if (await waitForWorkableApplicationReady()) return { ok: true, steps: 1 };
+    if (await waitForWorkableApplicationReady(10000)) return { ok: true, steps: 1 };
   }
 
-  const applyUrl = workableApplyUrl(location.href);
-  if (applyUrl !== location.href) {
-    window.location.assign(applyUrl);
-    await sleep(3500);
-    dismissWorkableCookieConsent();
-    if (await waitForWorkableApplicationReady()) return { ok: true, steps: 1 };
-  }
-
-  if (await waitForWorkableApplicationReady(5000)) return { ok: true, steps: 1 };
+  if (await waitForWorkableApplicationReady(4000)) return { ok: true, steps: 1 };
 
   return {
     ok: false,
@@ -174,17 +326,27 @@ export async function prepareWorkableApplyPage(): Promise<{
 }
 
 function findWorkableApplyButton(): HTMLElement | null {
+  const openForm = workableApplicationForm();
   for (const el of document.querySelectorAll<HTMLElement>("button, a, [role='button']")) {
-    const text = (el.textContent || "").replace(/\s+/g, " ").trim();
-    if (/^apply for this job$/i.test(text) || /^apply now$/i.test(text) || text === "Apply") {
-      return el;
-    }
+    if (openForm?.contains(el)) continue;
+    if (!isWorkableVisible(el)) continue;
+
+    const text = (el.textContent || el.getAttribute("aria-label") || "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!isWorkableApplyButtonLabel(text)) continue;
+    return el;
   }
   return null;
 }
 
 function workableApplicationForm(): HTMLFormElement | null {
-  return document.querySelector('form[data-ui="application-form"]');
+  return (
+    document.querySelector('form[data-ui="application-form"]') ??
+    document.querySelector('[role="dialog"] form[data-ui="application-form"]') ??
+    document.querySelector('[role="dialog"] form') ??
+    null
+  );
 }
 
 function findWorkableRadioGroup(fieldId: string): HTMLElement | null {
@@ -408,7 +570,9 @@ function mergeWorkableDomIntoApiField(existing: BidFormField, dom: BidFormField)
   }
   if (!existing.input?.id && dom.input?.id) existing.input = dom.input;
   if (dom.element && dom.element !== document.createElement("div")) existing.element = dom.element;
-  if (dom.required) existing.required = true;
+  if (dom.required && existing.required !== false && !isWorkableOptionalField(existing)) {
+    existing.required = true;
+  }
 }
 
 function mergeWorkableScanSnapshot(
@@ -666,7 +830,30 @@ function isWorkableProfileField(field: BidFormField): boolean {
 function isWorkableOptionalField(field: BidFormField): boolean {
   if (/\(optional\)/i.test(field.label)) return true;
   const fieldId = field.key.replace(/^workable-/, "");
-  return fieldId === "summary";
+  return WORKABLE_OPTIONAL_FIELD_IDS.has(fieldId);
+}
+
+const WORKABLE_OPTIONAL_FIELD_IDS = new Set([
+  "summary",
+  "headline",
+  "cover_letter",
+  "education",
+  "experience",
+]);
+
+function normalizeWorkableRequiredFields(
+  fields: BidFormField[],
+  apiFields?: WorkableApiField[]
+): void {
+  const apiRequired = new Map((apiFields ?? []).map((f) => [f.id, f.required === true]));
+  for (const field of fields) {
+    const fieldId = field.key.replace(/^workable-/, "");
+    if (apiRequired.has(fieldId)) {
+      field.required = apiRequired.get(fieldId) === true;
+      continue;
+    }
+    if (isWorkableOptionalField(field)) field.required = false;
+  }
 }
 
 export function filterWorkableScanFields(fields: BidFormField[]): BidFormField[] {
@@ -718,17 +905,27 @@ async function collectWorkableFormFieldsWithApi(): Promise<BidFormField[]> {
     mergeWorkableDomIntoApiField(existing, field);
   }
 
-  return Array.from(byKey.values());
+  const merged = Array.from(byKey.values());
+  normalizeWorkableRequiredFields(merged, apiFields);
+  return merged;
 }
 
 export async function collectWorkableFormFieldsAsync(options?: {
   skipOptionDiscovery?: boolean;
   skipScroll?: boolean;
+  skipWait?: boolean;
 }): Promise<BidFormField[]> {
-  await waitForWorkableApplicationReady();
-  if (!options?.skipScroll) {
+  if (!options?.skipWait) {
+    await waitForWorkableApplicationReady(10000);
+  } else if (!workableApplicationForm()) {
+    await waitForWorkableApplicationReady(5000);
+  }
+
+  const inDialog = !!document.querySelector('[role="dialog"] form[data-ui="application-form"]');
+  if (!options?.skipScroll && !inDialog) {
     await scrollWorkableFormForScan();
   }
+
   const fields = await collectWorkableFormFieldsWithApi();
 
   for (const field of fields) {
@@ -745,11 +942,11 @@ export async function collectWorkableFormFieldsAsync(options?: {
       continue;
     }
     if (!field.customSelect || !field.element) continue;
-    if (options?.skipOptionDiscovery && field.options?.length) continue;
+    if (options?.skipOptionDiscovery || field.options?.length) continue;
     const block = findWorkableFieldBlock(field.key.replace(/^workable-/, ""), field.label) ?? field.element;
     const clicked = await readWorkableCustomSelectOptions(block);
     if (clicked.length) field.options = clicked;
-    await sleep(200);
+    await sleep(100);
   }
 
   return fields;
@@ -776,7 +973,7 @@ function workableFieldFromSnapshot(snap: WorkableScanSnapshot): BidFormField {
     key: snap.key,
     label: snap.label,
     type,
-    required: snap.required !== false,
+    required: snap.required === true,
     element: block,
     input: (input ?? fileInput ?? document.createElement("input")) as HTMLInputElement,
     options: snap.options,
@@ -799,16 +996,18 @@ function collectWorkableFieldsForFill(scanFields: WorkableScanSnapshot[]): BidFo
       byKey.set(snap.key, workableFieldFromSnapshot(snap));
       continue;
     }
-    if (snap.required !== false) existing.required = true;
+    if (snap.required === true) existing.required = true;
     if (snap.options?.length) existing.options = snap.options;
   }
+  const merged = Array.from(byKey.values());
+  normalizeWorkableRequiredFields(merged);
   console.log("[Udung Workable] fill from snapshot", {
     snapshotCount: scanFields.length,
     domCount: domFields.length,
     mergedCount: byKey.size,
     phoneIncluded: Array.from(byKey.values()).some(isWorkablePhoneField),
   });
-  return Array.from(byKey.values());
+  return merged;
 }
 
 async function fillWorkableProfileFields(profileInfo: BidJobProfileInfo): Promise<number> {
@@ -1115,7 +1314,8 @@ function profileValueForLabel(label: string, profile: BidJobProfileInfo): string
   if (key.includes("email")) return profile.email;
   if (key.includes("phone")) return stripPhoneCountryCode(profile.phone);
   if (key.includes("linkedin")) return profile.linkedin;
-  if (key.includes("location") || key.includes("city")) return profile.location;
+  if (key.includes("address")) return workableLocationAnswer(profile);
+  if (key.includes("location") || key.includes("city")) return workableLocationAnswer(profile);
   return null;
 }
 
@@ -1144,12 +1344,21 @@ function workableAnswerValue(
   answers: Record<string, string>,
   profile: BidJobProfileInfo
 ): string {
+  const fieldId = field.key.replace(/^workable-/, "");
+  if (fieldId === "address" || normalizeText(field.label) === "address") {
+    const fromProfile = workableLocationAnswer(profile);
+    if (fromProfile) return fromProfile;
+  }
+
   const fromAnswers = workableAnswerForField(field, answers);
   if (fromAnswers) {
     if (normalizeText(field.label).includes("phone")) return stripPhoneCountryCode(fromAnswers);
+    if (fieldId === "address" || normalizeText(field.label) === "address") {
+      return workableLocationAnswer(profile, fromAnswers);
+    }
     return fromAnswers;
   }
-  if (isDirectProfileFieldLabel(field.label)) {
+  if (isDirectProfileFieldLabel(field.label) || isWorkableProfileField(field)) {
     return profileValueForLabel(field.label, profile) || "";
   }
   return "";
@@ -1711,6 +1920,8 @@ export async function fillWorkableBidForm(params: {
   });
 
   for (const field of fields) {
+    if (isWorkableOptionalField(field)) continue;
+
     const fieldId = field.key.replace(/^workable-/, "");
     const block = findWorkableFieldBlock(fieldId, field.label) ?? field.element;
 
@@ -1769,7 +1980,7 @@ export async function fillWorkableBidForm(params: {
 
     if (field.customSelect) {
       if (await setWorkableCustomSelectValue(block, value)) filledCount++;
-      else unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+      else if (field.required) unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
       continue;
     }
 
@@ -1789,13 +2000,13 @@ export async function fillWorkableBidForm(params: {
     if (isWorkableRadioField(field)) {
       const scannedOptions = workableScannedOptionsForField(field, scanFields);
       if (await setWorkableRadioFromAnswer(fieldId, field.label, value, scannedOptions)) filledCount++;
-      else unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+      else if (field.required) unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
       continue;
     }
 
     if (field.type === "select" && field.input instanceof HTMLSelectElement && !field.customSelect) {
       if (setWorkableNativeSelect(field.input, value)) filledCount++;
-      else unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+      else if (field.required) unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
       continue;
     }
 

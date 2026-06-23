@@ -27,7 +27,8 @@ import {
   findAnswerInParsedObject,
   isDirectProfileFieldLabel,
   isVisaSponsorshipQuestionLabel,
-  isWorkAuthorizationWithoutSponsorshipLabel,
+  isWorkAuthorizationQuestionLabel,
+  findWorkAuthorizationAnswer,
   normalizeQuestionKey,
   parseBatchQaJsonResponse,
   parseLeverBatchQaJsonResponse,
@@ -36,7 +37,12 @@ import {
   questionLabelForMatch,
   questionLabelsMatchForFuzzy,
 } from "./chatgpt-parse";
-import { ripplingApplyUrl } from "./bid-rippling";
+import {
+  ripplingAddressComponentAnswer,
+  ripplingApplyUrl,
+  ripplingCurrentlyEmployedAnswer,
+  ripplingEmploymentDateAnswer,
+} from "./bid-rippling";
 import {
   isLeverAddressComponentLabel,
   isLeverCardInputName,
@@ -53,7 +59,8 @@ import {
   pendingIndexForLeverField,
   storeLeverFieldAnswer,
 } from "./bid-lever";
-import { workableApplyUrl } from "./bid-workable";
+import { workableApplyUrl, workableLocationAnswer } from "./bid-workable";
+import { ashbyLocationAnswer, isAshbyLocationLabel } from "./bid-ashby";
 import { isConnectionError, sendTabMessage } from "./tab-messaging";
 import {
   buildCoverLetterDocx,
@@ -207,11 +214,18 @@ function shouldResolveField(
 ): boolean {
   if (field.type === "file") return false;
     if (useChatGpt) {
-    if (platform === "rippling") return field.required === true;
+    if (platform === "rippling") {
+      if (field.key === "rippling-sms_opt_in") return false;
+      return field.required === true;
+    }
+    if (platform === "ashby") {
+      if (isAshbyLocationLabel(field.label)) return false;
+      return field.required === true;
+    }
     if (platform === "workable") {
       if (isDirectProfileFieldLabel(field.label)) return false;
       const bareKey = field.key.replace(/^workable-/, "");
-      if (/^(firstname|lastname|name|email|phone)$/i.test(bareKey)) return false;
+      if (/^(firstname|lastname|name|email|phone|address)$/i.test(bareKey)) return false;
       return field.required === true;
     }
     if (platform === "greenhouse" && opts?.greenhouseRemixEmbed) {
@@ -225,7 +239,11 @@ function shouldResolveField(
     }
     return field.required === true;
   }
-  if (platform === "rippling") return field.required === true;
+  if (platform === "rippling") {
+    if (field.key === "rippling-sms_opt_in") return false;
+    return field.required === true;
+  }
+  if (platform === "ashby" && isAshbyLocationLabel(field.label)) return false;
   if (platform === "workable") return field.required === true;
   const scope = gptScopeForPlatform(platform);
   if (scope === "all_non_profile") return true;
@@ -350,6 +368,41 @@ async function resolveBatchQuestionAnswers(
   const resolveOpts = { greenhouseRemixEmbed: opts?.greenhouseRemixEmbed };
 
   for (const field of uniqueFields) {
+    if (platform === "workable") {
+      const bareKey = field.key.replace(/^workable-/, "");
+      if (!answers[field.key]?.trim() && bareKey === "address" && job.profileInfo?.location) {
+        storeAnswer(answers, field, workableLocationAnswer(job.profileInfo));
+        continue;
+      }
+    }
+    if (platform === "ashby") {
+      if (
+        !answers[field.key]?.trim() &&
+        isWorkAuthorizationQuestionLabel(field.label) &&
+        (field.type === "radio" ||
+          field.options?.some((option) => /^(yes|no)$/i.test(option.trim())))
+      ) {
+        const workAuth =
+          findWorkAuthorizationAnswer(answers) ||
+          promptConditions ||
+          "Yes, authorized to work in the United States without sponsorship";
+        const mapped = mapFreeformAnswerToChoiceOptions(
+          field.label,
+          workAuth,
+          field.options ?? ["Yes", "No"]
+        );
+        if (mapped) storeAnswer(answers, field, mapped);
+        continue;
+      }
+      if (
+        !answers[field.key]?.trim() &&
+        isAshbyLocationLabel(field.label) &&
+        job.profileInfo?.location
+      ) {
+        storeAnswer(answers, field, ashbyLocationAnswer(job.profileInfo.location));
+        continue;
+      }
+    }
     if (platform === "workable" && isDirectProfileFieldLabel(field.label)) {
       const fromProfile = profileTextAnswerFromJob(field.label, job.profile);
       if (fromProfile) {
@@ -396,6 +449,46 @@ async function resolveBatchQuestionAnswers(
         ]
       );
       if (mapped) storeAnswer(answers, field, mapped);
+    }
+  }
+
+  if (platform === "rippling") {
+    for (const field of uniqueFields) {
+      if (answers[field.key]?.trim()) continue;
+      const addressValue = ripplingAddressComponentAnswer(
+        field.label,
+        job.profileInfo,
+        job.profile
+      );
+      if (addressValue) storeAnswer(answers, field, addressValue);
+    }
+    for (const field of uniqueFields) {
+      if (answers[field.key]?.trim()) continue;
+      const labelKey = normalizeQuestionKey(questionLabelForMatch(field.label));
+      if (labelKey.includes("signature") && labelKey.includes("full name") && job.profileInfo.name) {
+        storeAnswer(answers, field, job.profileInfo.name);
+      }
+      if (field.type === "checkbox" && field.options?.length) {
+        if (
+          /agree|certify|read and agree|acknowledge|consent|legal acknowledgment/i.test(labelKey) ||
+          field.options.some((opt) => /read and agree/i.test(opt))
+        ) {
+          storeAnswer(answers, field, field.options[0]);
+        }
+      }
+      const employedAnswer = ripplingCurrentlyEmployedAnswer(field.label, field.options);
+      if (employedAnswer) storeAnswer(answers, field, employedAnswer);
+      const employmentDate = ripplingEmploymentDateAnswer(field.label, job.profile);
+      if (employmentDate) storeAnswer(answers, field, employmentDate);
+      if (field.key === "rippling-sms_opt_in") {
+        storeAnswer(
+          answers,
+          field,
+          field.options?.find((opt) => /do not consent/i.test(opt)) ??
+            field.options?.find((opt) => /^no\b/i.test(opt.trim())) ??
+            "No - I do not consent to receiving text messages"
+        );
+      }
     }
   }
 
@@ -813,9 +906,9 @@ function attachResolvedAnswersToScanFields<
     );
     if (exact >= 0) return exact;
 
-    if (isWorkAuthorizationWithoutSponsorshipLabel(field.label)) {
+    if (isWorkAuthorizationQuestionLabel(field.label)) {
       const idx = gptQuestionLabels.findIndex((label) =>
-        isWorkAuthorizationWithoutSponsorshipLabel(label)
+        isWorkAuthorizationQuestionLabel(label)
       );
       if (idx >= 0) return idx;
     }
@@ -898,6 +991,10 @@ function attachResolvedAnswersToScanFields<
         answers[gptQuestionLabels[pendingIndex].toLowerCase()]?.trim() ||
         answers[normalizeQuestionKey(gptQuestionLabels[pendingIndex])]?.trim();
       if (labelAnswer) resolved = labelAnswer;
+    }
+
+    if (!resolved && isWorkAuthorizationQuestionLabel(field.label)) {
+      resolved = findWorkAuthorizationAnswer(answers)?.trim() || "";
     }
 
     if (!resolved && (field.type === "select" || field.options?.length)) {

@@ -91,6 +91,8 @@ export interface BidFormField {
   ripplingLocation?: boolean;
   /** Rippling async list select (`aria-autocomplete="list"`): type to search, pick first option. */
   ripplingAsyncListSelect?: boolean;
+  /** Rippling MM/DD/YYYY split date inputs (`data-testid="month|day|year"`). */
+  ripplingSplitDate?: boolean;
   /** HTML maxlength attribute on text/textarea inputs. */
   maxLength?: number;
   /** Stable `name` attribute for DOM lookup at fill time (Lever card fields, etc.). */

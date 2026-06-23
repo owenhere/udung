@@ -8,7 +8,7 @@ import { filterGreenhouseScanFields } from "./bid-greenhouse";
 import { isGreenhouseRemixEmbedForm } from "./bid-greenhouse-remix";
 import { exportLeverCardTemplatesFromDom, filterLeverScanFields } from "./bid-lever";
 import { filterRipplingScanFields } from "./bid-rippling";
-import { filterWorkableScanFields } from "./bid-workable";
+import { filterWorkableScanFields, collectWorkableApiScanFields, collectWorkableFormFieldsAsync } from "./bid-workable";
 import { prepareBidPage } from "./bid-navigate";
 import type { BidJobProfileInfo, BidPlatform } from "./bid-api";
 
@@ -895,12 +895,36 @@ function registerMessageListener(): void {
     if (msg.action === "scanBidForm") {
       try {
         const platform = msg.platform ?? detectPlatformFromUrl(window.location.href);
-        const prep = await prepareBidPage(platform);
-        if (!prep.ok) {
-          sendResponse({ ok: false, error: prep.error || "Could not reach application form" });
-          return;
+        let scanned;
+        let prep;
+
+        if (platform === "workable") {
+          const [prepResult, apiFields] = await Promise.all([
+            prepareBidPage(platform),
+            collectWorkableApiScanFields(),
+          ]);
+          prep = prepResult;
+          if (!prep.ok) {
+            sendResponse({ ok: false, error: prep.error || "Could not reach application form" });
+            return;
+          }
+          scanned =
+            apiFields.length > 0
+              ? apiFields
+              : await collectWorkableFormFieldsAsync({
+                  skipWait: prep.formReady,
+                  skipScroll: true,
+                  skipOptionDiscovery: true,
+                });
+        } else {
+          prep = await prepareBidPage(platform);
+          if (!prep.ok) {
+            sendResponse({ ok: false, error: prep.error || "Could not reach application form" });
+            return;
+          }
+          scanned = await collectFormFieldsAsync(platform);
         }
-        const scanned = await collectFormFieldsAsync(platform);
+
         const strategy = getBidPlatformStrategy(platform);
         const forScan =
           platform === "lever"

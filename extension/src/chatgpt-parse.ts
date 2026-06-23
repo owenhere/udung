@@ -924,19 +924,24 @@ export function normalizeQuestionKey(label: string): string {
     .trim();
 }
 
-/** Work authorization without employer visa sponsorship (not the future-sponsorship question). */
-export function isWorkAuthorizationWithoutSponsorshipLabel(label: string): boolean {
-  const key = normalizeLabelForLookup(label);
+function workAuthorizationLabelKeyMatches(key: string): boolean {
+  if (
+    /require.*sponsor|need.*sponsor|will.*sponsor|commence.*sponsor|employment based visa|h ?1 ?b/.test(
+      key
+    ) &&
+    !/without sponsorship/.test(key)
+  ) {
+    return false;
+  }
   return (
-    /legally authorized/.test(key) &&
-    (/without sponsorship/.test(key) || /authorized to work/.test(key))
+    /authorized to work/.test(key) ||
+    /legally authorized/.test(key) ||
+    /eligible to work/.test(key) ||
+    /work authorization/.test(key)
   );
 }
 
-/** Future H-1B / employment-based visa sponsorship question (distinct from "without sponsorship"). */
-export function isVisaSponsorshipQuestionLabel(label: string): boolean {
-  const key = normalizeLabelForLookup(label);
-  if (isWorkAuthorizationWithoutSponsorshipLabel(label)) return false;
+function visaSponsorshipLabelKeyMatches(key: string): boolean {
   return (
     /require.*sponsor|commence.*sponsor|immigration case|employment based visa|h ?1 ?b/.test(
       key
@@ -944,6 +949,33 @@ export function isVisaSponsorshipQuestionLabel(label: string): boolean {
     (key.includes("sponsor") && key.includes("future")) ||
     (key.includes("require") && key.includes("visa") && key.includes("sponsor"))
   );
+}
+
+/** Work authorization without employer visa sponsorship (not the future-sponsorship question). */
+export function isWorkAuthorizationQuestionLabel(label: string): boolean {
+  const key = normalizeLabelForLookup(label);
+  if (visaSponsorshipLabelKeyMatches(key)) return false;
+  return workAuthorizationLabelKeyMatches(key);
+}
+
+export function isWorkAuthorizationWithoutSponsorshipLabel(label: string): boolean {
+  return isWorkAuthorizationQuestionLabel(label);
+}
+
+export function findWorkAuthorizationAnswer(answers: Record<string, string>): string | undefined {
+  for (const [key, value] of Object.entries(answers)) {
+    const trimmed = value?.trim();
+    if (!trimmed) continue;
+    if (isWorkAuthorizationQuestionLabel(key)) return trimmed;
+  }
+  return undefined;
+}
+
+/** Future H-1B / employment-based visa sponsorship question (distinct from "without sponsorship"). */
+export function isVisaSponsorshipQuestionLabel(label: string): boolean {
+  const key = normalizeLabelForLookup(label);
+  if (workAuthorizationLabelKeyMatches(key)) return false;
+  return visaSponsorshipLabelKeyMatches(key);
 }
 
 function appendPromptConditions(lines: string[], conditions?: string): void {
