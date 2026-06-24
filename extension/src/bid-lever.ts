@@ -9,6 +9,7 @@ import {
   setCustomSelectValue,
 } from "./bid-custom-select";
 import { prepareBidPage } from "./bid-navigate";
+import { findBidSubmitButton, maybeAutoSubmitBidApplication } from "./bid-submit";
 import {
   findAnswerByLabelVariants,
   findAnswerForInputName,
@@ -1404,13 +1405,8 @@ export function collectLeverFields(): BidFormField[] {
 }
 
 export function findLeverSubmitButton(): HTMLButtonElement | HTMLInputElement | null {
-  return (
-    document.querySelector<HTMLButtonElement>("#btn-submit") ||
-    document.querySelector<HTMLButtonElement>('[data-qa="btn-submit"]') ||
-    document.querySelector<HTMLButtonElement>(".postings-btn.template-btn-submit") ||
-    document.querySelector<HTMLButtonElement>('button[type="submit"]') ||
-    document.querySelector<HTMLInputElement>('input[type="submit"]')
-  );
+  const btn = findBidSubmitButton("lever");
+  return btn instanceof HTMLButtonElement || btn instanceof HTMLInputElement ? btn : null;
 }
 
 export function isHcaptchaBlockingSubmit(): boolean {
@@ -2211,37 +2207,6 @@ function pushLeverUnanswered(
   unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
 }
 
-function isLeverApplicationSubmitted(): boolean {
-  const body = document.body.innerText || "";
-  if (/application (has been )?submitted|thanks for applying|thank you for applying/i.test(body)) {
-    return true;
-  }
-  return /thank|success|confirm/i.test(location.href);
-}
-
-async function submitLeverApplication(): Promise<{
-  submitted: boolean;
-  captchaRequired?: boolean;
-  submitClicked?: boolean;
-}> {
-  if (isLeverApplicationSubmitted()) return { submitted: true };
-
-  const submitBtn = findLeverSubmitButton();
-  if (!submitBtn) return { submitted: false };
-
-  submitBtn.scrollIntoView({ block: "center", behavior: "instant" });
-  await sleep(200);
-  submitBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  submitBtn.click();
-
-  await sleep(500);
-  if (isLeverApplicationSubmitted()) return { submitted: true, submitClicked: true };
-  if (isHcaptchaBlockingSubmit()) {
-    return { submitted: false, captchaRequired: true, submitClicked: true };
-  }
-  return { submitted: true, submitClicked: true };
-}
-
 /** Lever-only scan + fill — all Lever auto-apply logic lives in this file. */
 export async function fillLeverBidForm(params: {
   profileInfo: BidJobProfileInfo;
@@ -2688,13 +2653,15 @@ export async function fillLeverBidForm(params: {
   let submitted = false;
   let captchaRequired = false;
   let submitClicked = false;
-  if (autoSubmit && unanswered.length === 0 && fillMode !== "profile") {
-    await sleep(3000);
-    const result = await submitLeverApplication();
-    submitted = result.submitted;
-    captchaRequired = result.captchaRequired === true;
-    submitClicked = result.submitClicked === true;
-  }
+  const autoResult = await maybeAutoSubmitBidApplication({
+    platform: "lever",
+    autoSubmit,
+    unanswered,
+    fillMode,
+  });
+  submitted = autoResult.submitted;
+  captchaRequired = autoResult.captchaRequired === true;
+  submitClicked = autoResult.submitClicked === true;
 
   return {
     ok: true,

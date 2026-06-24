@@ -4,6 +4,18 @@ import type { BidJobProfileInfo } from "./bid-api";
 import { prepareBidPage } from "./bid-navigate";
 import { isDirectProfileFieldLabel, normalizeQuestionKey, questionLabelForMatch } from "./chatgpt-parse";
 import { mapFreeformAnswerToChoiceOptions, isGreenhouseAsyncLocationLabel } from "./answer-bank-classify";
+import { maybeAutoSubmitBidApplication } from "./bid-submit";
+import {
+  greenhouseHispanicEthnicityAnswerFromMap,
+  isGreenhouseHispanicEthnicityNoAnswer,
+  isGreenhouseRaceFieldLabel,
+} from "./bid-greenhouse-eeoc";
+
+export {
+  greenhouseHispanicEthnicityAnswerFromMap,
+  isGreenhouseHispanicEthnicityNoAnswer,
+  isGreenhouseRaceFieldLabel,
+} from "./bid-greenhouse-eeoc";
 
 /** Greenhouse bid policy — update here when changing Greenhouse auto-apply behavior. */
 export const GREENHOUSE_BID_STRATEGY = {
@@ -993,6 +1005,45 @@ export function isGreenhouseConditionalEeocFieldId(id: string): boolean {
   return GREENHOUSE_CONDITIONAL_EEOC_FIELDS.some((field) => field.id === id);
 }
 
+const GREENHOUSE_EEOC_DECLINE_OPTION_HINTS = [
+  "Decline To Self Identify",
+  "Decline to Self Identify",
+  "I do not wish to answer",
+  "I don't wish to answer",
+] as const;
+
+export function greenhouseHispanicEthnicityDisplayValue(): string | null {
+  const input = document.getElementById("hispanic_ethnicity");
+  const block = input?.closest(".select__container") as HTMLElement | null;
+  if (!block) return null;
+  return greenhouseSelectDisplayValue(block) || null;
+}
+
+/** Answers map first; read live form value when filling in the page (content script only). */
+function greenhouseHispanicEthnicityAnswerForField(answers?: Record<string, string>): string {
+  const fromMap = answers ? greenhouseHispanicEthnicityAnswerFromMap(answers) : "";
+  if (fromMap) return fromMap;
+  return greenhouseHispanicEthnicityDisplayValue() ?? "";
+}
+
+export function isGreenhouseRaceFieldVisibleInDom(): boolean {
+  const input = document.getElementById("race");
+  if (!input) return false;
+  const container = input.closest(".select__container, .select") as HTMLElement | null;
+  if (!container) return false;
+  const style = getComputedStyle(container);
+  if (style.display === "none" || style.visibility === "hidden") return false;
+  return container.offsetParent !== null || style.position === "fixed";
+}
+
+export function isGreenhouseRaceFieldApplicable(answers?: Record<string, string>): boolean {
+  const hispanic = greenhouseHispanicEthnicityAnswerForField(answers);
+  if (hispanic) {
+    return isGreenhouseHispanicEthnicityNoAnswer(hispanic);
+  }
+  return isGreenhouseRaceFieldVisibleInDom();
+}
+
 const GREENHOUSE_STANDARD_RACE_OPTIONS = [
   "American Indian or Alaska Native (Not Hispanic or Latino)",
   "Asian (Not Hispanic or Latino)",
@@ -1935,7 +1986,27 @@ async function fillGreenhouseRemixStaticSelect(
   const trimmed = answer.trim();
   if (!trimmed) return false;
 
-  const matchPool = knownOptions?.length ? knownOptions : ["Yes", "No"];
+  const combobox = greenhouseCombobox(block);
+  const fieldId = combobox?.id ?? "";
+  const fieldLabel = block.querySelector("label")?.textContent?.trim() ?? "";
+  const labelKey = normalizeQuestionKey(fieldLabel);
+  const isEeocField =
+    isGreenhouseConditionalEeocFieldId(fieldId) ||
+    fieldId === "gender" ||
+    fieldId === "hispanic_ethnicity" ||
+    fieldId === "veteran_status" ||
+    fieldId === "disability_status" ||
+    labelKey.includes("identify your race") ||
+    labelKey.includes("hispanic") ||
+    labelKey.includes("veteran") ||
+    labelKey.includes("disability") ||
+    labelKey === "gender";
+  const matchPool: string[] =
+    knownOptions && knownOptions.length > 0
+      ? knownOptions
+      : isEeocField
+        ? ["Yes", "No", ...GREENHOUSE_EEOC_DECLINE_OPTION_HINTS]
+        : ["Yes", "No"];
   const { targets } = greenhouseMatchSelectAnswer(trimmed, matchPool);
   const pick = targets[0] ?? trimmed;
 
@@ -1952,8 +2023,6 @@ async function fillGreenhouseRemixStaticSelect(
 
   // Typing works reliably on Remix embed (same path as phone country); click-only often fails.
   if (await fillGreenhouseStaticSelectByTyping(block, pick, matchPool)) return true;
-
-  const combobox = greenhouseCombobox(block);
 
   for (let attempt = 0; attempt < 4; attempt++) {
     await dismissOpenGreenhouseMenus();
@@ -2649,6 +2718,31 @@ function appendGreenhouseFallbackFields(
             : undefined,
       });
     });
+  scope
+    .querySelectorAll<HTMLInputElement>(
+      '#linkedin, input[name*="linkedin" i], input[id*="linkedin" i], input[aria-label*="linkedin" i]'
+    )
+    .forEach((input, index) => {
+      if (isGreenhouseStubInput(input) || handledInputs.has(input)) return;
+      const block =
+        (input.closest(
+          ".field-wrapper, .file-upload, .field, .application-question, fieldset, .input-wrapper"
+        ) as HTMLElement | null) || input;
+      if (isGreenhouseVoluntarySurveyBlock(block)) return;
+      const labelEl = input.labels?.[0] || greenhouseLabelEl(block);
+      const rawLabel = (labelEl?.textContent || input.name || input.id || "LinkedIn Profile").trim();
+      const fieldLabel = cleanFieldLabel(rawLabel);
+      handledInputs.add(input);
+      fields.push({
+        key: greenhouseFieldKey(input, fieldLabel, fields.length + index + 1000),
+        label: fieldLabel,
+        type: "text",
+        required: detectFieldRequired(labelEl ?? null, input, rawLabel),
+        element: block,
+        input,
+        maxLength: readInputMaxLength(input),
+      });
+    });
 }
 
 export function collectGreenhouseFormFields(): BidFormField[] {
@@ -2929,6 +3023,12 @@ function extractYesNoFromAnswer(desired: string, options: string[]): string | nu
   if (yesOpts.length === 0 && noOpts.length === 0) return null;
 
   const d = desired.trim().toLowerCase();
+  if (
+    /\bdecline\b/i.test(d) &&
+    (/\bself[\s-]?identify\b/i.test(d) || /\bwish to answer\b/i.test(d) || /\bdo not wish\b/i.test(d))
+  ) {
+    return null;
+  }
   if (/^(no|n)$/i.test(d)) {
     return noOpts.sort((a, b) => a.length - b.length)[0] ?? null;
   }
@@ -2937,7 +3037,7 @@ function extractYesNoFromAnswer(desired: string, options: string[]): string | nu
   }
   if (
     /^no[,.\s-]/i.test(d) ||
-    /\b(do not|don't|decline|opt.?out|without consent)\b/i.test(d)
+    /\b(do not|don't|opt.?out|without consent)\b/i.test(d)
   ) {
     return noOpts.sort((a, b) => a.length - b.length)[0] ?? null;
   }
@@ -3357,6 +3457,13 @@ async function fillGreenhouseRequiredSelectFields(params: {
   for (const template of templates) {
     const field = matchLiveGreenhouseField(template, liveFields);
     if (isGreenhousePhoneTelField(field)) continue;
+    const fieldId = field.input?.id || field.key.replace(/^gh-/, "");
+    if (
+      (fieldId === "race" || isGreenhouseRaceFieldLabel(field.label)) &&
+      !isGreenhouseRaceFieldApplicable(params.answers)
+    ) {
+      continue;
+    }
 
     const answer =
       greenhouseAnswerForField(field, params.answers) ||
@@ -3495,47 +3602,6 @@ async function fillGreenhouseRequiredCheckboxFields(params: {
   return filled;
 }
 
-function findSubmitButton(): HTMLButtonElement | HTMLInputElement | null {
-  return (
-    document.querySelector<HTMLButtonElement>(
-      "#submit_app, .application--submit button[type='submit'], button[type='submit'], input[type='submit']"
-    ) || document.querySelector<HTMLInputElement>("input[type='submit']")
-  );
-}
-
-function isApplicationSubmitted(): boolean {
-  const body = document.body.innerText || "";
-  if (/application (has been )?submitted|thanks for applying|thank you for applying/i.test(body)) {
-    return true;
-  }
-  if (document.querySelector(".application-confirmation, [data-qa='application-confirmation']")) {
-    return true;
-  }
-  return /thank|success|confirm/i.test(location.href);
-}
-
-async function submitGreenhouseApplication(): Promise<{
-  submitted: boolean;
-  captchaRequired?: boolean;
-  submitClicked?: boolean;
-}> {
-  if (isApplicationSubmitted()) return { submitted: true };
-
-  const submitBtn = findSubmitButton();
-  if (!submitBtn) return { submitted: false };
-
-  submitBtn.scrollIntoView({ block: "center", behavior: "instant" });
-  await sleep(200);
-  submitBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  submitBtn.click();
-
-  await sleep(500);
-  if (isApplicationSubmitted()) {
-    return { submitted: true, submitClicked: true };
-  }
-  return { submitted: true, submitClicked: true };
-}
-
 /** Greenhouse-only scan + fill — all Greenhouse auto-apply logic lives in this file. */
 export async function fillGreenhouseBidForm(params: {
   profileInfo: BidJobProfileInfo;
@@ -3548,6 +3614,7 @@ export async function fillGreenhouseBidForm(params: {
   skipNavigate?: boolean;
   fillMode?: "all" | "profile" | "answers";
   scanFields?: GreenhouseScanField[];
+  profileId?: string;
 }): Promise<BidFillResult> {
   const {
     profileInfo,
@@ -3560,6 +3627,7 @@ export async function fillGreenhouseBidForm(params: {
     skipNavigate,
     fillMode = "all",
     scanFields,
+    profileId,
   } = params;
 
   if (!skipNavigate) {
@@ -3807,13 +3875,17 @@ export async function fillGreenhouseBidForm(params: {
   let submitted = false;
   let captchaRequired = false;
   let submitClicked = false;
-  if (autoSubmit && unanswered.length === 0 && fillMode !== "profile") {
-    await sleep(3000);
-    const submitResult = await submitGreenhouseApplication();
-    submitted = submitResult.submitted;
-    captchaRequired = submitResult.captchaRequired === true;
-    submitClicked = submitResult.submitClicked === true;
-  }
+  const autoResult = await maybeAutoSubmitBidApplication({
+    platform: "greenhouse",
+    autoSubmit,
+    unanswered,
+    fillMode,
+    profileEmail: profileInfo.email,
+    profileId,
+  });
+  submitted = autoResult.submitted;
+  captchaRequired = autoResult.captchaRequired === true;
+  submitClicked = autoResult.submitClicked === true;
 
   return {
     ok: true,
@@ -3823,6 +3895,8 @@ export async function fillGreenhouseBidForm(params: {
     submitted,
     captchaRequired,
     submitClicked,
+    verificationRequired: autoResult.verificationRequired,
+    error: autoResult.error,
   };
 }
 
@@ -3846,7 +3920,6 @@ export {
   readGreenhouseSelectOptions,
   matchLiveGreenhouseField,
   dismissOpenGreenhouseMenus,
-  submitGreenhouseApplication,
   fillGreenhouseRequiredCheckboxFields,
   ensureGreenhouseConsentChecked,
   isGreenhouseConsentCheckbox,

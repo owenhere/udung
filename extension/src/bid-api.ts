@@ -160,6 +160,28 @@ export async function deleteBidJobApi(
   };
 }
 
+export async function fetchGreenhouseVerificationCode(
+  email: string,
+  requestedAfter: string,
+  profileId?: string
+): Promise<string | null> {
+  const res = await fetchWithAuth("/api/extension/greenhouse-verification-code", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, requestedAfter, profileId: profileId?.trim() || undefined }),
+  });
+  const data = await readApiJson<{
+    success?: boolean;
+    found?: boolean;
+    code?: string;
+    error?: string;
+  }>(res);
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || "Failed to fetch Greenhouse verification code");
+  }
+  return data.found && data.code?.trim() ? data.code.trim() : null;
+}
+
 export async function lookupAnswerBank(
   questionLabel: string,
   profileId?: string

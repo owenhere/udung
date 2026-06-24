@@ -33,6 +33,7 @@ export function setExtensionRole(role: ExtensionRole): Promise<void> {
 }
 
 async function getSessionCookie(): Promise<string> {
+  if (typeof chrome === "undefined" || !chrome.cookies?.getAll) return "";
   const baseUrl = await getBaseUrl();
   const origin = new URL(baseUrl).origin;
   const cookies = await chrome.cookies.getAll({ url: origin });

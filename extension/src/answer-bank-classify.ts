@@ -152,6 +152,10 @@ export function profileTextAnswerFromJob(
     if (value) return value;
   }
   if (key === "country") return "United States";
+  if (key.includes("linkedin")) {
+    const info = profile?.info as Record<string, string> | undefined;
+    if (info?.linkedin?.trim()) return info.linkedin.trim();
+  }
   if (isGreenhouseAsyncLocationLabel(label)) {
     const info = profile?.info as Record<string, string> | undefined;
     if (info?.location?.trim()) return info.location.trim();
@@ -203,6 +207,14 @@ export function mapFreeformAnswerToChoiceOptions(
       (option) => option.trim().toLowerCase() === raw.toLowerCase()
     );
     if (caseInsensitive) return caseInsensitive;
+  }
+
+  if (/decline|do not wish|don't wish|prefer not to (answer|say|respond)|choose not to/i.test(raw)) {
+    const declineOption = options?.find((option) =>
+      /decline|do not wish|don't wish|prefer not|choose not/i.test(option)
+    );
+    if (declineOption) return declineOption;
+    return null;
   }
 
   const yesOption = options?.find((option) => /^yes$/i.test(option.trim()));

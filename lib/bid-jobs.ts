@@ -1,5 +1,7 @@
 import { promises as fs } from "fs";
 import path from "path";
+import { ObjectId } from "mongodb";
+import { collections, getDb } from "@/lib/db";
 
 export const BID_AUTO_BUCKET_DIR = process.env.BID_AUTO_BUCKET_DIR || "data/auto";
 export const BID_MANUAL_BUCKET_DIR = process.env.BID_MANUAL_BUCKET_DIR || "data/manually";
@@ -241,6 +243,45 @@ function readProfileInfo(profile: unknown): BidJobProfileInfo | null {
   };
 }
 
+const storedProfileInfoCache = new Map<string, BidJobProfileInfo | null>();
+
+function mergeProfileInfo(
+  fromJob: BidJobProfileInfo,
+  fromStored: BidJobProfileInfo
+): BidJobProfileInfo {
+  return {
+    name: fromJob.name || fromStored.name,
+    title: fromJob.title || fromStored.title,
+    location: fromJob.location || fromStored.location,
+    email: fromJob.email || fromStored.email,
+    phone: fromJob.phone || fromStored.phone,
+    linkedin: fromJob.linkedin || fromStored.linkedin,
+  };
+}
+
+async function fetchStoredProfileInfo(profileId: string): Promise<BidJobProfileInfo | null> {
+  if (storedProfileInfoCache.has(profileId)) {
+    return storedProfileInfoCache.get(profileId) ?? null;
+  }
+  if (!ObjectId.isValid(profileId)) {
+    storedProfileInfoCache.set(profileId, null);
+    return null;
+  }
+  try {
+    const db = await getDb();
+    const doc = await db.collection(collections.profiles).findOne(
+      { _id: new ObjectId(profileId) },
+      { projection: { profile: 1 } }
+    );
+    const info = readProfileInfo((doc as { profile?: unknown } | null)?.profile);
+    storedProfileInfoCache.set(profileId, info);
+    return info;
+  } catch {
+    storedProfileInfoCache.set(profileId, null);
+    return null;
+  }
+}
+
 export async function loadBidJobs(options?: {
   runFolder?: string;
   limit?: number;
@@ -263,6 +304,7 @@ export async function loadBidJobs(options?: {
   }
 
   const jobs: BidJobRecord[] = [];
+  storedProfileInfoCache.clear();
 
   for (const filename of entries) {
     if (jobs.length >= limit) break;
@@ -291,8 +333,14 @@ export async function loadBidJobs(options?: {
         : "pending";
     if (skipSubmitted && (bidStatus === "submitted" || bidStatus === "skipped")) continue;
 
-    const profileInfo = readProfileInfo(job.profile);
+    let profileInfo = readProfileInfo(job.profile);
     if (!profileInfo?.email) continue;
+
+    const profileId = typeof job.profileId === "string" ? job.profileId.trim() : "";
+    if (profileInfo && profileId) {
+      const storedInfo = await fetchStoredProfileInfo(profileId);
+      if (storedInfo) profileInfo = mergeProfileInfo(profileInfo, storedInfo);
+    }
 
     const company = typeof job.company === "string" ? job.company.trim() : "";
     const pdfFilename = await findPdfFilenameForJob(runFolder, filename, company);
@@ -305,7 +353,7 @@ export async function loadBidJobs(options?: {
       title: typeof job.title === "string" ? job.title.trim() : "",
       link,
       jd: typeof job.jd === "string" ? job.jd : typeof job.description === "string" ? job.description : "",
-      profileId: typeof job.profileId === "string" ? job.profileId.trim() : "",
+      profileId,
       templateId: typeof job.templateId === "string" ? job.templateId.trim() : "",
       profileInfo,
       profile:

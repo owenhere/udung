@@ -1,12 +1,14 @@
 import type { BidFillResult, BidFormField } from "./bid-form";
 import type { BidJobProfileInfo } from "./bid-api";
 import { prepareBidPage } from "./bid-navigate";
+import { maybeAutoSubmitBidApplication } from "./bid-submit";
 import { mapFreeformAnswerToChoiceOptions, matchPersonalAnswerToOptions, profileFieldAnswerFromInfo } from "./answer-bank-classify";
 import {
   findAnswerByLabelVariants,
   findBatchAnswerForLabel,
   findVisaSponsorshipAnswer,
   isDirectProfileFieldLabel,
+  isLinkedInProfileLabel,
   isVisaSponsorshipQuestionLabel,
   isWorkAuthorizationWithoutSponsorshipLabel,
   normalizeQuestionKey,
@@ -46,7 +48,6 @@ import {
   uploadGreenhouseCoverLetterDocx,
   isGreenhouseSelectFilled,
   dismissOpenGreenhouseMenus,
-  submitGreenhouseApplication,
   readGreenhouseSelectOptions,
   matchLiveGreenhouseField,
   sortGreenhouseFieldsDocumentOrder,
@@ -54,6 +55,8 @@ import {
   isGreenhouseProfileFieldKey,
   isGreenhouseCustomQuestionKey,
   isGreenhouseConditionalEeocFieldId,
+  isGreenhouseRaceFieldApplicable,
+  isGreenhouseRaceFieldLabel,
   tryFillGreenhouseProfileField,
 } from "./bid-greenhouse";
 
@@ -249,7 +252,7 @@ function remixAnswerByScanField(
   const fromAny = remixAnswerFromAnyEntry(snap, answers);
   if (fromAny) return fromAny;
 
-  const eeocDefault = remixDefaultEeocAnswer(snap);
+  const eeocDefault = remixDefaultEeocAnswer(snap, answers);
   if (eeocDefault) return eeocDefault;
 
   const snapNorm = normalizeQuestionKey(questionLabelForMatch(snap.label));
@@ -273,9 +276,14 @@ const GREENHOUSE_EEOC_DECLINE_OPTIONS = [
   "I don't wish to answer",
 ];
 
-function remixDefaultEeocAnswer(snap: RemixScanField): string {
+function remixDefaultEeocAnswer(
+  snap: RemixScanField,
+  answers?: Record<string, string>
+): string {
   const id = snap.key.replace(/^gh-/, "");
-  if (!isGreenhouseConditionalEeocFieldId(id) && !normalizeQuestionKey(snap.label).includes("race")) {
+  if (id === "race" || normalizeQuestionKey(snap.label).includes("identify your race")) {
+    if (answers && !isGreenhouseRaceFieldApplicable(answers)) return "";
+  } else if (!isGreenhouseConditionalEeocFieldId(id)) {
     return "";
   }
   return (
@@ -456,10 +464,28 @@ async function fillGreenhouseRemixProfilePass(params: {
     }
     if (tryFillGreenhouseProfileField(field, params.profileInfo, params.resumeProfile ?? null)) {
       filledCount++;
+      continue;
+    }
+    const fromInfo = profileFieldAnswerFromInfo(field.label, params.profileInfo)?.trim();
+    if (fromInfo && (field.type === "text" || field.type === "textarea")) {
+      setInputValue(resolveGreenhouseInput(field), fromInfo, { maxLength: field.maxLength });
+      if (isFieldFilled(field)) filledCount++;
     }
   }
 
   return filledCount;
+}
+
+function remixEeocSelectOptions(snap: RemixScanField, options?: string[]): string[] {
+  const id = snap.key.replace(/^gh-/, "");
+  const isEeoc =
+    id === "hispanic_ethnicity" ||
+    id === "gender" ||
+    id === "veteran_status" ||
+    id === "disability_status" ||
+    isGreenhouseConditionalEeocFieldId(id);
+  if (!isEeoc) return options?.length ? options : ["Yes", "No"];
+  return [...new Set([...(options ?? []), "Yes", "No", ...GREENHOUSE_EEOC_DECLINE_OPTIONS])];
 }
 
 async function fillRemixSnapField(
@@ -519,10 +545,9 @@ async function fillRemixSnapField(
       options: snap.options,
     };
 
-    const options = snap.options?.length ? snap.options : field.options;
+    const options = remixEeocSelectOptions(snap, snap.options);
     const resolved =
-      mapFreeformAnswerToChoiceOptions(snap.label, answer, options ?? ["Yes", "No"]) ??
-      answer.trim();
+      mapFreeformAnswerToChoiceOptions(snap.label, answer, options) ?? answer.trim();
 
     let ok = false;
     let method = "";
@@ -650,9 +675,22 @@ async function fillGreenhouseRemixFromScanSnapshot(params: {
       if (!snap.required || snap.type === "file") return false;
       if (remixIsProfileSnap(snap)) return false;
       if (params.customQuestionsOnly && !remixIsCustomQuestionSnap(snap)) return false;
+      const id = snap.key.replace(/^gh-/, "");
+      if (
+        (id === "race" || isGreenhouseRaceFieldLabel(snap.label)) &&
+        !isGreenhouseRaceFieldApplicable(params.answers)
+      ) {
+        return false;
+      }
       return true;
     })
-    .sort((a, b) => remixSnapDocumentTop(a) - remixSnapDocumentTop(b));
+    .sort((a, b) => {
+      const aId = a.key.replace(/^gh-/, "");
+      const bId = b.key.replace(/^gh-/, "");
+      if (aId === "hispanic_ethnicity" && bId === "race") return -1;
+      if (aId === "race" && bId === "hispanic_ethnicity") return 1;
+      return remixSnapDocumentTop(a) - remixSnapDocumentTop(b);
+    });
 
   remixLog("scan snapshot fields", {
     count: snaps.length,
@@ -671,7 +709,10 @@ async function fillGreenhouseRemixFromScanSnapshot(params: {
       isGreenhouseConditionalEeocFieldId(id) ? 8000 : 4000
     );
     if (!live) {
-      if (remixIsCustomQuestionSnap(snap) || isGreenhouseConditionalEeocFieldId(id)) {
+      if (
+        (remixIsCustomQuestionSnap(snap) || isGreenhouseConditionalEeocFieldId(id)) &&
+        !(id === "race" && !isGreenhouseRaceFieldApplicable(params.answers))
+      ) {
         remixLog("skip: unanswered — DOM missing", { id, label: remixFieldLabel(snap) });
         const stub = document.createElement("input");
         stub.id = id;
@@ -1200,6 +1241,7 @@ async function fillGreenhouseRemixFromLiveDom(params: {
   scanFields?: RemixScanField[];
   gptQuestionLabels?: string[];
   profileInfo?: BidJobProfileInfo;
+  resumeProfile?: Record<string, unknown> | null;
   unanswered: BidFillResult["unanswered"];
   unansweredKeys: Set<string>;
 }): Promise<number> {
@@ -1222,15 +1264,39 @@ async function fillGreenhouseRemixFromLiveDom(params: {
 
     for (const template of liveFields) {
       if (template.type === "file" || !template.required) continue;
-      if (remixIsProfileField(template)) {
-        remixLog("live loop skip: profile field", {
-          id: template.input?.id || template.key,
-          label: remixFieldLabel(template),
-        });
-        continue;
-      }
       const field = matchLiveGreenhouseField(template, liveFields);
       if (isRemixFieldFilled(field)) continue;
+      const fieldId = field.input?.id || field.key.replace(/^gh-/, "");
+      if (
+        (fieldId === "race" || isGreenhouseRaceFieldLabel(field.label)) &&
+        !isGreenhouseRaceFieldApplicable(params.answers)
+      ) {
+        continue;
+      }
+
+      if (remixIsProfileField(template)) {
+        if (
+          params.profileInfo &&
+          tryFillGreenhouseProfileField(field, params.profileInfo, params.resumeProfile ?? null)
+        ) {
+          filledCount++;
+          continue;
+        }
+        const fromInfo = params.profileInfo
+          ? profileFieldAnswerFromInfo(field.label, params.profileInfo)?.trim()
+          : "";
+        if (
+          fromInfo &&
+          (field.type === "text" || field.type === "textarea")
+        ) {
+          setInputValue(resolveGreenhouseInput(field), fromInfo, { maxLength: field.maxLength });
+          if (isFieldFilled(field)) {
+            filledCount++;
+            continue;
+          }
+        }
+        if (!isLinkedInProfileLabel(template.label)) continue;
+      }
 
       if (
         await fillRemixLiveField({
@@ -1288,6 +1354,7 @@ export async function fillGreenhouseRemixBidForm(params: {
   fillMode?: "all" | "profile" | "answers";
   scanFields?: RemixScanField[];
   gptQuestionLabels?: string[];
+  profileId?: string;
 }): Promise<BidFillResult> {
   const {
     answers,
@@ -1301,6 +1368,7 @@ export async function fillGreenhouseRemixBidForm(params: {
     fillMode = "all",
     scanFields,
     gptQuestionLabels,
+    profileId,
   } = params;
 
   if (!skipNavigate) {
@@ -1383,6 +1451,7 @@ export async function fillGreenhouseRemixBidForm(params: {
       scanFields,
       gptQuestionLabels,
       profileInfo,
+      resumeProfile,
       unanswered,
       unansweredKeys,
     });
@@ -1398,10 +1467,17 @@ export async function fillGreenhouseRemixBidForm(params: {
     const liveFields = sortGreenhouseFieldsDocumentOrder(collectGreenhouseFormFields());
     for (const template of liveFields) {
       if (template.type === "file" || !template.required) continue;
-      if (remixIsProfileField(template)) continue;
       const field = matchLiveGreenhouseField(template, liveFields);
       if (isRemixFieldFilled(field)) continue;
-      if (!isGreenhouseCustomQuestionKey(field.input?.id || field.key)) continue;
+      const fieldId = field.input?.id || field.key.replace(/^gh-/, "");
+      if (
+        (fieldId === "race" || isGreenhouseRaceFieldLabel(field.label)) &&
+        !isGreenhouseRaceFieldApplicable(answers)
+      ) {
+        continue;
+      }
+      if (remixIsProfileField(template) && !isLinkedInProfileLabel(template.label)) continue;
+      if (!isGreenhouseCustomQuestionKey(field.input?.id || field.key) && !isLinkedInProfileLabel(template.label)) continue;
       remixLog("final unanswered: still empty", {
         id: field.input?.id || field.key,
         label: remixFieldLabel(field),
@@ -1419,13 +1495,17 @@ export async function fillGreenhouseRemixBidForm(params: {
   let submitted = false;
   let captchaRequired = false;
   let submitClicked = false;
-  if (autoSubmit && unanswered.length === 0 && fillMode !== "profile") {
-    await sleep(3000);
-    const submitResult = await submitGreenhouseApplication();
-    submitted = submitResult.submitted;
-    captchaRequired = submitResult.captchaRequired === true;
-    submitClicked = submitResult.submitClicked === true;
-  }
+  const autoResult = await maybeAutoSubmitBidApplication({
+    platform: "greenhouse",
+    autoSubmit,
+    unanswered,
+    fillMode,
+    profileEmail: profileInfo.email,
+    profileId,
+  });
+  submitted = autoResult.submitted;
+  captchaRequired = autoResult.captchaRequired === true;
+  submitClicked = autoResult.submitClicked === true;
 
   return {
     ok: true,
@@ -1435,5 +1515,7 @@ export async function fillGreenhouseRemixBidForm(params: {
     submitted,
     captchaRequired,
     submitClicked,
+    verificationRequired: autoResult.verificationRequired,
+    error: autoResult.error,
   };
 }

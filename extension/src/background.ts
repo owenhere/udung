@@ -1,5 +1,6 @@
 import { runQaWorkerLoop, stopQaWorker, isQaWorkerRunning } from "./background-qa-worker";
 import { isBidBatchRunning, runBidBatch, runSingleBidJob, stopBidBatch } from "./background-bid";
+import { fetchGreenhouseVerificationCode } from "./bid-api";
 
 function openSidePanel(windowId: number) {
   chrome.sidePanel.open({ windowId }).catch(() => {});
@@ -274,6 +275,28 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     stopBidBatch();
     sendResponse({ ok: true });
     return false;
+  }
+
+  if (msg.action === "fetchGreenhouseVerificationCode") {
+    void (async () => {
+      try {
+        const email = typeof msg.email === "string" ? msg.email.trim() : "";
+        const requestedAfter = typeof msg.requestedAfter === "string" ? msg.requestedAfter : "";
+        const profileId = typeof msg.profileId === "string" ? msg.profileId : undefined;
+        if (!email || !requestedAfter) {
+          sendResponse({ ok: false, error: "Missing email or requestedAfter" });
+          return;
+        }
+        const code = await fetchGreenhouseVerificationCode(email, requestedAfter, profileId);
+        sendResponse({ ok: true, code });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to fetch Greenhouse verification code",
+        });
+      }
+    })();
+    return true;
   }
 
   if (msg.action === "startBulkJobExtraction") {

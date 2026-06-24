@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
+import { useParams } from "next/navigation";
 import Link from "next/link";
 import { JsonEditor } from "@/components/JsonEditor";
+import { ProfileGmailConnect } from "@/components/ProfileGmailConnect";
 
 interface ProfileDoc {
   _id: string;
@@ -14,7 +15,6 @@ interface ProfileDoc {
 
 export default function EditProfilePage() {
   const params = useParams();
-  const router = useRouter();
   const id = params.id as string;
   const [profile, setProfile] = useState<ProfileDoc | null>(null);
   const [editedJson, setEditedJson] = useState("");
@@ -83,6 +83,9 @@ export default function EditProfilePage() {
     );
   }
 
+  const profileName =
+    (profile.profile as { info?: { name?: string } })?.info?.name?.trim() || "Profile";
+
   return (
     <div className="mx-auto max-w-4xl px-4 py-8">
       <div className="mb-4 flex items-center gap-2">
@@ -95,7 +98,7 @@ export default function EditProfilePage() {
       </div>
       <div className="mb-4 flex items-center justify-between">
         <h1 className="text-2xl font-bold text-zinc-900 dark:text-zinc-100">
-          Edit Profile
+          Edit Profile — {profileName}
         </h1>
         <div className="flex items-center gap-2">
           <button
@@ -117,6 +120,9 @@ export default function EditProfilePage() {
         </div>
       </div>
       {error && <p className="mb-2 text-sm text-red-600 dark:text-red-400">{error}</p>}
+      <Suspense fallback={<p className="mb-4 text-sm text-zinc-500">Loading Gmail…</p>}>
+        <ProfileGmailConnect profileId={id} profileName={profileName} />
+      </Suspense>
       <JsonEditor
         value={editedJson}
         onChange={setEditedJson}

@@ -12,6 +12,7 @@ import {
 } from "./chatgpt-parse";
 import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
 import { isCoverLetterQuestionLabel } from "./cover-letter-docx";
+import { maybeAutoSubmitBidApplication } from "./bid-submit";
 
 /** Workable bid policy — update here when changing Workable auto-apply behavior. */
 export const WORKABLE_BID_STRATEGY = {
@@ -1710,43 +1711,6 @@ function isWorkableFieldFilled(field: BidFormField): boolean {
   return false;
 }
 
-function findWorkableSubmitButton(): HTMLElement | null {
-  for (const btn of document.querySelectorAll<HTMLElement>("button, [role='button'], input[type='submit']")) {
-    const text = (btn.textContent || (btn as HTMLInputElement).value || "").replace(/\s+/g, " ").trim();
-    if (/^submit application$/i.test(text) || text === "Submit") return btn;
-  }
-  return null;
-}
-
-function isWorkableApplicationSubmitted(): boolean {
-  const body = document.body.innerText || "";
-  return /application (has been )?submitted|thanks for applying|thank you for applying|we received your application/i.test(
-    body
-  );
-}
-
-function isWorkableTurnstileVisible(): boolean {
-  return !!document.querySelector('iframe[src*="challenges.cloudflare.com"], [class*="turnstile"]');
-}
-
-async function submitWorkableApplication(): Promise<{
-  submitted: boolean;
-  captchaRequired?: boolean;
-  submitClicked?: boolean;
-}> {
-  if (isWorkableApplicationSubmitted()) return { submitted: true };
-  const submitBtn = findWorkableSubmitButton();
-  if (!submitBtn) return { submitted: false };
-  submitBtn.scrollIntoView({ block: "center", behavior: "instant" });
-  await sleep(200);
-  submitBtn.click();
-  await sleep(1200);
-  if (isWorkableTurnstileVisible()) {
-    return { submitted: false, captchaRequired: true, submitClicked: true };
-  }
-  return { submitted: isWorkableApplicationSubmitted() || true, submitClicked: true };
-}
-
 async function fillWorkableAnswerField(
   field: BidFormField,
   answers: Record<string, string>,
@@ -2034,13 +1998,15 @@ export async function fillWorkableBidForm(params: {
   let submitted = false;
   let submitClicked = false;
   let captchaRequired = false;
-  if (autoSubmit && unanswered.length === 0) {
-    await sleep(1500);
-    const result = await submitWorkableApplication();
-    submitted = result.submitted;
-    submitClicked = result.submitClicked === true;
-    captchaRequired = result.captchaRequired === true;
-  }
+  const autoResult = await maybeAutoSubmitBidApplication({
+    platform: "workable",
+    autoSubmit,
+    unanswered,
+    fillMode,
+  });
+  submitted = autoResult.submitted;
+  submitClicked = autoResult.submitClicked === true;
+  captchaRequired = autoResult.captchaRequired === true;
 
   return {
     ok: true,

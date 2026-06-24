@@ -1835,7 +1835,7 @@ export default function App() {
             checked={bidAutoSubmit}
             onChange={(e) => setBidAutoSubmit(e.target.checked)}
           />
-          Auto-submit after fill (review first recommended)
+          Auto-submit after fill (all platforms — review first recommended)
         </label>
         <div style={{ marginBottom: "6px" }}>
           <label>GPT answer conditions (optional)</label>

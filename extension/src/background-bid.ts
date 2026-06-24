@@ -1,5 +1,4 @@
 import {
-  deleteBidJobApi,
   fetchBidJobPdf,
   fetchBidJobs,
   parseBidJobLimit,
@@ -26,6 +25,7 @@ import {
   findVisaSponsorshipAnswer,
   findAnswerInParsedObject,
   isDirectProfileFieldLabel,
+  isLinkedInProfileLabel,
   isVisaSponsorshipQuestionLabel,
   isWorkAuthorizationQuestionLabel,
   findWorkAuthorizationAnswer,
@@ -62,6 +62,12 @@ import {
 import { workableApplyUrl, workableLocationAnswer } from "./bid-workable";
 import { ashbyLocationAnswer, isAshbyLocationLabel } from "./bid-ashby";
 import { isConnectionError, sendTabMessage } from "./tab-messaging";
+import { isGreenhouseSubmitConfirmationUrl } from "./bid-submit";
+import {
+  greenhouseHispanicEthnicityAnswerFromMap,
+  isGreenhouseHispanicEthnicityNoAnswer,
+  isGreenhouseRaceFieldLabel,
+} from "./bid-greenhouse-eeoc";
 import {
   buildCoverLetterDocx,
   extractCoverLetterTextFromAnswers,
@@ -112,6 +118,132 @@ let bidRunning = false;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function readTabUrl(tabId: number): Promise<string | null> {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    return tab.url ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function waitForGreenhouseConfirmationInTab(
+  tabId: number,
+  timeoutMs = 15000
+): Promise<boolean> {
+  const immediate = await readTabUrl(tabId);
+  if (immediate && isGreenhouseSubmitConfirmationUrl(immediate)) return true;
+
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (value: boolean) => {
+      if (done) return;
+      done = true;
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      clearTimeout(timer);
+      resolve(value);
+    };
+
+    const onUpdated = (
+      updatedId: number,
+      info: chrome.tabs.TabChangeInfo,
+      tab: chrome.tabs.Tab
+    ) => {
+      if (updatedId !== tabId) return;
+      const nextUrl = tab.url ?? info.url ?? "";
+      if (nextUrl && isGreenhouseSubmitConfirmationUrl(nextUrl)) {
+        finish(true);
+      }
+    };
+
+    chrome.tabs.onUpdated.addListener(onUpdated);
+
+    const deadline = Date.now() + timeoutMs;
+    const poll = async () => {
+      while (!done && Date.now() < deadline) {
+        const url = await readTabUrl(tabId);
+        if (url && isGreenhouseSubmitConfirmationUrl(url)) {
+          finish(true);
+          return;
+        }
+        await sleep(350);
+      }
+      if (!done) {
+        const url = await readTabUrl(tabId);
+        finish(Boolean(url && isGreenhouseSubmitConfirmationUrl(url)));
+      }
+    };
+
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    void poll();
+  });
+}
+
+type FillBidFormMessageResult = {
+  ok?: boolean;
+  filledCount?: number;
+  unanswered?: { label: string; key?: string }[];
+  submitted?: boolean;
+  captchaRequired?: boolean;
+  submitClicked?: boolean;
+  verificationRequired?: boolean;
+  error?: string;
+};
+
+function greenhouseConfirmationFillSuccess(): FillBidFormMessageResult {
+  return { ok: true, submitted: true, filledCount: 0, unanswered: [] };
+}
+
+/** fillBidForm can hang after submit when the tab enters bfcache — watch tab URL in parallel. */
+async function sendFillBidFormWatchingGreenhouseConfirmation(
+  tabId: number,
+  message: Record<string, unknown>,
+  onConfirmed?: () => void
+): Promise<FillBidFormMessageResult> {
+  let settled = false;
+
+  return new Promise((resolve, reject) => {
+    const finish = (result: FillBidFormMessageResult) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    void waitForGreenhouseConfirmationInTab(tabId, 120000).then((confirmed) => {
+      if (confirmed && !settled) {
+        onConfirmed?.();
+        finish(greenhouseConfirmationFillSuccess());
+      }
+    });
+
+    sendTabMessage<FillBidFormMessageResult>(tabId, message)
+      .then(async (res) => {
+        if (settled) return;
+        if (res.submitted) {
+          finish(res);
+          return;
+        }
+        const url = await readTabUrl(tabId);
+        if (url && isGreenhouseSubmitConfirmationUrl(url)) {
+          onConfirmed?.();
+          finish({ ...res, ok: true, submitted: true });
+          return;
+        }
+        finish(res);
+      })
+      .catch(async (err) => {
+        if (settled) return;
+        const url = await readTabUrl(tabId);
+        if (url && isGreenhouseSubmitConfirmationUrl(url)) {
+          onConfirmed?.();
+          finish(greenhouseConfirmationFillSuccess());
+          return;
+        }
+        reject(err);
+      });
+  });
 }
 
 async function waitForTabComplete(tabId: number, timeoutMs = 45000): Promise<void> {
@@ -213,6 +345,10 @@ function shouldResolveField(
   opts?: { greenhouseRemixEmbed?: boolean }
 ): boolean {
   if (field.type === "file") return false;
+  // Required LinkedIn URL fields go to GPT (profile JSON often has no linkedin).
+  if (isLinkedInProfileLabel(field.label)) {
+    return field.required === true;
+  }
     if (useChatGpt) {
     if (platform === "rippling") {
       if (field.key === "rippling-sms_opt_in") return false;
@@ -430,14 +566,30 @@ async function resolveBatchQuestionAnswers(
         storeAnswer(answers, field, info.location);
       }
     }
+    if (!answers[field.key]?.trim() && isLinkedInProfileLabel(field.label)) {
+      const linkedin =
+        job.profileInfo?.linkedin?.trim() ||
+        profileTextAnswerFromJob(field.label, job.profile)?.trim() ||
+        "";
+      if (linkedin) {
+        storeAnswer(answers, field, linkedin);
+        continue;
+      }
+    }
   }
 
   if (platform === "greenhouse") {
+    const hispanicAnswer = greenhouseHispanicEthnicityAnswerFromMap(answers);
     for (const field of uniqueFields) {
       const labelKey = normalizeQuestionKey(questionLabelForMatch(field.label));
       const isRaceField =
         field.key === "gh-race" || labelKey.includes("identify your race");
       if (!isRaceField) continue;
+      if (!isGreenhouseHispanicEthnicityNoAnswer(hispanicAnswer)) {
+        delete answers[field.key];
+        delete answers[normalizeQuestionKey(field.label)];
+        continue;
+      }
       if (answers[field.key]?.trim() || answers[normalizeQuestionKey(field.label)]) continue;
       const mapped = matchPersonalAnswerToOptions(
         field.label,
@@ -1040,14 +1192,40 @@ function attachResolvedAnswersToScanFields<
       resolved = findVisaSponsorshipAnswer(answers)?.trim() || "";
     }
 
+    const isRaceField =
+      bareKey === "race" || isGreenhouseRaceFieldLabel(field.label);
+    if (
+      isRaceField &&
+      !isGreenhouseHispanicEthnicityNoAnswer(greenhouseHispanicEthnicityAnswerFromMap(answers))
+    ) {
+      return field;
+    }
+
     if (!resolved) return field;
 
+    let matchOptions = field.options ?? ["Yes", "No"];
+    if (
+      bareKey === "hispanic_ethnicity" ||
+      bareKey === "gender" ||
+      bareKey === "veteran_status" ||
+      bareKey === "disability_status" ||
+      isRaceField
+    ) {
+      matchOptions = [
+        ...new Set([
+          ...matchOptions,
+          "Yes",
+          "No",
+          "Decline To Self Identify",
+          "Decline to Self Identify",
+          "I do not wish to answer",
+          "I don't wish to answer",
+        ]),
+      ];
+    }
+
     if (field.type === "select" || field.options?.length) {
-      const mapped = mapFreeformAnswerToChoiceOptions(
-        field.label,
-        resolved,
-        field.options ?? ["Yes", "No"]
-      );
+      const mapped = mapFreeformAnswerToChoiceOptions(field.label, resolved, matchOptions);
       if (mapped) resolved = mapped;
     }
 
@@ -1450,62 +1628,65 @@ async function applySingleJob(
     });
 
     status("Filling remaining answers...");
-    let fillRes: {
-      ok?: boolean;
-      filledCount?: number;
-      unanswered?: { label: string; key?: string }[];
-      submitted?: boolean;
-      captchaRequired?: boolean;
-      submitClicked?: boolean;
-      error?: string;
+    let fillRes: FillBidFormMessageResult;
+    const fillMessage = {
+      action: "fillBidForm" as const,
+      platform: job.platform,
+      profileInfo: job.profileInfo,
+      resumeProfile: job.profile,
+      answers,
+      autoSubmit: options.autoSubmit,
+      fillMode: "answers" as const,
+      profileId: job.profileId,
+      scanFields: scanFieldsForFill,
+      greenhouseRemixEmbed,
+      gptQuestionLabels: options.useChatGpt ? gptQuestionLabels : undefined,
+      coverLetterDocxBytes,
+      leverCardAnswers,
+      cardTemplates: job.platform === "lever" ? scanRes.cardTemplates : undefined,
+      bidDebug:
+        job.platform === "lever"
+          ? {
+              answerKeyCount: Object.keys(answers).length,
+              cardTemplateCardCount: Object.keys(scanRes.cardTemplates ?? {}).length,
+              leverCardAnswerCount: Object.keys(leverCardAnswers ?? {}).length,
+              street:
+                leverCardAnswers?.[
+                  "cards[2ff575bd-e7c8-4226-b10c-3ee208d63806][field2]"
+                ]?.slice(0, 80) ||
+                answers["Street"]?.slice(0, 80) ||
+                "",
+              sponsorship:
+                leverCardAnswers?.[
+                  "cards[2651cb46-966d-4965-9485-9356468fae9b][field4]"
+                ]?.slice(0, 40) ||
+                "",
+            }
+          : undefined,
     };
     try {
-      fillRes = await sendTabMessage(tab.id, {
-        action: "fillBidForm",
-        platform: job.platform,
-        profileInfo: job.profileInfo,
-        resumeProfile: job.profile,
-        answers,
-        autoSubmit: options.autoSubmit,
-        fillMode: "answers",
-        scanFields: scanFieldsForFill,
-        greenhouseRemixEmbed,
-        gptQuestionLabels: options.useChatGpt ? gptQuestionLabels : undefined,
-        coverLetterDocxBytes,
-        leverCardAnswers,
-        cardTemplates: job.platform === "lever" ? scanRes.cardTemplates : undefined,
-        bidDebug:
-          job.platform === "lever"
-            ? {
-                answerKeyCount: Object.keys(answers).length,
-                cardTemplateCardCount: Object.keys(scanRes.cardTemplates ?? {}).length,
-                leverCardAnswerCount: Object.keys(leverCardAnswers ?? {}).length,
-                street:
-                  leverCardAnswers?.[
-                    "cards[2ff575bd-e7c8-4226-b10c-3ee208d63806][field2]"
-                  ]?.slice(0, 80) ||
-                  answers["Street"]?.slice(0, 80) ||
-                  "",
-                sponsorship:
-                  leverCardAnswers?.[
-                    "cards[2651cb46-966d-4965-9485-9356468fae9b][field4]"
-                  ]?.slice(0, 40) ||
-                  "",
-              }
-            : undefined,
-      });
+      if (options.autoSubmit && job.platform === "greenhouse" && tab.id) {
+        fillRes = await sendFillBidFormWatchingGreenhouseConfirmation(
+          tab.id,
+          fillMessage,
+          () => status("Submit succeeded — confirmation page loaded.")
+        );
+      } else {
+        fillRes = await sendTabMessage<FillBidFormMessageResult>(tab.id, fillMessage);
+      }
     } catch (err) {
-      if (options.autoSubmit && isConnectionError(err)) {
-        status("Submit likely succeeded (page navigated) — cleaning up...");
-        try {
-          await deleteBidJobApi(job.runFolder, job.filename, job.pdfFilename);
+      if (options.autoSubmit && isConnectionError(err) && tab.id) {
+        if (
+          job.platform === "greenhouse" &&
+          (await waitForGreenhouseConfirmationInTab(tab.id, 12000))
+        ) {
+          status("Submit succeeded — confirmation page loaded.");
+          await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
           return finish({ status: "submitted" });
-        } catch (cleanupErr) {
-          const msg =
-            cleanupErr instanceof Error ? cleanupErr.message : "Cleanup failed after submit";
-          await updateBidJobStatusApi(job.runFolder, job.filename, "submitted", msg).catch(() => {});
-          return finish({ status: "submitted", error: msg });
         }
+        status("Submit likely succeeded (page navigated) — marking submitted...");
+        await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
+        return finish({ status: "submitted" });
       }
       const errMsg = err instanceof Error ? err.message : "Fill failed";
       await updateBidJobStatusApi(job.runFolder, job.filename, "failed", errMsg);
@@ -1513,6 +1694,16 @@ async function applySingleJob(
     }
 
     if (!fillRes?.ok) {
+      if (
+        options.autoSubmit &&
+        job.platform === "greenhouse" &&
+        tab.id &&
+        (await waitForGreenhouseConfirmationInTab(tab.id, 10000))
+      ) {
+        status("Submit succeeded — confirmation page loaded.");
+        await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
+        return finish({ status: "submitted" });
+      }
       const err = fillRes?.error || "Fill failed";
       await updateBidJobStatusApi(job.runFolder, job.filename, "failed", err);
       return finish({ status: "failed", error: err });
@@ -1521,8 +1712,9 @@ async function applySingleJob(
     const unanswered = fillRes.unanswered ?? [];
     const applicationUnanswered = unanswered.filter(
       (field) =>
-        !isDirectProfileFieldLabel(field.label) &&
+        (!isDirectProfileFieldLabel(field.label) || isLinkedInProfileLabel(field.label)) &&
         ((field.key ? isGreenhouseCustomQuestionKey(field.key) : false) ||
+          isLinkedInProfileLabel(field.label) ||
           /sponsor|immigration|learn about|how did you learn|how did you hear/i.test(field.label))
     );
     const reportUnanswered = applicationUnanswered.length ? applicationUnanswered : unanswered;
@@ -1538,16 +1730,28 @@ async function applySingleJob(
       return finish({ status: "filled", error: err });
     }
 
+    if (fillRes.verificationRequired && !fillRes.submitted) {
+      const err =
+        fillRes.error ||
+        "Greenhouse email verification required — check Gmail config or enter code manually.";
+      await updateBidJobStatusApi(job.runFolder, job.filename, "filled", err);
+      return finish({ status: "filled", error: err });
+    }
+
     if (fillRes.submitted) {
-      status("Application submitted — removing job and resume files...");
-      try {
-        await deleteBidJobApi(job.runFolder, job.filename, job.pdfFilename);
-      } catch (cleanupErr) {
-        const msg =
-          cleanupErr instanceof Error ? cleanupErr.message : "Cleanup failed after submit";
-        await updateBidJobStatusApi(job.runFolder, job.filename, "submitted", msg).catch(() => {});
-        return finish({ status: "submitted", error: msg });
-      }
+      status("Submit succeeded.");
+      await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
+      return finish({ status: "submitted" });
+    }
+
+    if (
+      options.autoSubmit &&
+      job.platform === "greenhouse" &&
+      tab.id &&
+      (await waitForGreenhouseConfirmationInTab(tab.id, 8000))
+    ) {
+      status("Submit succeeded — confirmation page loaded.");
+      await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
       return finish({ status: "submitted" });
     }
 
@@ -1627,7 +1831,7 @@ export async function runSingleBidJob(options: {
     if (result.error) progress.lastError = result.error;
     const baseStatus =
       result.status === "submitted"
-        ? "Submitted — job and resume removed"
+        ? "Submit succeeded"
         : result.status === "filled"
           ? "Filled — review tab"
           : result.status === "failed"

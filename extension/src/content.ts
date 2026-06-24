@@ -53,6 +53,7 @@ type ContentMessage =
       pdfFilename?: string | null;
       autoSubmit?: boolean;
       fillMode?: "all" | "profile" | "answers";
+      profileId?: string;
       scanFields?: Array<{
         key: string;
         label: string;
@@ -117,6 +118,8 @@ type ContentResponse =
       submitted?: boolean;
       captchaRequired?: boolean;
       submitClicked?: boolean;
+      verificationRequired?: boolean;
+      error?: string;
       steps?: number;
       formReady?: boolean;
       greenhouseRemixEmbed?: boolean;
@@ -1057,6 +1060,7 @@ function registerMessageListener(): void {
           autoSubmit: msg.autoSubmit === true,
           skipNavigate: true,
           fillMode: msg.fillMode ?? "all",
+          profileId: typeof msg.profileId === "string" ? msg.profileId : undefined,
           scanFields: Array.isArray(msg.scanFields) ? msg.scanFields : undefined,
           greenhouseRemixEmbed: msg.greenhouseRemixEmbed === true,
           gptQuestionLabels: Array.isArray(msg.gptQuestionLabels) ? msg.gptQuestionLabels : undefined,
@@ -1080,6 +1084,8 @@ function registerMessageListener(): void {
           submitted: result.submitted,
           captchaRequired: result.captchaRequired,
           submitClicked: result.submitClicked,
+          verificationRequired: result.verificationRequired,
+          error: result.error,
         });
       } catch (err) {
         sendResponse({

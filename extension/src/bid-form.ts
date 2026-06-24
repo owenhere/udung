@@ -31,6 +31,7 @@ import {
   fillLeverBidForm,
 } from "./bid-lever";
 import { getBidPlatformStrategy, shouldFillFieldInAnswersPass } from "./bid-platform";
+import { maybeAutoSubmitBidApplication } from "./bid-submit";
 
 function isDeclineIntent(answer: string): boolean {
   return /decline|do not wish|don't wish|prefer not|choose not|wish to answer|wish to self/i.test(answer);
@@ -107,6 +108,7 @@ export interface BidFillResult {
   submitted: boolean;
   captchaRequired?: boolean;
   submitClicked?: boolean;
+  verificationRequired?: boolean;
   error?: string;
 }
 
@@ -784,46 +786,6 @@ function answerForField(
   );
 }
 
-function findSubmitButton(_platform: BidPlatform): HTMLButtonElement | HTMLInputElement | null {
-  return (
-    document.querySelector<HTMLButtonElement>("#submit_app, button[type='submit'], input[type='submit']") ||
-    document.querySelector<HTMLInputElement>("input[type='submit']")
-  );
-}
-
-function isApplicationSubmitted(): boolean {
-  const body = document.body.innerText || "";
-  if (/application (has been )?submitted|thanks for applying|thank you for applying/i.test(body)) {
-    return true;
-  }
-  if (document.querySelector(".application-confirmation, [data-qa='application-confirmation']")) {
-    return true;
-  }
-  return /thank|success|confirm/i.test(location.href);
-}
-
-async function submitApplicationForm(
-  platform: BidPlatform
-): Promise<{ submitted: boolean; captchaRequired?: boolean; submitClicked?: boolean }> {
-  if (isApplicationSubmitted()) return { submitted: true };
-
-  const submitBtn = findSubmitButton(platform);
-  if (!submitBtn) return { submitted: false };
-
-  submitBtn.scrollIntoView({ block: "center", behavior: "instant" });
-  await sleep(200);
-  submitBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  submitBtn.click();
-
-  await sleep(500);
-  if (isApplicationSubmitted()) {
-    return { submitted: true, submitClicked: true };
-  }
-
-  // Page often navigates after submit — return before the content script is torn down.
-  return { submitted: true, submitClicked: true };
-}
-
 export async function fillBidForm(params: {
   platform: BidPlatform;
   profileInfo: BidJobProfileInfo;
@@ -846,6 +808,7 @@ export async function fillBidForm(params: {
   }>;
   greenhouseRemixEmbed?: boolean;
   gptQuestionLabels?: string[];
+  profileId?: string;
   leverCardAnswers?: Record<string, string>;
   cardTemplates?: Record<string, Array<{ label: string; type: string; options?: string[] }>>;
 }): Promise<BidFillResult> {
@@ -863,6 +826,7 @@ export async function fillBidForm(params: {
     scanFields,
     greenhouseRemixEmbed,
     gptQuestionLabels,
+    profileId,
     leverCardAnswers,
     cardTemplates,
   } = params;
@@ -922,6 +886,7 @@ export async function fillBidForm(params: {
       fillMode,
       scanFields,
       gptQuestionLabels,
+      profileId,
     };
     if (isGreenhouseRemixEmbedForm() || greenhouseRemixEmbed === true) {
       return fillGreenhouseRemixBidForm(remixParams);
@@ -1093,13 +1058,17 @@ export async function fillBidForm(params: {
   let submitted = false;
   let captchaRequired = false;
   let submitClicked = false;
-  if (autoSubmit && unanswered.length === 0 && fillMode !== "profile") {
-    await sleep(3000);
-    const submitResult = await submitApplicationForm(platform);
-    submitted = submitResult.submitted;
-    captchaRequired = submitResult.captchaRequired === true;
-    submitClicked = submitResult.submitClicked === true;
-  }
+  const autoResult = await maybeAutoSubmitBidApplication({
+    platform,
+    autoSubmit,
+    unanswered,
+    fillMode,
+    profileEmail: profileInfo.email,
+    profileId,
+  });
+  submitted = autoResult.submitted;
+  captchaRequired = autoResult.captchaRequired === true;
+  submitClicked = autoResult.submitClicked === true;
 
   return {
     ok: true,

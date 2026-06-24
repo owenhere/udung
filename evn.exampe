@@ -17,3 +17,9 @@ EXTENSION_STORAGE_DIR=data/job-json
 GOOGLE_SHEET_ID=1bOyP6cc_0buNRkzrYvQw7sxjD192pnJ3nmDNzEG4Vhg
 # Path to service account JSON file (relative to project root or absolute)
 GOOGLE_APPLICATION_CREDENTIALS=./keys/service-account-key.json
+
+
+GMAIL_OAUTH_CLIENT_ID=your-google-client-id
+GMAIL_OAUTH_CLIENT_SECRET=your-google-client-secret
+# Must match Google Cloud OAuth client → Authorized redirect URIs exactly:
+# GMAIL_OAUTH_REDIRECT_URI=http://localhost:3000/api/auth/gmail/callback

@@ -14,6 +14,7 @@ import {
   isWorkAuthorizationQuestionLabel,
   normalizeQuestionKey,
 } from "./chatgpt-parse";
+import { findBidSubmitButton, maybeAutoSubmitBidApplication } from "./bid-submit";
 
 /** Ashby bid policy — update here when changing Ashby auto-apply behavior. */
 export const ASHBY_BID_STRATEGY = {
@@ -745,16 +746,8 @@ function collectAshbyFieldsFallback(metaMap: Map<string, AshbyFieldMeta>): BidFo
 }
 
 export function findAshbySubmitButton(): HTMLButtonElement | null {
-  const direct =
-    document.querySelector<HTMLButtonElement>("button.ashby-application-form-submit-button") ||
-    document.querySelector<HTMLButtonElement>("[class*='application-form-submit-button']");
-  if (direct) return direct;
-
-  for (const btn of document.querySelectorAll<HTMLButtonElement>("button")) {
-    const text = (btn.textContent || "").trim();
-    if (/^submit application$/i.test(text) || /^submit$/i.test(text)) return btn;
-  }
-  return null;
+  const btn = findBidSubmitButton("ashby");
+  return btn instanceof HTMLButtonElement ? btn : null;
 }
 
 export function setAshbyBooleanFromAnswer(block: HTMLElement, answer: string): boolean {
@@ -1854,31 +1847,6 @@ function pushAshbyUnanswered(
   unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
 }
 
-function isAshbyApplicationSubmitted(): boolean {
-  const body = document.body.innerText || "";
-  if (/application (has been )?submitted|thanks for applying|thank you for applying/i.test(body)) {
-    return true;
-  }
-  return /thank|success|confirm/i.test(location.href);
-}
-
-async function submitAshbyApplication(): Promise<{ submitted: boolean; submitClicked?: boolean }> {
-  if (isAshbyApplicationSubmitted()) return { submitted: true };
-
-  const submitBtn =
-    findAshbySubmitButton() ||
-    document.querySelector<HTMLButtonElement>("button[type='submit']") ||
-    document.querySelector<HTMLInputElement>("input[type='submit']");
-  if (!submitBtn) return { submitted: false };
-
-  submitBtn.scrollIntoView({ block: "center", behavior: "instant" });
-  await sleep(200);
-  submitBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  submitBtn.click();
-  await sleep(500);
-  return { submitted: isAshbyApplicationSubmitted() || true, submitClicked: true };
-}
-
 async function retryAshbyAnswerFields(
   fields: BidFormField[],
   answers: Record<string, string>,
@@ -2129,12 +2097,14 @@ export async function fillAshbyBidForm(params: {
 
   let submitted = false;
   let submitClicked = false;
-  if (autoSubmit && unanswered.length === 0 && fillMode !== "profile") {
-    await sleep(3000);
-    const result = await submitAshbyApplication();
-    submitted = result.submitted;
-    submitClicked = result.submitClicked === true;
-  }
+  const autoResult = await maybeAutoSubmitBidApplication({
+    platform: "ashby",
+    autoSubmit,
+    unanswered,
+    fillMode,
+  });
+  submitted = autoResult.submitted;
+  submitClicked = autoResult.submitClicked === true;
 
   return {
     ok: true,

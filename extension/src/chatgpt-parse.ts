@@ -863,6 +863,16 @@ export function findVisaSponsorshipAnswer(answers: Record<string, string>): stri
   return undefined;
 }
 
+/** True for LinkedIn URL / profile fields (Greenhouse, Lever, etc.). */
+export function isLinkedInProfileLabel(label: string): boolean {
+  const key = (label || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\u200B-\u200D\uFEFF]/g, "");
+  if (!key.includes("linkedin")) return false;
+  return key.length < 60;
+}
+
 /** True when the label is a standard profile/contact field — not an application question that mentions phone/email. */
 export function isDirectProfileFieldLabel(label: string): boolean {
   const key = (label || "")
@@ -906,7 +916,6 @@ export function isDirectProfileFieldLabel(label: string): boolean {
     );
   }
 
-  if (key.includes("linkedin")) return key.length < 40;
   if (key.includes("resume") || key.includes("cv") || key.includes("curriculum") || key.includes("attachment")) {
     return true;
   }

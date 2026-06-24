@@ -10,6 +10,7 @@ import {
   normalizeQuestionKey,
   questionLabelForMatch,
 } from "./chatgpt-parse";
+import { maybeAutoSubmitBidApplication } from "./bid-submit";
 
 /** Rippling bid policy — update here when changing Rippling auto-apply behavior. */
 export const RIPPLING_BID_STRATEGY = {
@@ -1959,33 +1960,6 @@ function reconcileRipplingUnanswered(
   return stillOpen;
 }
 
-function findRipplingSubmitButton(): HTMLElement | null {
-  for (const btn of document.querySelectorAll<HTMLElement>("button")) {
-    const text = (btn.textContent || "").replace(/\s+/g, " ").trim();
-    if (text === "Apply" && btn.getAttribute("data-testid") !== "Apply now") return btn;
-  }
-  return document.querySelector<HTMLElement>('[data-testid="Apply"]');
-}
-
-function isRipplingApplicationSubmitted(): boolean {
-  const body = document.body.innerText || "";
-  return /application (has been )?submitted|thanks for applying|thank you for applying/i.test(body);
-}
-
-async function submitRipplingApplication(): Promise<{
-  submitted: boolean;
-  submitClicked?: boolean;
-}> {
-  if (isRipplingApplicationSubmitted()) return { submitted: true };
-  const submitBtn = findRipplingSubmitButton();
-  if (!submitBtn) return { submitted: false };
-  submitBtn.scrollIntoView({ block: "center", behavior: "instant" });
-  await sleep(200);
-  submitBtn.click();
-  await sleep(800);
-  return { submitted: isRipplingApplicationSubmitted() || true, submitClicked: true };
-}
-
 async function retryRipplingAnswerFields(
   fields: BidFormField[],
   answers: Record<string, string>,
@@ -2213,12 +2187,14 @@ export async function fillRipplingBidForm(params: {
 
   let submitted = false;
   let submitClicked = false;
-  if (autoSubmit && reconciledUnanswered.length === 0) {
-    await sleep(1500);
-    const result = await submitRipplingApplication();
-    submitted = result.submitted;
-    submitClicked = result.submitClicked === true;
-  }
+  const autoResult = await maybeAutoSubmitBidApplication({
+    platform: "rippling",
+    autoSubmit,
+    unanswered: reconciledUnanswered,
+    fillMode,
+  });
+  submitted = autoResult.submitted;
+  submitClicked = autoResult.submitClicked === true;
 
   return {
     ok: true,

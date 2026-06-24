@@ -30,6 +30,7 @@ export function isConnectionError(err: unknown): boolean {
     msg.includes("Could not establish connection") ||
     msg.includes("The message port closed") ||
     msg.includes("message channel closed") ||
+    msg.includes("back/forward cache") ||
     msg.includes("asynchronous response")
   );
 }
