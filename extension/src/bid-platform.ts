@@ -4,6 +4,7 @@ import { ASHBY_BID_STRATEGY } from "./bid-ashby";
 import { GREENHOUSE_BID_STRATEGY } from "./bid-greenhouse";
 import { LEVER_BID_STRATEGY } from "./bid-lever";
 import { RIPPLING_BID_STRATEGY } from "./bid-rippling";
+import { JOBDIVA_BID_STRATEGY } from "./bid-jobdiva";
 import { WORKABLE_BID_STRATEGY } from "./bid-workable";
 
 /** Detect ATS platform from job URL (extension-side). Keep in sync with lib/bid-jobs.ts */
@@ -17,6 +18,7 @@ export function detectPlatformFromUrl(url: string): BidPlatform {
   if (/workable\.com/.test(u)) return "workable";
   if (/pinpointhq\.com/.test(u)) return "pinpoint";
   if (/hirebridge\.com/.test(u)) return "hirebridge";
+  if (/jobdiva\.com/.test(u)) return "jobdiva";
   if (/adp\.com/.test(u)) return "adp";
   if (/paycomonline\.net/.test(u)) return "paycom";
   return "generic";
@@ -34,6 +36,7 @@ const STRATEGIES: Record<string, BidPlatformStrategy> = {
   greenhouse: GREENHOUSE_BID_STRATEGY,
   rippling: RIPPLING_BID_STRATEGY,
   workable: WORKABLE_BID_STRATEGY,
+  jobdiva: JOBDIVA_BID_STRATEGY,
 };
 
 const DEFAULT_STRATEGY: BidPlatformStrategy = {

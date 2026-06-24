@@ -100,6 +100,9 @@ function getBidPlatformStrategy(platform: BidPlatform): {
   if (platform === "workable") {
     return { fillScope: "required_only", gptScope: "all_required" };
   }
+  if (platform === "jobdiva") {
+    return { fillScope: "required_only", gptScope: "all_required" };
+  }
   return { fillScope: "required_only", gptScope: "required_only" };
 }
 
@@ -435,6 +438,13 @@ function shouldResolveField(
       if (/^(firstname|lastname|name|email|phone|address)$/i.test(bareKey)) return false;
       return field.required === true;
     }
+    if (platform === "jobdiva") {
+      if (/^(jobdiva-firstname|jobdiva-lastname|jobdiva-email|jobdiva-phone|jobdiva-resume)$/i.test(field.key)) {
+        return false;
+      }
+      if (isDirectProfileFieldLabel(field.label)) return false;
+      return field.required === true;
+    }
     if (platform === "greenhouse" && opts?.greenhouseRemixEmbed) {
       const bareKey = field.key.replace(/^gh-/, "");
       if (/^(first_name|last_name|preferred_name|email|phone|country|resume|resume_text)$/i.test(bareKey)) {
@@ -454,6 +464,7 @@ function shouldResolveField(
   }
   if (platform === "ashby" && isAshbyLocationLabel(field.label)) return false;
   if (platform === "workable") return field.required === true;
+  if (platform === "jobdiva") return field.required === true;
   const scope = gptScopeForPlatform(platform);
   if (scope === "all_non_profile") return true;
   if (!field.required) return false;

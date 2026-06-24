@@ -1,4 +1,5 @@
 import type { BidPlatform } from "./bid-api";
+import { isJobdivaApplicationSubmitted } from "./bid-jobdiva";
 import { fetchGreenhouseVerificationCodeFromBackground } from "./bid-verification-proxy";
 import {
   isGreenhouseEmailVerificationVisible,
@@ -45,6 +46,8 @@ export function isBidSubmitConfirmationUrl(platform: BidPlatform, url?: string):
       return /\/thanks\b|confirmation|application-submitted|successfully-applied/i.test(lower);
     case "rippling":
       return /\/success\b|confirmation|thank|submitted|\/applied\b/i.test(lower);
+    case "jobdiva":
+      return /quick-apply-success/i.test(lower);
     case "workday":
       return /confirmation|success|completed|submitted/i.test(lower);
     default:
@@ -101,12 +104,13 @@ function isAshbyApplicationSubmitted(): boolean {
 export function isBidApplicationSubmitted(platform?: BidPlatform): boolean {
   if (isGreenhouseSubmitConfirmationUrl()) return true;
   if (platform && isBidSubmitConfirmationUrl(platform, location.href)) return true;
+  if (platform === "jobdiva" && isJobdivaApplicationSubmitted()) return true;
   if (!platform || platform === "ashby") {
     if (isAshbyApplicationSubmitted()) return true;
   }
   const body = document.body.innerText || "";
   if (
-    /application (has been )?submitted|thanks for applying|thank you for applying|we received your application|successfully applied|application received|your application was successfully submitted/i.test(
+    /application (has been )?submitted|thanks for applying|thank you for applying|we received your application|successfully applied|application received|your application was successfully submitted|you'?ve applied.*good luck/i.test(
       body
     )
   ) {
@@ -155,6 +159,16 @@ export function findBidSubmitButton(platform: BidPlatform): HTMLElement | null {
         if (text === "Apply" && btn.getAttribute("data-testid") !== "Apply now") return btn;
       }
       return document.querySelector<HTMLElement>('[data-testid="Apply"]');
+    case "jobdiva": {
+      const root = document.getElementById("quickApplyModal");
+      if (root) {
+        for (const btn of root.querySelectorAll<HTMLButtonElement>("button")) {
+          const text = buttonText(btn);
+          if (/^submit/i.test(text) && !btn.disabled) return btn;
+        }
+      }
+      return findButtonByText([/^submit application$/i, /^submit$/i]);
+    }
     case "workday":
       return (
         document.querySelector<HTMLElement>('[data-automation-id="submitButton"]') ||

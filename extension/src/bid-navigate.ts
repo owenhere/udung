@@ -1,5 +1,6 @@
 import type { BidPlatform } from "./bid-api";
 import { collectFormFields } from "./bid-form";
+import { prepareJobdivaApplyPage } from "./bid-jobdiva";
 import { prepareRipplingApplyPage } from "./bid-rippling";
 import { prepareWorkableApplyPage } from "./bid-workable";
 
@@ -77,6 +78,11 @@ function scoreApplyCandidate(el: Element, platform: BidPlatform): number {
     if (text === "apply") score += 10;
     if (href.includes("/apply")) score += 10;
   }
+  if (platform === "jobdiva") {
+    if (text === "apply now") score += 15;
+    if (/\bapply now\b/i.test(text)) score += 12;
+    if (text === "quick apply") score += 14;
+  }
 
   if (text.includes("save job") || text.includes("share") || text.includes("linkedin")) score -= 8;
   if (text.includes("sign in") || text.includes("log in")) score -= 4;
@@ -146,6 +152,16 @@ export async function prepareBidPage(platform: BidPlatform): Promise<PrepareBidP
 
   if (platform === "workable") {
     const prep = await prepareWorkableApplyPage();
+    return {
+      ok: prep.ok,
+      steps: prep.steps,
+      formReady: prep.ok,
+      error: prep.error,
+    };
+  }
+
+  if (platform === "jobdiva") {
+    const prep = await prepareJobdivaApplyPage();
     return {
       ok: prep.ok,
       steps: prep.steps,

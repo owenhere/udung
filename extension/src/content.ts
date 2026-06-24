@@ -9,6 +9,7 @@ import { isGreenhouseRemixEmbedForm } from "./bid-greenhouse-remix";
 import { exportLeverCardTemplatesFromDom, filterLeverScanFields } from "./bid-lever";
 import { filterRipplingScanFields } from "./bid-rippling";
 import { filterWorkableScanFields, collectWorkableApiScanFields, collectWorkableFormFieldsAsync } from "./bid-workable";
+import { filterJobdivaScanFields } from "./bid-jobdiva";
 import { prepareBidPage } from "./bid-navigate";
 import { isBidApplicationSubmitted } from "./bid-submit";
 import type { BidJobProfileInfo, BidPlatform } from "./bid-api";
@@ -943,6 +944,8 @@ function registerMessageListener(): void {
                   ? filterRipplingScanFields(scanned)
                   : platform === "workable"
                     ? filterWorkableScanFields(scanned)
+                    : platform === "jobdiva"
+                      ? filterJobdivaScanFields(scanned)
                     : strategy.gptScope === "required_only"
                     ? scanned.filter((field) => field.required || field.type === "file")
                     : scanned;

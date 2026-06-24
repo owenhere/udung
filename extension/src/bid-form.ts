@@ -26,6 +26,11 @@ import {
   fillWorkableBidForm,
 } from "./bid-workable";
 import {
+  collectJobdivaFormFields,
+  collectJobdivaFormFieldsAsync,
+  fillJobdivaBidForm,
+} from "./bid-jobdiva";
+import {
   collectLeverFormFields,
   collectLeverFormFieldsAsync,
   fillLeverBidForm,
@@ -693,6 +698,7 @@ export function collectFormFields(platform: BidPlatform): BidFormField[] {
   if (platform === "greenhouse") return collectGreenhouseFormFields();
   if (platform === "rippling") return collectRipplingFormFields();
   if (platform === "workable") return collectWorkableFormFields();
+  if (platform === "jobdiva") return collectJobdivaFormFields();
   return dedupeFormFields(consolidateChoiceFields(collectGenericFields()));
 }
 
@@ -702,6 +708,7 @@ export async function collectFormFieldsAsync(platform: BidPlatform): Promise<Bid
   if (platform === "greenhouse") return collectGreenhouseFormFieldsAsync();
   if (platform === "rippling") return collectRipplingFormFieldsAsync();
   if (platform === "workable") return collectWorkableFormFieldsAsync();
+  if (platform === "jobdiva") return collectJobdivaFormFieldsAsync();
   const fields = collectFormFields(platform);
   for (const field of fields) {
     if (field.customSelect && field.element) {
@@ -918,6 +925,18 @@ export async function fillBidForm(params: {
       pdfBytes,
       pdfFilename,
       coverLetterDocxBytes,
+      autoSubmit,
+      skipNavigate,
+      fillMode,
+      scanFields,
+    });
+  }
+
+  if (platform === "jobdiva") {
+    return fillJobdivaBidForm({
+      profileInfo,
+      answers,
+      pdfBytes,
       autoSubmit,
       skipNavigate,
       fillMode,

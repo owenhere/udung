@@ -24,6 +24,7 @@ export type BidPlatform =
   | "workable"
   | "pinpoint"
   | "hirebridge"
+  | "jobdiva"
   | "adp"
   | "paycom"
   | "generic";
@@ -34,6 +35,7 @@ export const AUTO_BID_PLATFORMS: BidPlatform[] = [
   "ashby",
   "rippling",
   "workable",
+  "jobdiva",
 ];
 
 export interface BidJobProfileInfo {
@@ -116,6 +118,7 @@ export function detectBidPlatform(url: string): BidPlatform {
   if (/workable\.com/.test(u)) return "workable";
   if (/pinpointhq\.com/.test(u)) return "pinpoint";
   if (/hirebridge\.com/.test(u)) return "hirebridge";
+  if (/jobdiva\.com/.test(u)) return "jobdiva";
   if (/adp\.com/.test(u)) return "adp";
   if (/paycomonline\.net/.test(u)) return "paycom";
   return "generic";
