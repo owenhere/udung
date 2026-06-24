@@ -453,7 +453,7 @@ export function isStableFieldId(key: string): boolean {
   if (k === "name" || k === "email" || k === "phone" || k === "location" || k === "org") {
     return true;
   }
-  return k.startsWith("cards[") || k.startsWith("urls[");
+  return k.startsWith("cards[") || k.startsWith("urls[") || /^question_\d+$/i.test(k);
 }
 
 function matchPendingInputNameByQuestion(
@@ -873,6 +873,14 @@ export function isLinkedInProfileLabel(label: string): boolean {
   return key.length < 60;
 }
 
+/** Application questions that mention someone else's name — not the candidate profile. */
+export function isReferrerOrThirdPartyNameLabel(label: string): boolean {
+  const key = normalizeQuestionKey(label);
+  return /referred|referrer|reference|who referred|their (first and )?last name|employee.{0,40}name/.test(
+    key
+  );
+}
+
 /** True when the label is a standard profile/contact field — not an application question that mentions phone/email. */
 export function isDirectProfileFieldLabel(label: string): boolean {
   const key = (label || "")
@@ -880,6 +888,8 @@ export function isDirectProfileFieldLabel(label: string): boolean {
     .toLowerCase()
     .replace(/[\u200B-\u200D\uFEFF]/g, "");
   if (!key) return false;
+
+  if (isReferrerOrThirdPartyNameLabel(label)) return false;
 
   if (
     key.includes("?") &&
@@ -893,6 +903,8 @@ export function isDirectProfileFieldLabel(label: string): boolean {
     return false;
   }
 
+  const isApplicationQuestion = key.includes("?");
+
   if (
     key.includes("full name") ||
     key === "name" ||
@@ -901,6 +913,9 @@ export function isDirectProfileFieldLabel(label: string): boolean {
     key.includes("first name") ||
     key.includes("last name")
   ) {
+    if (isApplicationQuestion) {
+      return /\byour (first|last) name\b|^(first|last) name\b/i.test(key);
+    }
     return true;
   }
 
@@ -916,8 +931,14 @@ export function isDirectProfileFieldLabel(label: string): boolean {
     );
   }
 
-  if (key.includes("resume") || key.includes("cv") || key.includes("curriculum") || key.includes("attachment")) {
+  if (key === "country" || /^country\b/.test(key)) {
     return true;
+  }
+
+  if (key.includes("resume") || key.includes("cv") || key.includes("curriculum") || key.includes("attachment")) {
+    // "How many years… on your resume?" is not the resume upload field.
+    if (isApplicationQuestion) return false;
+    return key.length < 50 || /^(resume|cv)\b|upload|attach/i.test(key);
   }
 
   return false;

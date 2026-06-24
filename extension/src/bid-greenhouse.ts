@@ -29,7 +29,11 @@ export function greenhouseShouldSendToGpt(field: { type: string; required?: bool
 
 export function filterGreenhouseScanFields(fields: BidFormField[]): BidFormField[] {
   return fields
-    .filter((field) => field.required || field.type === "file")
+    .filter((field) => {
+      const bareKey = field.key.replace(/^gh-/, "");
+      if (isGreenhouseCustomQuestionKey(bareKey)) return true;
+      return field.required || field.type === "file";
+    })
     .map((field) => {
       const sanitized = sanitizeGreenhouseFieldOptions(field, field.options);
       if (sanitized === field.options) return field;
@@ -806,6 +810,7 @@ export const GREENHOUSE_PROFILE_FIELD_NAMES = new Set([
   "preferred_name",
   "email",
   "phone",
+  "country",
   "resume",
   "resume_text",
 ]);
@@ -820,39 +825,27 @@ export function isGreenhouseCustomQuestionKey(keyOrId: string): boolean {
 }
 
 function getGreenhouseRemixLoaderData(): Record<string, unknown> | undefined {
-  return (
-    parseGreenhouseRemixContextFromDom()?.state?.loaderData ??
-    (
-      window as unknown as {
-        __remixContext?: { state?: { loaderData?: Record<string, unknown> } };
-      }
-    ).__remixContext?.state?.loaderData
-  );
+  // Read loader JSON from inline <script> text only — never inject scripts (Greenhouse CSP blocks that).
+  return parseGreenhouseRemixContextFromDom()?.state?.loaderData;
 }
 
-function getGreenhouseRemixJobPosts(): Array<{
+type GreenhouseRemixJobPost = {
   questions?: GreenhouseRemixQuestion[];
   eeoc_sections?: Array<{ questions?: GreenhouseRemixQuestion[] }>;
   demographic_questions?: { questions?: GreenhouseRemixDemographicQuestion[] };
-}> {
+};
+
+function getGreenhouseRemixJobPosts(): GreenhouseRemixJobPost[] {
   const loaderData = getGreenhouseRemixLoaderData();
   if (!loaderData) return [];
 
-  const posts: Array<{
-    questions?: GreenhouseRemixQuestion[];
-    eeoc_sections?: Array<{ questions?: GreenhouseRemixQuestion[] }>;
-    demographic_questions?: { questions?: GreenhouseRemixDemographicQuestion[] };
-  }> = [];
+  const posts: GreenhouseRemixJobPost[] = [];
 
   for (const data of Object.values(loaderData)) {
     if (!data || typeof data !== "object" || !("jobPost" in data)) continue;
-    posts.push(
-      data as {
-        questions?: GreenhouseRemixQuestion[];
-        eeoc_sections?: Array<{ questions?: GreenhouseRemixQuestion[] }>;
-        demographic_questions?: { questions?: GreenhouseRemixDemographicQuestion[] };
-      }
-    );
+    const jobPost = (data as { jobPost?: unknown }).jobPost;
+    if (!jobPost || typeof jobPost !== "object") continue;
+    posts.push(jobPost as GreenhouseRemixJobPost);
   }
   return posts;
 }
@@ -985,6 +978,7 @@ function applyGreenhouseRemixQuestionToField(
 
   if (question.required) field.required = true;
   if (mapped.type === "select") field.type = "select";
+  else if (mapped.type === "textarea") field.type = "textarea";
   if (mapped.customSelect) field.customSelect = true;
   if (mapped.choiceMode) field.choiceMode = mapped.choiceMode;
   if (options?.length) field.options = options;
@@ -1249,7 +1243,31 @@ function supplementGreenhouseFieldsFromRemix(fields: BidFormField[]): BidFormFie
     }
   }
 
+  const expectedIds = greenhouseRemixRequiredCustomFieldNames();
+  const foundIds = result
+    .map((field) => field.key.replace(/^gh-/, ""))
+    .filter((key) => isGreenhouseCustomQuestionKey(key));
+  if (expectedIds.length > 0) {
+    ghLog("remix custom questions", {
+      loaderCount: expectedIds.length,
+      scanCount: foundIds.length,
+      missing: expectedIds.filter((id) => !foundIds.includes(id)),
+    });
+  }
+
   return result;
+}
+
+function scrollGreenhouseApplicationFormForScan(): void {
+  const form = greenhouseApplicationForm();
+  if (!form) return;
+  try {
+    form.querySelector(".field-wrapper:last-of-type")?.scrollIntoView({ block: "center" });
+    form.scrollIntoView({ block: "end" });
+    window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" });
+  } catch {
+    /* ignore */
+  }
 }
 
 let cachedRemixSelectOptions: Map<string, string[]> | null = null;
@@ -1324,14 +1342,7 @@ function extractGreenhouseRemixSelectOptions(): Map<string, string[]> {
       return map;
     }
 
-    for (const data of Object.values(loaderData)) {
-      if (!data || typeof data !== "object" || !("jobPost" in data)) continue;
-      const jobPost = data as {
-        questions?: GreenhouseRemixQuestion[];
-        eeoc_sections?: Array<{ questions?: GreenhouseRemixQuestion[] }>;
-        demographic_questions?: { questions?: GreenhouseRemixDemographicQuestion[] };
-      };
-
+    for (const jobPost of getGreenhouseRemixJobPosts()) {
       for (const question of jobPost.questions ?? []) {
         for (const { name, labels } of extractGreenhouseRemixFieldOptions(question.fields)) {
           storeGreenhouseRemixOptions(map, name, labels);
@@ -2768,6 +2779,7 @@ export async function collectGreenhouseFormFieldsAsync(options?: {
   loadSelectOptions?: boolean;
 }): Promise<BidFormField[]> {
   await waitForGreenhouseApplicationReady();
+  if (getGreenhouseRemixLoaderData()) scrollGreenhouseApplicationFormForScan();
   const fields = sortGreenhouseFieldsDocumentOrder(collectGreenhouseFormFields());
   if (options?.loadSelectOptions === false) return fields;
 
@@ -3098,8 +3110,27 @@ function resolveSelectOptionText(desired: string, options: string[]): string | n
     const num = parseInt(numMatch[1], 10);
     const exactNum = options.find((o) => normalizeText(o) === String(num) || o.trim() === String(num));
     if (exactNum) return exactNum;
+    for (const opt of options) {
+      const range = opt.trim().match(/^(\d+)\s*-\s*(\d+)$/);
+      if (range) {
+        const lo = parseInt(range[1], 10);
+        const hi = parseInt(range[2], 10);
+        if (num >= lo && num <= hi) return opt;
+      }
+    }
     const plusOpt = options.find((o) => /^\d+\+$/.test(o.trim()));
     if (plusOpt && num >= parseInt(plusOpt, 10)) return plusOpt;
+  }
+
+  for (const opt of options) {
+    const range = opt.trim().match(/^(\d+)\s*-\s*(\d+)$/);
+    if (!range) continue;
+    const lo = parseInt(range[1], 10);
+    const hi = parseInt(range[2], 10);
+    const desiredRange = target.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (desiredRange && lo === parseInt(desiredRange[1], 10) && hi === parseInt(desiredRange[2], 10)) {
+      return opt;
+    }
   }
 
   const sorted = [...options].sort((a, b) => b.trim().length - a.trim().length);

@@ -1,4 +1,4 @@
-import { normalizeQuestionKey } from "./chatgpt-parse";
+import { isReferrerOrThirdPartyNameLabel, normalizeQuestionKey } from "./chatgpt-parse";
 
 export type AnswerBankCategory = "personal" | "technical" | "other";
 
@@ -77,8 +77,13 @@ export function profileFieldAnswerFromInfo(
 ): string | null {
   const key = normalizeQuestionKey(label);
   const name = info.name?.trim() ?? "";
-  if (key.includes("first name") && name) return name.split(/\s+/)[0] ?? name;
+  if (isReferrerOrThirdPartyNameLabel(label)) return null;
+  if (key.includes("first name") && name) {
+    if (label.includes("?") && !/\byour first name\b/i.test(key)) return null;
+    return name.split(/\s+/)[0] ?? name;
+  }
   if (key.includes("last name") && name) {
+    if (label.includes("?") && !/\byour last name\b/i.test(key)) return null;
     const parts = name.split(/\s+/);
     return parts.length > 1 ? parts.slice(1).join(" ") : name;
   }
@@ -188,6 +193,34 @@ export function profileChoiceIntent(
   return profileTextAnswerFromJob(label, profile);
 }
 
+function isYesNoOptionSet(options?: string[]): boolean {
+  if (!options?.length) return false;
+  const hasYes = options.some((o) => /^yes$/i.test(o.trim()));
+  const hasNo = options.some((o) => /^no$/i.test(o.trim()));
+  return hasYes && hasNo && options.length <= 8;
+}
+
+/** Map a numeric years answer (e.g. "7", "8 years") to Greenhouse bucket options like `6-8` or `8+`. */
+export function matchExperienceYearsBucket(answer: string, options: string[]): string | null {
+  const m = answer.trim().match(/(\d+)\s*\+?/);
+  if (!m) return null;
+  const years = parseInt(m[1], 10);
+  if (!Number.isFinite(years)) return null;
+
+  for (const opt of options) {
+    const t = opt.trim();
+    const plus = t.match(/^(\d+)\+$/);
+    if (plus && years >= parseInt(plus[1], 10)) return opt;
+    const range = t.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (range) {
+      const lo = parseInt(range[1], 10);
+      const hi = parseInt(range[2], 10);
+      if (years >= lo && years <= hi) return opt;
+    }
+  }
+  return null;
+}
+
 /** Map freeform GPT/profile text to Yes/No (or other) choice options. */
 export function mapFreeformAnswerToChoiceOptions(
   label: string,
@@ -207,6 +240,8 @@ export function mapFreeformAnswerToChoiceOptions(
       (option) => option.trim().toLowerCase() === raw.toLowerCase()
     );
     if (caseInsensitive) return caseInsensitive;
+    const bucket = matchExperienceYearsBucket(raw, options);
+    if (bucket) return bucket;
   }
 
   if (/decline|do not wish|don't wish|prefer not to (answer|say|respond)|choose not to/i.test(raw)) {
@@ -260,9 +295,14 @@ export function mapFreeformAnswerToChoiceOptions(
     if (impliesNotAuthorized && !impliesAuthorized) return pickNo();
   }
 
-  if (key.includes("years") && key.includes("experience")) {
-    if (/\d+\+?\s*years|\byes\b/i.test(text)) return pickYes();
-    if (/\bno\b/i.test(text)) return pickNo();
+  if (key.includes("years") && key.includes("experience") && options?.length) {
+    const bucket = matchExperienceYearsBucket(raw, options);
+    if (bucket) return bucket;
+    if (isYesNoOptionSet(options)) {
+      if (/\d+\+?\s*years|\byes\b/i.test(text)) return pickYes();
+      if (/\bno\b/i.test(text)) return pickNo();
+    }
+    return null;
   }
 
   return null;

@@ -72,6 +72,7 @@ import {
   isGreenhouseHispanicEthnicityNoAnswer,
   isGreenhouseRaceFieldLabel,
 } from "./bid-greenhouse-eeoc";
+import { isGreenhouseCustomQuestionKey } from "./bid-greenhouse";
 import {
   buildCoverLetterDocx,
   extractCoverLetterTextFromAnswers,
@@ -374,8 +375,13 @@ function isGreenhouseRemixEmbedUrl(url: string): boolean {
   }
 }
 
-function isGreenhouseCustomQuestionKey(keyOrId: string): boolean {
-  return /^question_/i.test(keyOrId.replace(/^gh-/, ""));
+function greenhouseRemixGptKeyForField(field: { key: string }): string | undefined {
+  const bareKey = field.key.replace(/^gh-/, "");
+  return isGreenhouseCustomQuestionKey(bareKey) ? bareKey : undefined;
+}
+
+function useStableIdGptBatch(platform: BidPlatform, greenhouseRemixEmbed?: boolean): boolean {
+  return platform === "lever" || (platform === "greenhouse" && greenhouseRemixEmbed === true);
 }
 
 function shouldResolveField(
@@ -391,6 +397,10 @@ function shouldResolveField(
   opts?: { greenhouseRemixEmbed?: boolean }
 ): boolean {
   if (field.type === "file") return false;
+  if (platform === "greenhouse") {
+    const bareKey = field.key.replace(/^gh-/, "");
+    if (isGreenhouseCustomQuestionKey(bareKey)) return field.required !== false;
+  }
   // Required LinkedIn URL fields go to GPT (profile JSON often has no linkedin).
   if (isLinkedInProfileLabel(field.label)) {
     return field.required === true;
@@ -411,12 +421,13 @@ function shouldResolveField(
       return field.required === true;
     }
     if (platform === "greenhouse" && opts?.greenhouseRemixEmbed) {
-      if (!field.required) return false;
-      if (isDirectProfileFieldLabel(field.label)) return false;
       const bareKey = field.key.replace(/^gh-/, "");
-      if (/^(first_name|last_name|preferred_name|email|phone|resume|resume_text)$/i.test(bareKey)) {
+      if (/^(first_name|last_name|preferred_name|email|phone|country|resume|resume_text)$/i.test(bareKey)) {
         return false;
       }
+      if (isDirectProfileFieldLabel(field.label)) return false;
+      if (isGreenhouseCustomQuestionKey(bareKey)) return true;
+      if (!field.required) return false;
       return true;
     }
     return field.required === true;
@@ -432,11 +443,13 @@ function shouldResolveField(
   if (!field.required) return false;
   // Remix embed: GPT for application questions only — profile fields filled from profile pass.
   if (platform === "greenhouse" && opts?.greenhouseRemixEmbed) {
-    if (isDirectProfileFieldLabel(field.label)) return false;
     const bareKey = field.key.replace(/^gh-/, "");
-    if (/^(first_name|last_name|preferred_name|email|phone|resume|resume_text)$/i.test(bareKey)) {
+    if (/^(first_name|last_name|preferred_name|email|phone|country|resume|resume_text)$/i.test(bareKey)) {
       return false;
     }
+    if (isDirectProfileFieldLabel(field.label)) return false;
+    if (isGreenhouseCustomQuestionKey(bareKey)) return true;
+    if (!field.required) return false;
     return true;
   }
   // Standard name/email/phone/resume fields — filled from profile, not GPT.
@@ -457,21 +470,79 @@ function shouldResolveField(
 }
 
 function dedupeScanFields<
-  T extends { label: string; key: string; options?: string[]; inputName?: string }
+  T extends { label: string; key: string; options?: string[]; required?: boolean; inputName?: string }
 >(fields: T[]): T[] {
   const byKey = new Map<string, T>();
   for (const field of fields) {
     const existing = byKey.get(field.key);
-    if (!existing || (field.options?.length ?? 0) > (existing.options?.length ?? 0)) {
+    if (!existing) {
       byKey.set(field.key, field);
+      continue;
+    }
+    if ((field.options?.length ?? 0) > (existing.options?.length ?? 0)) {
+      byKey.set(field.key, { ...existing, ...field, options: field.options });
+    } else if (field.required && !existing.required) {
+      byKey.set(field.key, { ...existing, required: true });
     }
   }
   return Array.from(byKey.values());
 }
 
+function greenhouseCustomScanFields<
+  T extends { key: string; label: string; required?: boolean; options?: string[] }
+>(fields: T[]): T[] {
+  return fields.filter((field) => isGreenhouseCustomQuestionKey(field.key.replace(/^gh-/, "")));
+}
+
+function logGreenhouseGptPipeline<
+  T extends { key: string; label: string; required?: boolean; options?: string[] }
+>(stage: string, fields: T[], extra?: Record<string, unknown>): void {
+  const custom = greenhouseCustomScanFields(fields);
+  console.log(`[Udung BG] greenhouse GPT pipeline — ${stage}`, {
+    totalFields: fields.length,
+    customQuestionCount: custom.length,
+    customQuestions: custom.map((field) => ({
+      key: field.key,
+      required: field.required,
+      optionCount: field.options?.length ?? 0,
+      label: field.label.slice(0, 72),
+    })),
+    ...extra,
+  });
+}
+
+function greenhouseRemixPendingExclusionReason(
+  field: { label: string; key: string; type: string; required?: boolean; inputName?: string },
+  answers: Record<string, string>,
+  platform: BidPlatform,
+  useChatGpt: boolean,
+  resolveOpts: { greenhouseRemixEmbed?: boolean }
+): string | null {
+  if (!shouldResolveField(field, platform, useChatGpt, resolveOpts)) {
+    const bareKey = field.key.replace(/^gh-/, "");
+    return `shouldResolveField=false (required=${String(field.required)}, bareKey=${bareKey})`;
+  }
+  if (answers[field.key]?.trim()) return `answerAlreadySet:field.key=${field.key}`;
+  if (platform === "lever" && field.inputName) return null;
+  const bareKey = field.key.replace(/^gh-/, "");
+  if (resolveOpts.greenhouseRemixEmbed && isGreenhouseCustomQuestionKey(bareKey)) {
+    if (answers[bareKey]?.trim()) return `answerAlreadySet:bareKey=${bareKey}`;
+    return null;
+  }
+  const labelKey = normalizeQuestionKey(field.label);
+  if (answers[labelKey]?.trim()) return `answerAlreadySet:normalizeQuestionKey(label)`;
+  return null;
+}
+
 /** Merge a post-resume scan into the initial scan (Lever may reveal card fields after upload). */
 function mergeScanFields<
-  T extends { label: string; key: string; inputName?: string; options?: string[] }
+  T extends {
+    label: string;
+    key: string;
+    inputName?: string;
+    options?: string[];
+    required?: boolean;
+  }
 >(base: T[], fresh: T[]): T[] {
   const byKey = new Map<string, T>();
   for (const field of base) byKey.set(field.key, field);
@@ -484,6 +555,8 @@ function mergeScanFields<
     byKey.set(field.key, {
       ...existing,
       ...field,
+      required: existing.required === true || field.required === true,
+      label: field.label.length > existing.label.length ? field.label : existing.label,
       options:
         (field.options?.length ?? 0) > (existing.options?.length ?? 0)
           ? field.options
@@ -508,6 +581,41 @@ function dedupeFieldsByQuestionLabel<T extends { label: string; key: string }>(f
     if (norm && seen.has(norm)) continue;
     if (norm) seen.add(norm);
     out.push(field);
+  }
+  return out;
+}
+
+function dedupeFieldsForGptPending<T extends { label: string; key: string }>(
+  fields: T[],
+  platform: BidPlatform,
+  greenhouseRemixEmbed?: boolean
+): T[] {
+  // Greenhouse / Remix custom questions use unique `question_*` ids — never label-dedupe them.
+  if (platform === "lever" || platform === "greenhouse" || greenhouseRemixEmbed) return fields;
+  return dedupeFieldsByQuestionLabel(fields);
+}
+
+function ensureGreenhouseRemixCustomQuestionsInPending<
+  T extends {
+    key: string;
+    label: string;
+    type: string;
+    required?: boolean;
+    options?: string[];
+    choiceMode?: "single" | "multi" | "dropdown";
+    maxLength?: number;
+    inputName?: string;
+  }
+>(uniqueFields: T[], pending: T[]): T[] {
+  const pendingKeys = new Set(pending.map((field) => field.key));
+  const out = [...pending];
+  for (const field of uniqueFields) {
+    const bareKey = field.key.replace(/^gh-/, "");
+    if (!isGreenhouseCustomQuestionKey(bareKey) || field.required === false) continue;
+    if (!pendingKeys.has(field.key)) {
+      out.push(field);
+      pendingKeys.add(field.key);
+    }
   }
   return out;
 }
@@ -548,6 +656,13 @@ async function resolveBatchQuestionAnswers(
   const uniqueFields = dedupeScanFields(fields);
   const platform = job.platform;
   const resolveOpts = { greenhouseRemixEmbed: opts?.greenhouseRemixEmbed };
+
+  if (platform === "greenhouse" && resolveOpts.greenhouseRemixEmbed) {
+    logGreenhouseGptPipeline("resolveBatch:input", fields, {
+      greenhouseRemixEmbed: resolveOpts.greenhouseRemixEmbed,
+    });
+    logGreenhouseGptPipeline("resolveBatch:deduped", uniqueFields);
+  }
 
   for (const field of uniqueFields) {
     if (platform === "workable") {
@@ -710,19 +825,86 @@ async function resolveBatchQuestionAnswers(
   }
 
   const filteredPending = uniqueFields.filter((field) => {
-    if (!shouldResolveField(field, platform, useChatGpt, resolveOpts)) return false;
-    if (answers[field.key]?.trim()) return false;
-    if (platform === "lever" && field.inputName) return true;
-    return !answers[normalizeQuestionKey(field.label)];
+    const exclusion = greenhouseRemixPendingExclusionReason(
+      field,
+      answers,
+      platform,
+      useChatGpt,
+      resolveOpts
+    );
+    return exclusion === null;
   });
-  let pending =
-    platform === "lever" ? filteredPending : dedupeFieldsByQuestionLabel(filteredPending);
+
+  if (platform === "greenhouse" && resolveOpts.greenhouseRemixEmbed) {
+    const excluded = uniqueFields
+      .map((field) => ({
+        field,
+        reason: greenhouseRemixPendingExclusionReason(
+          field,
+          answers,
+          platform,
+          useChatGpt,
+          resolveOpts
+        ),
+      }))
+      .filter((entry) => entry.reason !== null);
+    const customExcluded = excluded.filter((entry) =>
+      isGreenhouseCustomQuestionKey(entry.field.key.replace(/^gh-/, ""))
+    );
+    console.log("[Udung BG] greenhouse GPT pipeline — pending filter", {
+      uniqueFieldCount: uniqueFields.length,
+      filteredPendingCount: filteredPending.length,
+      customPendingCount: greenhouseCustomScanFields(filteredPending).length,
+      customExcluded: customExcluded.map((entry) => ({
+        key: entry.field.key,
+        required: entry.field.required,
+        reason: entry.reason,
+        label: entry.field.label.slice(0, 72),
+      })),
+      prefillAnswerKeys: Object.keys(answers).filter((key) => /^question_/i.test(key)),
+    });
+  }
+
+  let pending = dedupeFieldsForGptPending(
+    filteredPending,
+    platform,
+    resolveOpts.greenhouseRemixEmbed
+  );
+
+  if (platform === "greenhouse" && resolveOpts.greenhouseRemixEmbed) {
+    const beforeEnsure = pending.length;
+    pending = ensureGreenhouseRemixCustomQuestionsInPending(uniqueFields, pending);
+    if (pending.length !== beforeEnsure) {
+      console.log("[Udung BG] greenhouse GPT pipeline — ensured custom questions in pending", {
+        beforeEnsure,
+        afterEnsure: pending.length,
+        added: pending
+          .slice(beforeEnsure)
+          .map((field) => field.key.replace(/^gh-/, "")),
+      });
+    }
+  }
 
   const gptPromptLabel = (field: (typeof pending)[number]) =>
     platform === "lever" ? leverPromptLabelForField(field, pending) : field.label;
 
-  const gptAnswerKey = (field: (typeof pending)[number]) =>
-    platform === "lever" ? leverGptKeyForField(field) : gptPromptLabel(field);
+  const gptAnswerKey = (field: (typeof pending)[number]) => {
+    if (platform === "lever") return leverGptKeyForField(field);
+    const remixKey = resolveOpts.greenhouseRemixEmbed
+      ? greenhouseRemixGptKeyForField(field)
+      : undefined;
+    if (remixKey) return remixKey;
+    return gptPromptLabel(field);
+  };
+
+  const stableIdBatch = useStableIdGptBatch(platform, resolveOpts.greenhouseRemixEmbed);
+
+  if (platform === "greenhouse" && resolveOpts.greenhouseRemixEmbed) {
+    logGreenhouseGptPipeline("resolveBatch:pending", pending, {
+      stableIdBatch,
+      gptKeys: pending.map((field) => greenhouseRemixGptKeyForField(field) ?? field.key),
+    });
+  }
 
   const coverLetterFileField = uniqueFields.find(
     (field) =>
@@ -792,14 +974,17 @@ async function resolveBatchQuestionAnswers(
     const prompt = buildBatchQuestionsJsonPrompt({
       questions: chunk.map((field) => ({
         label: platform === "lever" ? field.label : gptPromptLabel(field),
-        inputName: platform === "lever" ? leverGptKeyForField(field) : undefined,
+        inputName:
+          platform === "lever"
+            ? leverGptKeyForField(field)
+            : greenhouseRemixGptKeyForField(field),
         type: field.type,
         options: field.options,
         choiceMode: field.choiceMode,
         maxLength: field.maxLength,
       })),
-      answerKeyField: platform === "lever" ? "inputName" : "label",
-      responseFormat: platform === "lever" ? "array" : "object",
+      answerKeyField: stableIdBatch ? "inputName" : "label",
+      responseFormat: stableIdBatch ? "array" : "object",
       company: job.company,
       title: job.title,
       jdSnippet: job.jd.slice(0, 1500),
@@ -845,12 +1030,11 @@ async function resolveBatchQuestionAnswers(
       label: field.label,
       inputName: gptAnswerKey(field),
     }));
-    const chunkAnswers =
-      platform === "lever"
-        ? parseLeverBatchQaJsonResponse(raw, chunkPending)
-        : parseBatchQaJsonResponse(raw, {
-            questionLabels: chunk.map((field) => gptAnswerKey(field)),
-          });
+    const chunkAnswers = stableIdBatch
+      ? parseLeverBatchQaJsonResponse(raw, chunkPending)
+      : parseBatchQaJsonResponse(raw, {
+          questionLabels: chunk.map((field) => gptAnswerKey(field)),
+        });
 
     const parsedIds = new Set(
       Object.keys(chunkAnswers).filter((k) => k.startsWith("cards[") || k === "name" || k === "email" || k === "phone")
@@ -937,6 +1121,13 @@ async function resolveBatchQuestionAnswers(
     for (const field of uniqueFields) {
       if (!field.inputName || answers[field.key]?.trim()) continue;
       const ans = findAnswerForInputName(batchAnswers, field.inputName);
+      if (ans) storeAnswer(answers, field, ans);
+    }
+  } else if (stableIdBatch) {
+    Object.assign(answers, applyBatchAnswersToFields(pending, batchAnswers, answers, { questionLabels }));
+    for (const field of pending) {
+      const inputName = gptAnswerKey(field);
+      const ans = findAnswerForInputName(batchAnswers, inputName);
       if (ans) storeAnswer(answers, field, ans);
     }
   } else {
@@ -1092,6 +1283,11 @@ function attachResolvedAnswersToScanFields<
 ): Array<T & { resolvedAnswer?: string }> {
   const pendingIndexForField = (field: T): number => {
     if (!gptQuestionLabels.length) return -1;
+    const bareKey = field.key.replace(/^gh-/, "");
+    if (bareKey) {
+      const byBareKey = gptQuestionLabels.findIndex((key) => key === bareKey);
+      if (byBareKey >= 0) return byBareKey;
+    }
     const inputName = (field as { inputName?: string }).inputName?.trim();
     if (inputName) {
       const byName = gptQuestionLabels.findIndex((key) => key === inputName);
@@ -1503,7 +1699,22 @@ async function applySingleJob(
 
     const greenhouseRemixEmbed =
       job.platform === "greenhouse" &&
-      (remixEmbedUpfront || scanRes.greenhouseRemixEmbed === true || isGreenhouseRemixEmbedUrl(job.link));
+      (remixEmbedUpfront ||
+        scanRes.greenhouseRemixEmbed === true ||
+        isGreenhouseRemixEmbedUrl(job.link) ||
+        (scanRes.fields?.some((field) =>
+          isGreenhouseCustomQuestionKey(field.key.replace(/^gh-/, ""))
+        ) ??
+          false));
+
+    if (job.platform === "greenhouse") {
+      logGreenhouseGptPipeline("scanRes before GPT", scanRes.fields ?? [], {
+        greenhouseRemixEmbed,
+        scanRemixFlag: scanRes.greenhouseRemixEmbed === true,
+        remixEmbedUpfront,
+        jobLinkIsEmbed: isGreenhouseRemixEmbedUrl(job.link),
+      });
+    }
 
     status(
       options.useChatGpt

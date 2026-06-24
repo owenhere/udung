@@ -149,6 +149,11 @@ function remixPendingIndexForSnap(
   snap: RemixScanField,
   gptQuestionLabels?: string[]
 ): number {
+  const id = snap.key.replace(/^gh-/, "");
+  if (id && gptQuestionLabels?.length) {
+    const byId = gptQuestionLabels.findIndex((key) => key === id);
+    if (byId >= 0) return byId;
+  }
   if (!gptQuestionLabels?.length) return -1;
   const snapNorm = normalizeQuestionKey(questionLabelForMatch(snap.label));
   const exact = gptQuestionLabels.findIndex(
@@ -404,11 +409,13 @@ async function remixWaitForFieldElement(
 
 function remixIsProfileSnap(snap: RemixScanField): boolean {
   const id = snap.key.replace(/^gh-/, "");
+  if (isGreenhouseCustomQuestionKey(id)) return false;
   return isGreenhouseProfileFieldKey(id) || isDirectProfileFieldLabel(snap.label);
 }
 
 function remixIsProfileField(field: BidFormField): boolean {
   const id = field.input?.id || field.key.replace(/^gh-/, "");
+  if (isGreenhouseCustomQuestionKey(id)) return false;
   return isGreenhouseProfileFieldKey(id) || isDirectProfileFieldLabel(field.label);
 }
 
@@ -457,6 +464,7 @@ async function fillGreenhouseRemixProfilePass(params: {
     }
 
     if (!remixIsProfileField(field)) continue;
+    if (!field.required) continue;
     if (field.customSelect || field.type === "radio" || field.type === "checkbox") continue;
     if (isRemixFieldFilled(field)) {
       filledCount++;
@@ -476,7 +484,15 @@ async function fillGreenhouseRemixProfilePass(params: {
   return filledCount;
 }
 
-function remixEeocSelectOptions(snap: RemixScanField, options?: string[]): string[] {
+function liveStubForRemixOptions(id: string): HTMLElement {
+  return document.getElementById(id) ?? document.createElement("div");
+}
+
+function remixSelectOptionsForSnap(
+  snap: RemixScanField,
+  options?: string[],
+  scanFields?: RemixScanField[]
+): string[] {
   const id = snap.key.replace(/^gh-/, "");
   const isEeoc =
     id === "hispanic_ethnicity" ||
@@ -484,8 +500,25 @@ function remixEeocSelectOptions(snap: RemixScanField, options?: string[]): strin
     id === "veteran_status" ||
     id === "disability_status" ||
     isGreenhouseConditionalEeocFieldId(id);
-  if (!isEeoc) return options?.length ? options : ["Yes", "No"];
-  return [...new Set([...(options ?? []), "Yes", "No", ...GREENHOUSE_EEOC_DECLINE_OPTIONS])];
+  if (isEeoc) {
+    return [...new Set([...(options ?? []), "Yes", "No", ...GREENHOUSE_EEOC_DECLINE_OPTIONS])];
+  }
+  if (options?.length) return options;
+  const fromRemix = greenhouseScanOptionsForField(
+    {
+      key: snap.key,
+      label: snap.label,
+      type: "select",
+      required: snap.required === true,
+      customSelect: true,
+      element: liveStubForRemixOptions(id),
+      input: { id } as HTMLInputElement,
+    },
+    scanFields
+  );
+  if (fromRemix?.length) return fromRemix;
+  if (isGreenhouseCustomQuestionKey(id)) return [];
+  return ["Yes", "No"];
 }
 
 async function fillRemixSnapField(
@@ -493,7 +526,8 @@ async function fillRemixSnapField(
   live: HTMLElement,
   answer: string,
   unanswered: BidFillResult["unanswered"],
-  unansweredKeys: Set<string>
+  unansweredKeys: Set<string>,
+  scanFields?: RemixScanField[]
 ): Promise<boolean> {
   const id = snap.key.replace(/^gh-/, "");
   const isSelect =
@@ -545,9 +579,10 @@ async function fillRemixSnapField(
       options: snap.options,
     };
 
-    const options = remixEeocSelectOptions(snap, snap.options);
+    const options = remixSelectOptionsForSnap(snap, snap.options, scanFields);
     const resolved =
-      mapFreeformAnswerToChoiceOptions(snap.label, answer, options) ?? answer.trim();
+      mapFreeformAnswerToChoiceOptions(snap.label, answer, options.length ? options : undefined) ??
+      answer.trim();
 
     let ok = false;
     let method = "";
@@ -758,7 +793,8 @@ async function fillGreenhouseRemixFromScanSnapshot(params: {
         live,
         answer,
         params.unanswered,
-        params.unansweredKeys
+        params.unansweredKeys,
+        params.scanFields
       )
     ) {
       filledCount++;

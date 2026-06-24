@@ -4,7 +4,7 @@ import {
 } from "./bid-form";
 import { detectPlatformFromUrl, getBidPlatformStrategy } from "./bid-platform";
 import { filterAshbyScanFields } from "./bid-ashby";
-import { filterGreenhouseScanFields } from "./bid-greenhouse";
+import { filterGreenhouseScanFields, greenhouseRemixRequiredCustomFieldNames, isGreenhouseCustomQuestionKey } from "./bid-greenhouse";
 import { isGreenhouseRemixEmbedForm } from "./bid-greenhouse-remix";
 import { exportLeverCardTemplatesFromDom, filterLeverScanFields } from "./bid-lever";
 import { filterRipplingScanFields } from "./bid-rippling";
@@ -956,6 +956,37 @@ function registerMessageListener(): void {
           maxLength: field.maxLength,
           inputName: field.inputName,
         }));
+        if (platform === "greenhouse") {
+          const remix = isGreenhouseRemixEmbedForm();
+          const custom = fields.filter((field) =>
+            isGreenhouseCustomQuestionKey(field.key.replace(/^gh-/, ""))
+          );
+          const loaderIds = remix ? greenhouseRemixRequiredCustomFieldNames() : [];
+          const loaderNote =
+            remix && loaderIds.length === 0
+              ? "loader JSON not in DOM (normal after React hydration — using DOM scan)"
+              : undefined;
+          console.log("[Udung] scanBidForm greenhouse", {
+            remix,
+            url: location.href,
+            scannedTotal: scanned.length,
+            afterFilterTotal: fields.length,
+            customQuestionCount: custom.length,
+            loaderQuestionCount: loaderIds.length,
+            loaderNote,
+            customKeys: custom.map((field) => field.key),
+            loaderIds,
+            missingFromScan: loaderIds.filter(
+              (id) => !custom.some((field) => field.key === `gh-${id}` || field.key === id)
+            ),
+            customFields: custom.map((field) => ({
+              key: field.key,
+              required: field.required,
+              optionCount: field.options?.length ?? 0,
+              label: field.label.slice(0, 72),
+            })),
+          });
+        }
         if (fields.length === 0) {
           sendResponse({ ok: false, error: "No form fields found after navigation" });
           return;
