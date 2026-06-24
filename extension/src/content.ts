@@ -11,6 +11,7 @@ import { filterRipplingScanFields } from "./bid-rippling";
 import { filterWorkableScanFields, collectWorkableApiScanFields, collectWorkableFormFieldsAsync } from "./bid-workable";
 import { filterJobdivaScanFields } from "./bid-jobdiva";
 import { filterApplytojobScanFields } from "./bid-applytojob";
+import { filterGemScanFields } from "./bid-gem";
 import { prepareBidPage } from "./bid-navigate";
 import { isBidApplicationSubmitted } from "./bid-submit";
 import type { BidJobProfileInfo, BidPlatform } from "./bid-api";
@@ -949,6 +950,8 @@ function registerMessageListener(): void {
                       ? filterJobdivaScanFields(scanned)
                       : platform === "applytojob"
                         ? filterApplytojobScanFields(scanned)
+                        : platform === "gem"
+                          ? filterGemScanFields(scanned)
                     : strategy.gptScope === "required_only"
                     ? scanned.filter((field) => field.required || field.type === "file")
                     : scanned;

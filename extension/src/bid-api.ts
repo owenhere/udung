@@ -11,6 +11,7 @@ export type BidPlatform =
   | "hirebridge"
   | "jobdiva"
   | "applytojob"
+  | "gem"
   | "adp"
   | "paycom"
   | "generic";

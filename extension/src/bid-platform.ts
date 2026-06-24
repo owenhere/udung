@@ -5,6 +5,7 @@ import { GREENHOUSE_BID_STRATEGY } from "./bid-greenhouse";
 import { LEVER_BID_STRATEGY } from "./bid-lever";
 import { RIPPLING_BID_STRATEGY } from "./bid-rippling";
 import { APPLYTOJOB_BID_STRATEGY } from "./bid-applytojob";
+import { GEM_BID_STRATEGY } from "./bid-gem";
 import { JOBDIVA_BID_STRATEGY } from "./bid-jobdiva";
 import { WORKABLE_BID_STRATEGY } from "./bid-workable";
 
@@ -21,6 +22,7 @@ export function detectPlatformFromUrl(url: string): BidPlatform {
   if (/hirebridge\.com/.test(u)) return "hirebridge";
   if (/jobdiva\.com/.test(u)) return "jobdiva";
   if (/applytojob\.com/.test(u)) return "applytojob";
+  if (/jobs\.gem\.com/.test(u) || /\.gem\.com\/.*job/i.test(u)) return "gem";
   if (/adp\.com/.test(u)) return "adp";
   if (/paycomonline\.net/.test(u)) return "paycom";
   return "generic";
@@ -40,6 +42,7 @@ const STRATEGIES: Record<string, BidPlatformStrategy> = {
   workable: WORKABLE_BID_STRATEGY,
   jobdiva: JOBDIVA_BID_STRATEGY,
   applytojob: APPLYTOJOB_BID_STRATEGY,
+  gem: GEM_BID_STRATEGY,
 };
 
 const DEFAULT_STRATEGY: BidPlatformStrategy = {

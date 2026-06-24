@@ -36,6 +36,11 @@ import {
   fillApplytojobBidForm,
 } from "./bid-applytojob";
 import {
+  collectGemFormFields,
+  collectGemFormFieldsAsync,
+  fillGemBidForm,
+} from "./bid-gem";
+import {
   collectLeverFormFields,
   collectLeverFormFieldsAsync,
   fillLeverBidForm,
@@ -705,6 +710,7 @@ export function collectFormFields(platform: BidPlatform): BidFormField[] {
   if (platform === "workable") return collectWorkableFormFields();
   if (platform === "jobdiva") return collectJobdivaFormFields();
   if (platform === "applytojob") return collectApplytojobFormFields();
+  if (platform === "gem") return collectGemFormFields();
   return dedupeFormFields(consolidateChoiceFields(collectGenericFields()));
 }
 
@@ -716,6 +722,7 @@ export async function collectFormFieldsAsync(platform: BidPlatform): Promise<Bid
   if (platform === "workable") return collectWorkableFormFieldsAsync();
   if (platform === "jobdiva") return collectJobdivaFormFieldsAsync();
   if (platform === "applytojob") return collectApplytojobFormFieldsAsync();
+  if (platform === "gem") return collectGemFormFieldsAsync();
   const fields = collectFormFields(platform);
   for (const field of fields) {
     if (field.customSelect && field.element) {
@@ -960,6 +967,20 @@ export async function fillBidForm(params: {
       skipNavigate,
       fillMode,
       scanFields,
+    });
+  }
+
+  if (platform === "gem") {
+    return fillGemBidForm({
+      profileInfo,
+      answers,
+      pdfBytes,
+      autoSubmit,
+      skipNavigate,
+      fillMode,
+      scanFields,
+      profileId,
+      companyName,
     });
   }
 

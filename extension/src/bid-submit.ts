@@ -1,6 +1,7 @@
 import type { BidPlatform } from "./bid-api";
 import { isJobdivaApplicationSubmitted } from "./bid-jobdiva";
 import { isApplytojobApplicationSubmitted } from "./bid-applytojob";
+import { isGemApplicationSubmitted, gemFormRoot } from "./bid-gem";
 import { fetchGreenhouseVerificationCodeFromBackground } from "./bid-verification-proxy";
 import {
   isGreenhouseEmailVerificationVisible,
@@ -49,6 +50,8 @@ export function isBidSubmitConfirmationUrl(platform: BidPlatform, url?: string):
       return /\/success\b|confirmation|thank|submitted|\/applied\b/i.test(lower);
     case "jobdiva":
       return /quick-apply-success/i.test(lower);
+    case "gem":
+      return /success|submitted|received|congratulations/i.test(lower);
     case "workday":
       return /confirmation|success|completed|submitted/i.test(lower);
     default:
@@ -107,6 +110,7 @@ export function isBidApplicationSubmitted(platform?: BidPlatform): boolean {
   if (platform && isBidSubmitConfirmationUrl(platform, location.href)) return true;
   if (platform === "jobdiva" && isJobdivaApplicationSubmitted()) return true;
   if (platform === "applytojob" && isApplytojobApplicationSubmitted()) return true;
+  if (platform === "gem" && isGemApplicationSubmitted()) return true;
   if (!platform || platform === "ashby") {
     if (isAshbyApplicationSubmitted()) return true;
   }
@@ -175,6 +179,12 @@ export function findBidSubmitButton(platform: BidPlatform): HTMLElement | null {
       return (
         document.querySelector<HTMLElement>("#resumator-submit-resume") ||
         findButtonByText([/^submit application$/i, /^submit$/i])
+      );
+    case "gem":
+      return (
+        document.querySelector<HTMLElement>('[class*="form-42"] button[type="submit"]') ||
+        gemFormRoot()?.querySelector<HTMLElement>('button[type="submit"]') ||
+        findButtonByText([/^apply$/i])
       );
     case "workday":
       return (

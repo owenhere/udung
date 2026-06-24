@@ -106,6 +106,9 @@ function getBidPlatformStrategy(platform: BidPlatform): {
   if (platform === "applytojob") {
     return { fillScope: "required_only", gptScope: "all_required" };
   }
+  if (platform === "gem") {
+    return { fillScope: "required_only", gptScope: "all_required" };
+  }
   return { fillScope: "required_only", gptScope: "required_only" };
 }
 
@@ -424,6 +427,7 @@ function shouldResolveField(
   }
   // Required LinkedIn URL fields go to GPT (profile JSON often has no linkedin).
   if (isLinkedInProfileLabel(field.label)) {
+    if (platform === "gem" && field.key === "gem-linkedin") return false;
     return field.required === true;
   }
     if (useChatGpt) {
@@ -455,6 +459,13 @@ function shouldResolveField(
       if (isDirectProfileFieldLabel(field.label)) return false;
       return field.required === true;
     }
+    if (platform === "gem") {
+      if (/^gem-(firstname|lastname|email|linkedin|phone|resume)$/i.test(field.key)) {
+        return false;
+      }
+      if (isDirectProfileFieldLabel(field.label)) return false;
+      return field.required === true;
+    }
     if (platform === "greenhouse" && opts?.greenhouseRemixEmbed) {
       const bareKey = field.key.replace(/^gh-/, "");
       if (/^(first_name|last_name|preferred_name|email|phone|country|resume|resume_text)$/i.test(bareKey)) {
@@ -476,6 +487,7 @@ function shouldResolveField(
   if (platform === "workable") return field.required === true;
   if (platform === "jobdiva") return field.required === true;
   if (platform === "applytojob") return field.required === true;
+  if (platform === "gem") return field.required === true;
   const scope = gptScopeForPlatform(platform);
   if (scope === "all_non_profile") return true;
   if (!field.required) return false;

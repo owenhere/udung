@@ -26,6 +26,7 @@ export type BidPlatform =
   | "hirebridge"
   | "jobdiva"
   | "applytojob"
+  | "gem"
   | "adp"
   | "paycom"
   | "generic";
@@ -38,6 +39,7 @@ export const AUTO_BID_PLATFORMS: BidPlatform[] = [
   "workable",
   "jobdiva",
   "applytojob",
+  "gem",
 ];
 
 export interface BidJobProfileInfo {
@@ -122,6 +124,7 @@ export function detectBidPlatform(url: string): BidPlatform {
   if (/hirebridge\.com/.test(u)) return "hirebridge";
   if (/jobdiva\.com/.test(u)) return "jobdiva";
   if (/applytojob\.com/.test(u)) return "applytojob";
+  if (/jobs\.gem\.com/.test(u) || /\.gem\.com\/.*job/i.test(u)) return "gem";
   if (/adp\.com/.test(u)) return "adp";
   if (/paycomonline\.net/.test(u)) return "paycom";
   return "generic";

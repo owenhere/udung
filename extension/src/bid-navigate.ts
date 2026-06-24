@@ -1,6 +1,7 @@
 import type { BidPlatform } from "./bid-api";
 import { collectFormFields } from "./bid-form";
 import { prepareApplytojobApplyPage } from "./bid-applytojob";
+import { prepareGemApplyPage } from "./bid-gem";
 import { prepareJobdivaApplyPage } from "./bid-jobdiva";
 import { prepareRipplingApplyPage } from "./bid-rippling";
 import { prepareWorkableApplyPage } from "./bid-workable";
@@ -87,6 +88,10 @@ function scoreApplyCandidate(el: Element, platform: BidPlatform): number {
   if (platform === "applytojob") {
     if (/submit application/i.test(text)) score += 12;
     if (text === "apply") score += 10;
+  }
+  if (platform === "gem") {
+    if (text === "apply") score += 12;
+    if (/ready to apply/i.test(text)) score += 8;
   }
 
   if (text.includes("save job") || text.includes("share") || text.includes("linkedin")) score -= 8;
@@ -177,6 +182,16 @@ export async function prepareBidPage(platform: BidPlatform): Promise<PrepareBidP
 
   if (platform === "applytojob") {
     const prep = await prepareApplytojobApplyPage();
+    return {
+      ok: prep.ok,
+      steps: prep.steps,
+      formReady: prep.ok,
+      error: prep.error,
+    };
+  }
+
+  if (platform === "gem") {
+    const prep = await prepareGemApplyPage();
     return {
       ok: prep.ok,
       steps: prep.steps,
