@@ -10,6 +10,7 @@ export type BidPlatform =
   | "pinpoint"
   | "hirebridge"
   | "jobdiva"
+  | "applytojob"
   | "adp"
   | "paycom"
   | "generic";

@@ -1,0 +1,873 @@
+import type { BidFormField, BidFillResult } from "./bid-form";
+import type { BidJobProfileInfo } from "./bid-api";
+import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
+import { isDirectProfileFieldLabel, normalizeQuestionKey } from "./chatgpt-parse";
+
+/** ApplyToJob (JazzHR / Resumator) bid policy. */
+export const APPLYTOJOB_BID_STRATEGY = {
+  fillScope: "required_only" as const,
+  gptScope: "all_required" as const,
+};
+
+const PROFILE_KEYS = new Set([
+  "applytojob-firstname",
+  "applytojob-lastname",
+  "applytojob-email",
+  "applytojob-phone",
+  "applytojob-resume",
+]);
+
+const SKIP_INPUT_IDS = new Set([
+  "dv_deputy",
+  "id_form_id",
+  "resumator-subdomain-value",
+  "resumator-tags-value",
+  "uploaded-file",
+  "resumator-sfdc-id",
+  "resumator-application-id",
+  "resumator-job-value",
+  "resumator-source-value",
+  "resumator-recruiter-value",
+  "resumator-xml-value",
+  "resumator-detect-mobile",
+  "input-linkedin-profile",
+  "g-recaptcha-response",
+]);
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function normalizeText(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function cleanFieldLabel(rawLabel: string): string {
+  return rawLabel
+    .replace(/[\*✱]/g, "")
+    .replace(/\(required\)/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isVisible(el: Element): boolean {
+  const node = el as HTMLElement;
+  if (node.classList.contains("none")) return false;
+  const rect = node.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return false;
+  const style = window.getComputedStyle(node);
+  return style.visibility !== "hidden" && style.display !== "none" && parseFloat(style.opacity) !== 0;
+}
+
+function splitProfileName(name: string): { first: string; last: string } {
+  const parts = (name || "").trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return { first: "", last: "" };
+  if (parts.length === 1) return { first: parts[0]!, last: parts[0]! };
+  return { first: parts[0]!, last: parts.slice(1).join(" ") };
+}
+
+function parseFullAddress(answer: string): {
+  street: string;
+  city: string;
+  state: string;
+  postal: string;
+} {
+  const raw = answer.trim().replace(/\s+/g, " ");
+  if (!raw) return { street: "", city: "", state: "", postal: "" };
+
+  const parts = raw.split(",").map((p) => p.trim()).filter(Boolean);
+  if (parts.length >= 3) {
+    const last = parts[parts.length - 1]!;
+    const stateZip = last.match(/^([A-Za-z]{2})\s*(\d{5}(?:-\d{4})?)?$/);
+    if (stateZip) {
+      return {
+        street: parts.slice(0, -2).join(", "),
+        city: parts[parts.length - 2]!,
+        state: stateZip[1]!.toUpperCase(),
+        postal: stateZip[2] || "",
+      };
+    }
+  }
+
+  if (parts.length === 2) {
+    const loc = parseProfileLocation(raw);
+    return {
+      street: parts[0]!,
+      city: loc.city || parts[1]!,
+      state: loc.state,
+      postal: loc.postal,
+    };
+  }
+
+  const loc = parseProfileLocation(raw);
+  if (loc.city && loc.state) {
+    return { street: raw, city: loc.city, state: loc.state, postal: loc.postal };
+  }
+
+  return { street: raw, city: "", state: "", postal: "" };
+}
+
+async function fillApplytojobAddress(answer: string): Promise<boolean> {
+  const parsed = parseFullAddress(answer);
+  const street = document.querySelector<HTMLInputElement>("#resumator-address-value");
+  const city = document.querySelector<HTMLInputElement>("#resumator-city-value");
+  const state = document.querySelector<HTMLInputElement>("#resumator-state-value");
+  const postal = document.querySelector<HTMLInputElement>("#resumator-postal-value");
+
+  if (street && parsed.street) setInputValue(street, parsed.street);
+  if (city && parsed.city) setInputValue(city, parsed.city);
+  if (state && parsed.state) setInputValue(state, parsed.state);
+  if (postal && parsed.postal) setInputValue(postal, parsed.postal);
+
+  await sleep(100);
+  return !!(street?.value?.trim() || city?.value?.trim());
+}
+
+function collectAddressField(group: HTMLElement): BidFormField | null {
+  const addressInput = group.querySelector<HTMLInputElement>("#resumator-address-value");
+  if (!addressInput) return null;
+  const label =
+    cleanFieldLabel(
+      group.querySelector<HTMLElement>("#resumator-address-label, label.control-label")?.textContent ||
+        "Address"
+    ) || "Address";
+  return {
+    key: "applytojob-address",
+    label,
+    type: "text",
+    required: isFieldRequired(group, label),
+    element: group,
+    input: addressInput,
+    inputName: "resumator-address-composite",
+  };
+}
+
+function parseProfileLocation(location: string): { city: string; state: string; postal: string } {
+  const raw = (location || "").trim();
+  if (!raw) return { city: "", state: "", postal: "" };
+
+  const parts = raw.split(",").map((p) => p.trim()).filter(Boolean);
+  if (parts.length >= 2) {
+    const last = parts[parts.length - 1]!;
+    const city = parts[parts.length - 2]!;
+    const stateZip = last.match(/^([A-Za-z]{2})\s*(\d{5}(?:-\d{4})?)?/);
+    if (stateZip) {
+      return {
+        city,
+        state: stateZip[1]!.toUpperCase(),
+        postal: stateZip[2] || "",
+      };
+    }
+    return { city, state: last.replace(/\d{5}(-\d{4})?/g, "").trim(), postal: "" };
+  }
+  return { city: raw, state: "", postal: "" };
+}
+
+function setInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  input.focus();
+  const prototype =
+    input instanceof HTMLTextAreaElement
+      ? window.HTMLTextAreaElement.prototype
+      : window.HTMLInputElement.prototype;
+  const nativeSetter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
+  if (nativeSetter) nativeSetter.call(input, value);
+  else input.value = value;
+  input.dispatchEvent(
+    new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText", data: value })
+  );
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function clickElement(el: HTMLElement): void {
+  el.scrollIntoView({ block: "center", behavior: "instant" });
+  el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+  el.click();
+}
+
+export function applytojobFormRoot(): HTMLElement | null {
+  return (
+    document.querySelector<HTMLElement>("#resumator-application-form") ||
+    document.querySelector<HTMLElement>("#job-application-form-container")
+  );
+}
+
+export function isApplytojobFormReady(): boolean {
+  const root = applytojobFormRoot();
+  if (!root || !isVisible(root)) return false;
+  return !!root.querySelector("#resumator-firstname-value, #resumator-email-value");
+}
+
+function fieldKeyFromInput(input: HTMLElement): string {
+  const id = input.id || "";
+  if (id === "resumator-firstname-value") return "applytojob-firstname";
+  if (id === "resumator-lastname-value") return "applytojob-lastname";
+  if (id === "resumator-email-value") return "applytojob-email";
+  if (id === "resumator-phone-value") return "applytojob-phone";
+  if (id === "resumator-address-value") return "applytojob-address";
+  if (id === "resumator-city-value") return "applytojob-city";
+  if (id === "resumator-state-value") return "applytojob-state";
+  if (id === "resumator-postal-value") return "applytojob-postal";
+  if (id === "resumator-resume-value") return "applytojob-resume";
+  if (id === "resumator-citizen-value") return "applytojob-citizen";
+  if (id === "resumator-salary-value") return "applytojob-salary";
+  if (id.startsWith("resumator-questionnaire-q")) {
+    return `applytojob-${id.replace("resumator-questionnaire-", "questionnaire-")}`;
+  }
+  if (id) return `applytojob-${normalizeQuestionKey(id)}`;
+  const name = (input as HTMLInputElement).name || "";
+  if (name.startsWith("resumator-questionnaire[")) {
+    const match = name.match(/\[(\d+)\]/);
+    return match ? `applytojob-questionnaire-${match[1]}` : `applytojob-${normalizeQuestionKey(name)}`;
+  }
+  return `applytojob-${normalizeQuestionKey(name || id || "field")}`;
+}
+
+function labelForInput(input: HTMLElement, group: HTMLElement): string {
+  const labelledBy = input.getAttribute("aria-labelledby");
+  if (labelledBy) {
+    const labelEl = document.getElementById(labelledBy);
+    if (labelEl?.textContent) return cleanFieldLabel(labelEl.textContent);
+  }
+  const id = input.id;
+  if (id) {
+    const label = group.querySelector<HTMLElement>(`label[for="${id}"]`);
+    if (label?.textContent) return cleanFieldLabel(label.textContent);
+  }
+  const groupLabel = group.querySelector<HTMLElement>("label.control-label, .resumator-label");
+  if (groupLabel?.textContent) return cleanFieldLabel(groupLabel.textContent);
+
+  const placeholder = (input as HTMLInputElement).placeholder?.trim();
+  if (placeholder) return placeholder;
+  return cleanFieldLabel(input.getAttribute("name") || input.id || "Field");
+}
+
+function isFieldRequired(group: HTMLElement, label: string): boolean {
+  if (group.querySelector(".asterisk, .required")) return true;
+  if (/[\*✱]/.test(label)) return true;
+  const input = group.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+    "input, textarea, select"
+  );
+  return !!input?.required;
+}
+
+function readSelectOptions(select: HTMLSelectElement): string[] {
+  return [...select.options]
+    .map((opt) => opt.textContent?.trim() || "")
+    .filter((text) => text && !/^no answer|^--\s*no answer/i.test(text));
+}
+
+function inputToBidField(
+  input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+  group: HTMLElement
+): BidFormField | null {
+  if (input.type === "hidden" || SKIP_INPUT_IDS.has(input.id)) return null;
+  if (input.id === "resumator-resumetext-value") return null;
+
+  const label = labelForInput(input, group);
+  const key = fieldKeyFromInput(input);
+  const required = isFieldRequired(group, label);
+
+  if (input instanceof HTMLSelectElement) {
+    return {
+      key,
+      label,
+      type: "select",
+      required,
+      element: group,
+      input,
+      options: readSelectOptions(input),
+      choiceMode: "dropdown",
+    };
+  }
+
+  if (input.type === "file") {
+    return {
+      key: "applytojob-resume",
+      label: label || "Resume",
+      type: "file",
+      required: true,
+      element: group,
+      input,
+    };
+  }
+
+  if (input instanceof HTMLTextAreaElement) {
+    return {
+      key,
+      label,
+      type: "textarea",
+      required,
+      element: group,
+      input,
+      maxLength: input.maxLength > 0 ? input.maxLength : undefined,
+    };
+  }
+
+  return {
+    key,
+    label,
+    type: "text",
+    required,
+    element: group,
+    input,
+    maxLength: input.maxLength > 0 ? input.maxLength : undefined,
+  };
+}
+
+export function collectApplytojobFormFields(): BidFormField[] {
+  const root = applytojobFormRoot();
+  if (!root) return [];
+
+  const fields: BidFormField[] = [];
+  const seen = new Set<string>();
+
+  for (const group of root.querySelectorAll<HTMLElement>(".form-group")) {
+    if (group.id === "resumator-recaptcha" || group.id === "resumator-submit") continue;
+    if (!isVisible(group)) continue;
+
+    if (group.id === "resumator-address") {
+      const addressField = collectAddressField(group);
+      if (addressField && !seen.has(addressField.key)) {
+        seen.add(addressField.key);
+        fields.push(addressField);
+      }
+      continue;
+    }
+
+    const inputs = [
+      ...group.querySelectorAll<HTMLInputElement>("input:not([type='hidden'])"),
+      ...group.querySelectorAll<HTMLTextAreaElement>("textarea"),
+      ...group.querySelectorAll<HTMLSelectElement>("select"),
+    ].filter((input) => !SKIP_INPUT_IDS.has(input.id));
+
+    for (const input of inputs) {
+      const field = inputToBidField(input, group);
+      if (!field || seen.has(field.key)) continue;
+      seen.add(field.key);
+      fields.push(field);
+    }
+  }
+
+  return fields;
+}
+
+export async function collectApplytojobFormFieldsAsync(): Promise<BidFormField[]> {
+  return collectApplytojobFormFields();
+}
+
+export function filterApplytojobScanFields(fields: BidFormField[]): BidFormField[] {
+  return fields.filter((field) => {
+    if (field.type === "file") return false;
+    if (PROFILE_KEYS.has(field.key)) return false;
+    if (/recaptcha|human check/i.test(field.label)) return false;
+    return field.required;
+  });
+}
+
+export function applytojobShouldSendToGpt(field: {
+  type: string;
+  required?: boolean;
+  key: string;
+}): boolean {
+  if (field.type === "file") return false;
+  if (PROFILE_KEYS.has(field.key)) return false;
+  return field.required === true;
+}
+
+async function ensureResumeUploadVisible(): Promise<void> {
+  const wrapper = document.getElementById("resumator-resume-upload-wrapper");
+  if (wrapper && !wrapper.classList.contains("none") && isVisible(wrapper)) return;
+
+  const chooseUpload = document.getElementById("resumator-choose-upload");
+  if (chooseUpload) {
+    clickElement(chooseUpload);
+    await sleep(500);
+  }
+}
+
+/** Scroll to the Resumator form on the job page. */
+export async function prepareApplytojobApplyPage(): Promise<{
+  ok: boolean;
+  steps: number;
+  error?: string;
+}> {
+  await sleep(1200);
+
+  if (isApplytojobFormReady()) {
+    applytojobFormRoot()?.scrollIntoView({ block: "start", behavior: "instant" });
+    await ensureResumeUploadVisible();
+    return { ok: true, steps: 0 };
+  }
+
+  const applyLink = [...document.querySelectorAll<HTMLElement>("a, button")].find((el) =>
+    /\bapply\b/i.test((el.textContent || "").trim())
+  );
+  if (applyLink && isVisible(applyLink)) {
+    clickElement(applyLink);
+    await sleep(2000);
+  }
+
+  if (isApplytojobFormReady()) {
+    applytojobFormRoot()?.scrollIntoView({ block: "start", behavior: "instant" });
+    await ensureResumeUploadVisible();
+    return { ok: true, steps: applyLink ? 1 : 0 };
+  }
+
+  return {
+    ok: false,
+    steps: applyLink ? 1 : 0,
+    error: "Could not find ApplyToJob application form on this page.",
+  };
+}
+
+async function uploadResume(pdfBytes: ArrayBuffer): Promise<boolean> {
+  await ensureResumeUploadVisible();
+  const input = document.querySelector<HTMLInputElement>("#resumator-resume-value");
+  if (!input) return false;
+  const file = new File([pdfBytes], "resume.pdf", { type: "application/pdf" });
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  input.files = dt.files;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  await sleep(300);
+  return !!input.files?.length;
+}
+
+function profileAnswer(
+  field: BidFormField,
+  profileInfo: BidJobProfileInfo
+): string {
+  const { first, last } = splitProfileName(profileInfo.name || "");
+
+  switch (field.key) {
+    case "applytojob-firstname":
+      return first;
+    case "applytojob-lastname":
+      return last;
+    case "applytojob-email":
+      return profileInfo.email?.trim() || "";
+    case "applytojob-phone":
+      return profileInfo.phone?.trim() || "";
+    default:
+      if (/linkedin/i.test(field.label) && profileInfo.linkedin?.trim()) {
+        return profileInfo.linkedin.trim();
+      }
+      return "";
+  }
+}
+
+function answerForField(field: BidFormField, answers: Record<string, string>): string {
+  const variants = [
+    field.key,
+    normalizeQuestionKey(field.label),
+    field.label.toLowerCase(),
+  ];
+  for (const key of variants) {
+    if (key && answers[key]) return answers[key];
+  }
+  return (
+    Object.entries(answers).find(
+      ([k]) => normalizeQuestionKey(k) === normalizeQuestionKey(field.label)
+    )?.[1] || ""
+  );
+}
+
+async function fillSelect(
+  select: HTMLSelectElement,
+  value: string,
+  label: string,
+  options?: string[]
+): Promise<void> {
+  const target = value.trim();
+  if (!target) return;
+
+  const mapped = options?.length
+    ? mapFreeformAnswerToChoiceOptions(label, target, options) || target
+    : target;
+
+  const norm = normalizeText(mapped);
+  const match =
+    [...select.options].find((opt) => normalizeText(opt.textContent || "") === norm) ||
+    [...select.options].find((opt) => opt.value === mapped) ||
+    [...select.options].find((opt) => normalizeText(opt.value) === norm);
+
+  if (!match || /^no answer|^0$|^resumator_no_selection$/i.test(match.value)) return;
+  select.value = match.value;
+  select.dispatchEvent(new Event("input", { bubbles: true }));
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await sleep(100);
+}
+
+async function fillField(
+  field: BidFormField,
+  value: string,
+  pdfBytes?: ArrayBuffer | null
+): Promise<boolean> {
+  if (field.type === "file") {
+    if (!pdfBytes) return false;
+    return uploadResume(pdfBytes);
+  }
+
+  if (!value.trim()) return false;
+
+  if (field.type === "select" && field.input instanceof HTMLSelectElement) {
+    await fillSelect(field.input, value, field.label, field.options);
+    return true;
+  }
+
+  if (field.input instanceof HTMLInputElement || field.input instanceof HTMLTextAreaElement) {
+    setInputValue(field.input, value);
+    return true;
+  }
+
+  return false;
+}
+
+export function getApplytojobRecaptchaToken(): string {
+  const el = document.querySelector<HTMLTextAreaElement>(
+    '#resumator-recaptcha #g-recaptcha-response, #g-recaptcha-response, textarea[name="g-recaptcha-response"]'
+  );
+  return el?.value?.trim() || "";
+}
+
+export function isApplytojobRecaptchaSolved(): boolean {
+  return getApplytojobRecaptchaToken().length > 20;
+}
+
+export function isApplytojobRecaptchaVisible(): boolean {
+  const widget = document.querySelector<HTMLElement>("#resumator-recaptcha, .g-recaptcha");
+  if (!widget || widget.classList.contains("none")) return false;
+  return isVisible(widget);
+}
+
+function findApplytojobRecaptchaIframe(): HTMLIFrameElement | null {
+  return (
+    document.querySelector<HTMLIFrameElement>(
+      '#resumator-recaptcha iframe[title="reCAPTCHA"]'
+    ) ||
+    document.querySelector<HTMLIFrameElement>(
+      '#resumator-recaptcha iframe[src*="recaptcha/api2/anchor"]'
+    ) ||
+    document.querySelector<HTMLIFrameElement>('.g-recaptcha iframe[title="reCAPTCHA"]') ||
+    document.querySelector<HTMLIFrameElement>('iframe[src*="recaptcha/api2/anchor"]')
+  );
+}
+
+function findApplytojobRecaptchaChallengeIframe(): HTMLIFrameElement | null {
+  for (const iframe of document.querySelectorAll<HTMLIFrameElement>(
+    'iframe[src*="recaptcha/api2/bframe"]'
+  )) {
+    const style = window.getComputedStyle(iframe);
+    if (style.display === "none" || style.visibility === "hidden") continue;
+    const rect = iframe.getBoundingClientRect();
+    if (rect.width > 100 && rect.height > 100) return iframe;
+  }
+  return null;
+}
+
+/** Image challenge open (#rc-imageselect inside bframe) — click on checkbox worked. */
+export function isApplytojobRecaptchaChallengeVisible(): boolean {
+  return !!findApplytojobRecaptchaChallengeIframe();
+}
+
+async function waitForApplytojobRecaptchaIframe(timeoutMs = 15_000): Promise<HTMLIFrameElement | null> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const iframe = findApplytojobRecaptchaIframe();
+    if (iframe) {
+      const rect = iframe.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return iframe;
+    }
+    await sleep(300);
+  }
+  return findApplytojobRecaptchaIframe();
+}
+
+function dispatchMouseClickAt(clientX: number, clientY: number): void {
+  const target = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+  if (!target) return;
+  const eventInit: MouseEventInit = {
+    bubbles: true,
+    cancelable: true,
+    view: window,
+    clientX,
+    clientY,
+    button: 0,
+    buttons: 1,
+  };
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"] as const) {
+    target.dispatchEvent(new MouseEvent(type, eventInit));
+  }
+  target.click();
+}
+
+async function clickRecaptchaAnchorViaBackground(): Promise<boolean> {
+  try {
+    const resp = (await chrome.runtime.sendMessage({ action: "clickRecaptchaAnchor" })) as {
+      ok?: boolean;
+    };
+    return resp?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Click #recaptcha-anchor inside the anchor iframe ("I'm not a robot"). */
+export async function clickApplytojobRecaptchaCheckbox(): Promise<void> {
+  const container = document.querySelector<HTMLElement>("#resumator-recaptcha");
+  container?.scrollIntoView({ block: "center", behavior: "instant" });
+  await sleep(200);
+
+  if (await clickRecaptchaAnchorViaBackground()) return;
+
+  const iframe = findApplytojobRecaptchaIframe();
+  if (iframe) {
+    const rect = iframe.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      dispatchMouseClickAt(rect.left + 28, rect.top + rect.height / 2);
+    }
+  }
+}
+
+async function waitForRecaptchaClickToRegister(timeoutMs: number): Promise<"solved" | "challenge" | "pending"> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (isApplytojobRecaptchaSolved()) return "solved";
+    if (isApplytojobRecaptchaChallengeVisible()) return "challenge";
+    await sleep(250);
+  }
+  if (isApplytojobRecaptchaSolved()) return "solved";
+  if (isApplytojobRecaptchaChallengeVisible()) return "challenge";
+  return "pending";
+}
+
+/**
+ * 1. Click "I'm not a robot" checkbox
+ * 2. If image challenge opens (bframe), wait for solver — do not click again
+ * 3. When #g-recaptcha-response has a token (green checkmark state), return true
+ */
+export async function waitForApplytojobRecaptcha(timeoutMs = 180_000): Promise<boolean> {
+  if (isApplytojobRecaptchaSolved()) return true;
+
+  if (!(await waitForApplytojobRecaptchaIframe())) return false;
+
+  await clickApplytojobRecaptchaCheckbox();
+  let status = await waitForRecaptchaClickToRegister(8_000);
+
+  if (status === "pending") {
+    await clickApplytojobRecaptchaCheckbox();
+    status = await waitForRecaptchaClickToRegister(6_000);
+  }
+
+  if (status === "solved" || isApplytojobRecaptchaSolved()) return true;
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (isApplytojobRecaptchaSolved()) return true;
+    // Challenge visible or solver running — poll only, never re-click the checkbox.
+    await sleep(500);
+  }
+
+  return isApplytojobRecaptchaSolved();
+}
+
+export function isApplytojobApplicationSubmitted(): boolean {
+  const body = (document.body.innerText || "").replace(/\s+/g, " ");
+  if (/\b(thank you|thanks)\b[^.!?]{0,60}\b(apply|applying|application)\b/i.test(body)) {
+    return true;
+  }
+  if (/\byour application has been (submitted|received|sent)\b/i.test(body)) return true;
+  if (/\b(we have|we've) (received|got) your application\b/i.test(body)) return true;
+  if (/\bapplication (complete|successful|confirmed|received)\b/i.test(body)) return true;
+
+  const root = applytojobFormRoot();
+  if (root && !root.querySelector("#resumator-firstname-value") && /thank/i.test(body)) {
+    return true;
+  }
+  return false;
+}
+
+export async function waitForApplytojobSubmitConfirmation(timeoutMs = 20_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (isApplytojobApplicationSubmitted()) return true;
+    await sleep(350);
+  }
+  return isApplytojobApplicationSubmitted();
+}
+
+async function submitApplytojobApplication(autoSubmit?: boolean): Promise<{
+  submitted: boolean;
+  captchaRequired?: boolean;
+  submitClicked?: boolean;
+}> {
+  if (!autoSubmit) return { submitted: false };
+
+  const hasCaptcha = isApplytojobRecaptchaVisible();
+  if (hasCaptcha) {
+    const solved = await waitForApplytojobRecaptcha();
+    if (!solved) {
+      return { submitted: false, captchaRequired: true, submitClicked: false };
+    }
+    await sleep(600);
+  }
+
+  const submit = document.querySelector<HTMLElement>("#resumator-submit-resume");
+  if (!submit) return { submitted: false };
+
+  if (hasCaptcha && !isApplytojobRecaptchaSolved()) {
+    return { submitted: false, captchaRequired: true, submitClicked: false };
+  }
+
+  clickElement(submit);
+  await sleep(1500);
+
+  const confirmed = await waitForApplytojobSubmitConfirmation(20_000);
+  if (confirmed) return { submitted: true, submitClicked: true };
+
+  if (hasCaptcha && !isApplytojobRecaptchaSolved()) {
+    return { submitted: false, captchaRequired: true, submitClicked: true };
+  }
+
+  return { submitted: isApplytojobApplicationSubmitted(), submitClicked: true };
+}
+
+export async function fillApplytojobBidForm(params: {
+  profileInfo: BidJobProfileInfo;
+  answers: Record<string, string>;
+  pdfBytes?: ArrayBuffer | null;
+  autoSubmit?: boolean;
+  skipNavigate?: boolean;
+  fillMode?: "all" | "profile" | "answers";
+  scanFields?: Array<{
+    key: string;
+    label: string;
+    type?: string;
+    required?: boolean;
+    options?: string[];
+    resolvedAnswer?: string;
+  }>;
+}): Promise<BidFillResult> {
+  const { profileInfo, answers, pdfBytes, autoSubmit, skipNavigate, fillMode = "all", scanFields } =
+    params;
+
+  if (!skipNavigate) {
+    const prep = await prepareApplytojobApplyPage();
+    if (!prep.ok) {
+      return {
+        ok: false,
+        platform: "applytojob",
+        filledCount: 0,
+        unanswered: [],
+        submitted: false,
+        error: prep.error || "Could not reach ApplyToJob application form",
+      };
+    }
+  } else {
+    await sleep(800);
+    await ensureResumeUploadVisible();
+  }
+
+  if (!isApplytojobFormReady()) {
+    return {
+      ok: false,
+      platform: "applytojob",
+      filledCount: 0,
+      unanswered: [],
+      submitted: false,
+      error: "ApplyToJob application form not found",
+    };
+  }
+
+  let fields = collectApplytojobFormFields();
+  if (scanFields?.length && fillMode === "answers") {
+    const byKey = new Map(scanFields.map((f) => [f.key, f]));
+    for (const field of fields) {
+      const snap = byKey.get(field.key);
+      if (snap?.options?.length) field.options = snap.options;
+    }
+  }
+
+  let filledCount = 0;
+  const unanswered: BidFillResult["unanswered"] = [];
+  const unansweredSeen = new Set<string>();
+  const shouldFillProfile = fillMode === "all" || fillMode === "profile";
+  const shouldFillAnswers = fillMode === "all" || fillMode === "answers";
+
+  for (const field of fields) {
+    if (field.type === "file") {
+      if (shouldFillProfile && pdfBytes) {
+        if (await fillField(field, "resume.pdf", pdfBytes)) filledCount++;
+      }
+      continue;
+    }
+
+    if (field.key === "applytojob-address") {
+      if (!shouldFillAnswers) continue;
+      const value = answerForField(field, answers);
+      if (!value.trim()) {
+        if (field.required && !unansweredSeen.has(field.key)) {
+          unansweredSeen.add(field.key);
+          unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+        }
+        continue;
+      }
+      if (await fillApplytojobAddress(value)) filledCount++;
+      continue;
+    }
+
+    if (PROFILE_KEYS.has(field.key) || isDirectProfileFieldLabel(field.label)) {
+      if (!shouldFillProfile) continue;
+      const value = profileAnswer(field, profileInfo);
+      if (!value.trim()) {
+        if (field.required) {
+          unanswered.push({ label: field.label, key: field.key, suggestedCategory: "profile" });
+        }
+        continue;
+      }
+      if (await fillField(field, value)) filledCount++;
+      continue;
+    }
+
+    if (!shouldFillAnswers) continue;
+
+    let value = answerForField(field, answers);
+    if (!value.trim() && /linkedin/i.test(field.label) && profileInfo.linkedin?.trim()) {
+      value = profileInfo.linkedin.trim();
+    }
+
+    if (!value.trim()) {
+      if (field.required && !unansweredSeen.has(field.key)) {
+        unansweredSeen.add(field.key);
+        unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+      }
+      continue;
+    }
+
+    if (await fillField(field, value)) filledCount++;
+  }
+
+  if (fillMode === "profile") {
+    return {
+      ok: true,
+      platform: "applytojob",
+      filledCount,
+      unanswered: [],
+      submitted: false,
+    };
+  }
+
+  const submitResult = await submitApplytojobApplication(autoSubmit);
+
+  return {
+    ok: true,
+    platform: "applytojob",
+    filledCount,
+    unanswered,
+    submitted: submitResult.submitted,
+    submitClicked: submitResult.submitClicked === true,
+    captchaRequired: submitResult.captchaRequired === true,
+  };
+}

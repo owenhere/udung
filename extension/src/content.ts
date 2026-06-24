@@ -10,6 +10,7 @@ import { exportLeverCardTemplatesFromDom, filterLeverScanFields } from "./bid-le
 import { filterRipplingScanFields } from "./bid-rippling";
 import { filterWorkableScanFields, collectWorkableApiScanFields, collectWorkableFormFieldsAsync } from "./bid-workable";
 import { filterJobdivaScanFields } from "./bid-jobdiva";
+import { filterApplytojobScanFields } from "./bid-applytojob";
 import { prepareBidPage } from "./bid-navigate";
 import { isBidApplicationSubmitted } from "./bid-submit";
 import type { BidJobProfileInfo, BidPlatform } from "./bid-api";
@@ -946,6 +947,8 @@ function registerMessageListener(): void {
                     ? filterWorkableScanFields(scanned)
                     : platform === "jobdiva"
                       ? filterJobdivaScanFields(scanned)
+                      : platform === "applytojob"
+                        ? filterApplytojobScanFields(scanned)
                     : strategy.gptScope === "required_only"
                     ? scanned.filter((field) => field.required || field.type === "file")
                     : scanned;

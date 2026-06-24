@@ -4,6 +4,7 @@ import { ASHBY_BID_STRATEGY } from "./bid-ashby";
 import { GREENHOUSE_BID_STRATEGY } from "./bid-greenhouse";
 import { LEVER_BID_STRATEGY } from "./bid-lever";
 import { RIPPLING_BID_STRATEGY } from "./bid-rippling";
+import { APPLYTOJOB_BID_STRATEGY } from "./bid-applytojob";
 import { JOBDIVA_BID_STRATEGY } from "./bid-jobdiva";
 import { WORKABLE_BID_STRATEGY } from "./bid-workable";
 
@@ -19,6 +20,7 @@ export function detectPlatformFromUrl(url: string): BidPlatform {
   if (/pinpointhq\.com/.test(u)) return "pinpoint";
   if (/hirebridge\.com/.test(u)) return "hirebridge";
   if (/jobdiva\.com/.test(u)) return "jobdiva";
+  if (/applytojob\.com/.test(u)) return "applytojob";
   if (/adp\.com/.test(u)) return "adp";
   if (/paycomonline\.net/.test(u)) return "paycom";
   return "generic";
@@ -37,6 +39,7 @@ const STRATEGIES: Record<string, BidPlatformStrategy> = {
   rippling: RIPPLING_BID_STRATEGY,
   workable: WORKABLE_BID_STRATEGY,
   jobdiva: JOBDIVA_BID_STRATEGY,
+  applytojob: APPLYTOJOB_BID_STRATEGY,
 };
 
 const DEFAULT_STRATEGY: BidPlatformStrategy = {

@@ -103,6 +103,9 @@ function getBidPlatformStrategy(platform: BidPlatform): {
   if (platform === "jobdiva") {
     return { fillScope: "required_only", gptScope: "all_required" };
   }
+  if (platform === "applytojob") {
+    return { fillScope: "required_only", gptScope: "all_required" };
+  }
   return { fillScope: "required_only", gptScope: "required_only" };
 }
 
@@ -445,6 +448,13 @@ function shouldResolveField(
       if (isDirectProfileFieldLabel(field.label)) return false;
       return field.required === true;
     }
+    if (platform === "applytojob") {
+      if (/^applytojob-(firstname|lastname|email|phone|resume)$/i.test(field.key)) {
+        return false;
+      }
+      if (isDirectProfileFieldLabel(field.label)) return false;
+      return field.required === true;
+    }
     if (platform === "greenhouse" && opts?.greenhouseRemixEmbed) {
       const bareKey = field.key.replace(/^gh-/, "");
       if (/^(first_name|last_name|preferred_name|email|phone|country|resume|resume_text)$/i.test(bareKey)) {
@@ -465,6 +475,7 @@ function shouldResolveField(
   if (platform === "ashby" && isAshbyLocationLabel(field.label)) return false;
   if (platform === "workable") return field.required === true;
   if (platform === "jobdiva") return field.required === true;
+  if (platform === "applytojob") return field.required === true;
   const scope = gptScopeForPlatform(platform);
   if (scope === "all_non_profile") return true;
   if (!field.required) return false;
@@ -2063,7 +2074,10 @@ async function applySingleJob(
         await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
         return finish({ status: "submitted" });
       }
-      const err = "Form filled and submit clicked — solve hCaptcha on the page to finish.";
+      const err =
+        job.platform === "applytojob"
+          ? "Form filled — solve reCAPTCHA (Human Check), then click Submit Application."
+          : "Form filled and submit clicked — solve hCaptcha on the page to finish.";
       await updateBidJobStatusApi(job.runFolder, job.filename, "filled", err);
       return finish({ status: "filled", error: err });
     }

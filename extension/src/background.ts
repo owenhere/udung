@@ -1,6 +1,7 @@
 import { runQaWorkerLoop, stopQaWorker, isQaWorkerRunning } from "./background-qa-worker";
 import { isBidBatchRunning, runBidBatch, runSingleBidJob, stopBidBatch } from "./background-bid";
 import { fetchGreenhouseVerificationCode } from "./bid-api";
+import { clickRecaptchaAnchorCheckbox } from "./tab-messaging";
 
 function openSidePanel(windowId: number) {
   chrome.sidePanel.open({ windowId }).catch(() => {});
@@ -302,6 +303,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         });
       }
     })();
+    return true;
+  }
+
+  if (msg.action === "clickRecaptchaAnchor") {
+    const tabId = _sender.tab?.id;
+    if (tabId == null) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void clickRecaptchaAnchorCheckbox(tabId)
+      .then((ok) => sendResponse({ ok }))
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
 

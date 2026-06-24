@@ -110,3 +110,22 @@ export async function ensureChatGptTabReady(existingTabId?: number): Promise<num
 
   return tabId;
 }
+
+/** Click #recaptcha-anchor inside the Google reCAPTCHA anchor iframe. */
+export async function clickRecaptchaAnchorCheckbox(tabId: number): Promise<boolean> {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    func: () => {
+      if (!/recaptcha\/api2\/anchor/i.test(location.href)) return false;
+      const anchor = document.querySelector("#recaptcha-anchor") as HTMLElement | null;
+      if (!anchor) return false;
+      if (anchor.getAttribute("aria-checked") === "true") return true;
+      anchor.focus();
+      anchor.click();
+      const border = document.querySelector(".recaptcha-checkbox-border") as HTMLElement | null;
+      border?.click();
+      return true;
+    },
+  });
+  return results.some((entry) => entry.result === true);
+}
