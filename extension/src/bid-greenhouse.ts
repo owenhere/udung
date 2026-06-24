@@ -3615,6 +3615,7 @@ export async function fillGreenhouseBidForm(params: {
   fillMode?: "all" | "profile" | "answers";
   scanFields?: GreenhouseScanField[];
   profileId?: string;
+  companyName?: string;
 }): Promise<BidFillResult> {
   const {
     profileInfo,
@@ -3628,6 +3629,7 @@ export async function fillGreenhouseBidForm(params: {
     fillMode = "all",
     scanFields,
     profileId,
+    companyName,
   } = params;
 
   if (!skipNavigate) {
@@ -3882,6 +3884,7 @@ export async function fillGreenhouseBidForm(params: {
     fillMode,
     profileEmail: profileInfo.email,
     profileId,
+    companyName,
   });
   submitted = autoResult.submitted;
   captchaRequired = autoResult.captchaRequired === true;

@@ -163,12 +163,18 @@ export async function deleteBidJobApi(
 export async function fetchGreenhouseVerificationCode(
   email: string,
   requestedAfter: string,
-  profileId?: string
+  profileId?: string,
+  companyName?: string
 ): Promise<string | null> {
   const res = await fetchWithAuth("/api/extension/greenhouse-verification-code", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, requestedAfter, profileId: profileId?.trim() || undefined }),
+    body: JSON.stringify({
+      email,
+      requestedAfter,
+      profileId: profileId?.trim() || undefined,
+      companyName: companyName?.trim() || undefined,
+    }),
   });
   const data = await readApiJson<{
     success?: boolean;

@@ -283,11 +283,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         const email = typeof msg.email === "string" ? msg.email.trim() : "";
         const requestedAfter = typeof msg.requestedAfter === "string" ? msg.requestedAfter : "";
         const profileId = typeof msg.profileId === "string" ? msg.profileId : undefined;
+        const companyName = typeof msg.companyName === "string" ? msg.companyName : undefined;
         if (!email || !requestedAfter) {
           sendResponse({ ok: false, error: "Missing email or requestedAfter" });
           return;
         }
-        const code = await fetchGreenhouseVerificationCode(email, requestedAfter, profileId);
+        const code = await fetchGreenhouseVerificationCode(
+          email,
+          requestedAfter,
+          profileId,
+          companyName
+        );
         sendResponse({ ok: true, code });
       } catch (err) {
         sendResponse({

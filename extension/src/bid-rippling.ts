@@ -1536,6 +1536,48 @@ function mergeRipplingScanSnapshot(
   return fields;
 }
 
+/** Answer fill: reuse scan snapshot options — do not scroll or re-open every select. */
+async function bindRipplingLiveFieldsFromScan(
+  scanFields: RipplingScanSnapshot[]
+): Promise<BidFormField[]> {
+  await waitForRipplingApplicationReady();
+  const fields = mergeRipplingScanSnapshot(collectRipplingFormFields(), scanFields);
+  for (const field of fields) {
+    const block = findRipplingFieldBlockForField(field);
+    if (block) field.element = block;
+
+    if (field.type === "radio") {
+      const radioGroup = block?.querySelector<HTMLElement>('[role="radiogroup"]');
+      if (radioGroup) {
+        const { groupInputs, options } = ripplingRadioOptionsFromGroup(radioGroup);
+        if (options.length && !field.options?.length) field.options = options;
+        if (groupInputs.length) field.groupInputs = groupInputs as unknown as HTMLInputElement[];
+      }
+      continue;
+    }
+
+    if (field.type === "checkbox") {
+      const group =
+        block?.querySelector<HTMLElement>('[role="group"]') ??
+        (block?.querySelector('[role="checkbox"], input[type="checkbox"]')?.closest<HTMLElement>(
+          '[role="group"]'
+        ) ??
+          block);
+      if (group) {
+        const { groupInputs, options } = ripplingCheckboxOptionsFromGroup(group);
+        if (options.length && !field.options?.length) field.options = options;
+        if (groupInputs.length) field.groupInputs = groupInputs as unknown as HTMLInputElement[];
+      }
+      continue;
+    }
+
+    if (field.ripplingSplitDate || (block && ripplingSplitDateContainer(block))) {
+      field.ripplingSplitDate = true;
+    }
+  }
+  return fields;
+}
+
 export async function collectRipplingFormFieldsAsync(options?: {
   skipOptionDiscovery?: boolean;
   skipScroll?: boolean;
@@ -2073,13 +2115,9 @@ export async function fillRipplingBidForm(params: {
   }
 
   const useScanSnapshot = fillMode === "answers" && !!scanFields?.length;
-  let fields = await collectRipplingFormFieldsAsync({
-    skipOptionDiscovery: useScanSnapshot,
-    skipScroll: useScanSnapshot,
-  });
-  if (useScanSnapshot) {
-    fields = mergeRipplingScanSnapshot(fields, scanFields);
-  }
+  const fields = useScanSnapshot
+    ? await bindRipplingLiveFieldsFromScan(scanFields)
+    : await collectRipplingFormFieldsAsync();
   if (fields.length === 0) {
     return {
       ok: false,

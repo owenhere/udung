@@ -1,7 +1,14 @@
 import { findBidSubmitButton } from "./bid-submit";
+import type { GreenhouseVerificationCodeFetch } from "./bid-verification-proxy";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Greenhouse treats dispatchEvent(click) + click() as two submits — use one click only. */
+function clickSubmitButtonOnce(submitBtn: HTMLElement): void {
+  submitBtn.scrollIntoView({ block: "center", behavior: "instant" });
+  submitBtn.click();
 }
 
 function setSingleCharInput(input: HTMLInputElement, char: string): void {
@@ -61,6 +68,11 @@ export async function fillGreenhouseSecurityCode(code: string): Promise<boolean>
   const inputs = getGreenhouseSecurityInputs();
   if (inputs.length !== 8) return false;
 
+  for (const input of inputs) {
+    setSingleCharInput(input, "");
+    await sleep(40);
+  }
+
   for (let index = 0; index < 8; index++) {
     setSingleCharInput(inputs[index]!, normalized[index]!);
     await sleep(80);
@@ -92,18 +104,46 @@ export async function waitForGreenhouseEmailVerification(timeoutMs = 12000): Pro
 export async function clickGreenhouseSubmitButton(): Promise<boolean> {
   const submitBtn = findBidSubmitButton("greenhouse");
   if (!submitBtn) return false;
-  submitBtn.scrollIntoView({ block: "center", behavior: "instant" });
   await sleep(200);
-  submitBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  submitBtn.click();
+  clickSubmitButtonOnce(submitBtn);
   return true;
+}
+
+/** Greenhouse often sends two codes in quick succession — prefer the latest matching email. */
+async function fetchLatestGreenhouseVerificationCode(
+  fetchCode: GreenhouseVerificationCodeFetch,
+  email: string,
+  requestedAfter: string,
+  profileId?: string,
+  companyName?: string
+): Promise<string | null> {
+  const deadline = Date.now() + 90_000;
+  let code: string | null = null;
+
+  while (Date.now() < deadline) {
+    code = await fetchCode(email, requestedAfter, profileId, companyName);
+    if (code) break;
+    await sleep(3000);
+  }
+  if (!code) return null;
+
+  // Wait for a possible replacement code before filling the form.
+  await sleep(3000);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const latest = await fetchCode(email, requestedAfter, profileId, companyName);
+    if (latest) code = latest;
+    await sleep(3000);
+  }
+
+  return code;
 }
 
 export async function resolveGreenhouseEmailVerification(params: {
   profileEmail: string;
   profileId?: string;
+  companyName?: string;
   requestedAfter: string;
-  fetchCode: (email: string, requestedAfter: string, profileId?: string) => Promise<string | null>;
+  fetchCode: GreenhouseVerificationCodeFetch;
 }): Promise<{ resolved: boolean; error?: string }> {
   const visible = await waitForGreenhouseEmailVerification();
   if (!visible) return { resolved: true };
@@ -113,25 +153,29 @@ export async function resolveGreenhouseEmailVerification(params: {
     return { resolved: false, error: "Could not determine Greenhouse verification email" };
   }
 
-  const deadline = Date.now() + 90_000;
-  let code: string | null = null;
-  while (Date.now() < deadline) {
-    try {
-      code = await params.fetchCode(email, params.requestedAfter, params.profileId);
-    } catch (err) {
-      return {
-        resolved: false,
-        error: err instanceof Error ? err.message : "Failed to fetch Greenhouse verification code",
-      };
-    }
-    if (code) break;
-    await sleep(4000);
+  let code: string | null;
+  try {
+    code = await fetchLatestGreenhouseVerificationCode(
+      params.fetchCode,
+      email,
+      params.requestedAfter,
+      params.profileId,
+      params.companyName
+    );
+  } catch (err) {
+    return {
+      resolved: false,
+      error: err instanceof Error ? err.message : "Failed to fetch Greenhouse verification code",
+    };
   }
 
   if (!code) {
+    const companyHint = params.companyName?.trim()
+      ? ` for ${params.companyName.trim()}`
+      : "";
     return {
       resolved: false,
-      error: "Greenhouse verification code not found in Gmail (check server Gmail OAuth config)",
+      error: `Greenhouse verification code not found in Gmail${companyHint} (check server Gmail OAuth config)`,
     };
   }
 
@@ -145,9 +189,30 @@ export async function resolveGreenhouseEmailVerification(params: {
     return { resolved: false, error: "Could not click Submit application after verification code" };
   }
 
-  await sleep(1500);
+  await sleep(1000);
   if (isGreenhouseEmailVerificationVisible()) {
-    return { resolved: false, error: "Greenhouse verification form still visible after resubmit" };
+    try {
+      await sleep(2000);
+      const retryCode = await params.fetchCode(
+        email,
+        params.requestedAfter,
+        params.profileId,
+        params.companyName
+      );
+      if (retryCode && retryCode !== code) {
+        if (await fillGreenhouseSecurityCode(retryCode)) {
+          await waitForGreenhouseSubmitEnabled();
+          await sleep(300);
+          await clickGreenhouseSubmitButton();
+          await sleep(1000);
+        }
+      }
+    } catch {
+      // fall through to visibility check below
+    }
+    if (isGreenhouseEmailVerificationVisible()) {
+      return { resolved: false, error: "Greenhouse verification form still visible after resubmit" };
+    }
   }
 
   return { resolved: true };

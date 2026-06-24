@@ -16,10 +16,12 @@ export async function POST(request: Request) {
       email?: string;
       requestedAfter?: string;
       profileId?: string;
+      companyName?: string;
     };
     const email = body.email?.trim();
     const requestedAfterRaw = body.requestedAfter?.trim();
     const profileId = body.profileId?.trim();
+    const companyName = body.companyName?.trim();
 
     if (!email || !requestedAfterRaw) {
       return NextResponse.json(
@@ -58,6 +60,7 @@ export async function POST(request: Request) {
       toEmail: email,
       requestedAfter,
       profileId: profileId || undefined,
+      companyName: companyName || undefined,
     });
     return NextResponse.json({
       success: true,

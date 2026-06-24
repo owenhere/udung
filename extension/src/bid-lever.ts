@@ -1415,7 +1415,21 @@ export function isHcaptchaBlockingSubmit(): boolean {
   );
   const token = resp?.value?.trim();
   if (token && token.length > 20) return false;
-  return !!document.querySelector("#h-captcha, .h-captcha");
+  const widget = document.querySelector<HTMLElement>("#h-captcha, .h-captcha");
+  if (widget) {
+    const style = getComputedStyle(widget);
+    if (style.display !== "none" && style.visibility !== "hidden") {
+      const rect = widget.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return true;
+    }
+  }
+  for (const iframe of document.querySelectorAll<HTMLIFrameElement>(
+    'iframe[src*="hcaptcha.com"]'
+  )) {
+    const rect = iframe.getBoundingClientRect();
+    if (rect.width > 10 && rect.height > 10) return true;
+  }
+  return false;
 }
 
 export function isLeverApplicationPage(): boolean {

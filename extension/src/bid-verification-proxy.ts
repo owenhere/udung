@@ -1,8 +1,16 @@
+export type GreenhouseVerificationCodeFetch = (
+  email: string,
+  requestedAfter: string,
+  profileId?: string,
+  companyName?: string
+) => Promise<string | null>;
+
 /** Content scripts cannot use chrome.cookies — proxy verification fetch through the background SW. */
 export function fetchGreenhouseVerificationCodeFromBackground(
   email: string,
   requestedAfter: string,
-  profileId?: string
+  profileId?: string,
+  companyName?: string
 ): Promise<string | null> {
   return new Promise((resolve, reject) => {
     chrome.runtime.sendMessage(
@@ -11,6 +19,7 @@ export function fetchGreenhouseVerificationCodeFromBackground(
         email,
         requestedAfter,
         profileId: profileId?.trim() || undefined,
+        companyName: companyName?.trim() || undefined,
       },
       (response) => {
         const err = chrome.runtime.lastError;

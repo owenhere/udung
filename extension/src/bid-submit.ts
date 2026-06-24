@@ -25,12 +25,50 @@ export function isGreenhouseSubmitConfirmationUrl(url?: string): boolean {
 export async function waitForGreenhouseSubmitConfirmation(
   timeoutMs = 15000
 ): Promise<boolean> {
+  return waitForBidApplicationSubmitted("greenhouse", timeoutMs);
+}
+
+/** URL-only submit confirmation (background tab polling — no DOM). */
+export function isBidSubmitConfirmationUrl(platform: BidPlatform, url?: string): boolean {
+  const href = (url ?? "").trim();
+  if (!href) return false;
+  if (isGreenhouseSubmitConfirmationUrl(href)) return true;
+  const lower = href.toLowerCase();
+  switch (platform) {
+    case "lever":
+      return /\/thanks\b|confirmation|application-received|successfully applied|\/applied\b/i.test(
+        lower
+      );
+    case "ashby":
+      return /\/success\b|confirmation|thank-you|thankyou|\/applied\b/i.test(lower);
+    case "workable":
+      return /\/thanks\b|confirmation|application-submitted|successfully-applied/i.test(lower);
+    case "rippling":
+      return /\/success\b|confirmation|thank|submitted|\/applied\b/i.test(lower);
+    case "workday":
+      return /confirmation|success|completed|submitted/i.test(lower);
+    default:
+      return /thank|success|confirm|submitted|\/applied\b/i.test(lower);
+  }
+}
+
+/** Post-submit confirmation poll duration (ms). Lever/Rippling need extra time for SPA transitions. */
+export function bidSubmitConfirmationTimeoutMs(platform: BidPlatform): number {
+  if (platform === "lever" || platform === "rippling") return 20_000;
+  if (platform === "greenhouse") return 15_000;
+  return 15_000;
+}
+
+export async function waitForBidApplicationSubmitted(
+  platform: BidPlatform,
+  timeoutMs = bidSubmitConfirmationTimeoutMs(platform)
+): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (isGreenhouseSubmitConfirmationUrl()) return true;
+    if (isBidApplicationSubmitted(platform)) return true;
     await sleep(350);
   }
-  return isGreenhouseSubmitConfirmationUrl();
+  return isBidApplicationSubmitted(platform);
 }
 
 function buttonText(el: Element): string {
@@ -47,20 +85,41 @@ function findButtonByText(patterns: RegExp[]): HTMLElement | null {
   return null;
 }
 
-export function isBidApplicationSubmitted(): boolean {
+function isAshbyApplicationSubmitted(): boolean {
+  const success = document.querySelector(
+    ".ashby-application-form-success-container, [class*='ashby-application-form-success']"
+  );
+  if (!success) return false;
+  const text = (success.textContent || "").replace(/\s+/g, " ").trim();
+  return (
+    /successfully submitted|application was successfully submitted|we'll contact you if there are next steps/i.test(
+      text
+    ) || /^success\b/i.test(text.split(/\s+/)[0] ?? "")
+  );
+}
+
+export function isBidApplicationSubmitted(platform?: BidPlatform): boolean {
   if (isGreenhouseSubmitConfirmationUrl()) return true;
+  if (platform && isBidSubmitConfirmationUrl(platform, location.href)) return true;
+  if (!platform || platform === "ashby") {
+    if (isAshbyApplicationSubmitted()) return true;
+  }
   const body = document.body.innerText || "";
   if (
-    /application (has been )?submitted|thanks for applying|thank you for applying|we received your application/i.test(
+    /application (has been )?submitted|thanks for applying|thank you for applying|we received your application|successfully applied|application received|your application was successfully submitted/i.test(
       body
     )
   ) {
     return true;
   }
-  if (document.querySelector(".application-confirmation, [data-qa='application-confirmation']")) {
+  if (
+    document.querySelector(
+      ".application-confirmation, [data-qa='application-confirmation'], .ashby-application-form-success-container, [class*='application-form-success'], [data-testid*='confirmation'], [class*='thank-you']"
+    )
+  ) {
     return true;
   }
-  return /thank|success|confirm/i.test(location.href);
+  return /thank|success|confirm|applied/i.test(location.href);
 }
 
 /** Platform-aware submit button lookup — used by auto-submit on every ATS adapter. */
@@ -124,24 +183,54 @@ export function findBidSubmitButton(platform: BidPlatform): HTMLElement | null {
   }
 }
 
+function isHcaptchaWidgetVisible(): boolean {
+  const widget = document.querySelector<HTMLElement>("#h-captcha, .h-captcha");
+  if (widget) {
+    const style = getComputedStyle(widget);
+    if (style.display !== "none" && style.visibility !== "hidden") {
+      const rect = widget.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return true;
+    }
+  }
+  for (const iframe of document.querySelectorAll<HTMLIFrameElement>(
+    'iframe[src*="hcaptcha.com"]'
+  )) {
+    const rect = iframe.getBoundingClientRect();
+    if (rect.width <= 10 || rect.height <= 10) continue;
+    const style = getComputedStyle(iframe);
+    if (style.display !== "none" && style.visibility !== "hidden") return true;
+  }
+  return false;
+}
+
 function isHcaptchaBlockingSubmit(): boolean {
   const resp = document.querySelector<HTMLInputElement>(
     '#hcaptchaResponseInput, input[name="h-captcha-response"]'
   );
   const token = resp?.value?.trim();
   if (token && token.length > 20) return false;
-  return !!document.querySelector("#h-captcha, .h-captcha");
+  return isHcaptchaWidgetVisible();
 }
 
-function isTurnstileVisible(): boolean {
-  return !!document.querySelector(
-    'iframe[src*="challenges.cloudflare.com"], [class*="turnstile"]'
-  );
+function isTurnstileChallengeVisible(): boolean {
+  for (const iframe of document.querySelectorAll<HTMLIFrameElement>(
+    'iframe[src*="challenges.cloudflare.com"]'
+  )) {
+    const rect = iframe.getBoundingClientRect();
+    if (rect.width > 10 && rect.height > 10) return true;
+  }
+  return !!document.querySelector('[class*="turnstile"][style*="visible"]');
+}
+
+/** One click only — dispatchEvent + click() triggers duplicate Greenhouse submits. */
+function clickSubmitButtonOnce(submitBtn: HTMLElement): void {
+  submitBtn.scrollIntoView({ block: "center", behavior: "instant" });
+  submitBtn.click();
 }
 
 export async function submitBidApplication(
   platform: BidPlatform,
-  options?: { profileEmail?: string; profileId?: string }
+  options?: { profileEmail?: string; profileId?: string; companyName?: string }
 ): Promise<{
   submitted: boolean;
   captchaRequired?: boolean;
@@ -149,7 +238,7 @@ export async function submitBidApplication(
   verificationRequired?: boolean;
   error?: string;
 }> {
-  if (isBidApplicationSubmitted()) return { submitted: true };
+  if (isBidApplicationSubmitted(platform)) return { submitted: true };
 
   const submitBtn = findBidSubmitButton(platform);
   if (!submitBtn) return { submitted: false };
@@ -158,8 +247,7 @@ export async function submitBidApplication(
 
   submitBtn.scrollIntoView({ block: "center", behavior: "instant" });
   await sleep(200);
-  submitBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  submitBtn.click();
+  clickSubmitButtonOnce(submitBtn);
 
   const waitMs =
     platform === "workable" ? 1200 : platform === "rippling" ? 800 : 500;
@@ -169,7 +257,7 @@ export async function submitBidApplication(
     if (await waitForGreenhouseSubmitConfirmation(2500)) {
       return { submitted: true, submitClicked: true };
     }
-    if (isBidApplicationSubmitted()) {
+    if (isBidApplicationSubmitted(platform)) {
       return { submitted: true, submitClicked: true };
     }
 
@@ -189,6 +277,7 @@ export async function submitBidApplication(
       const verification = await resolveGreenhouseEmailVerification({
         profileEmail,
         profileId: options?.profileId,
+        companyName: options?.companyName,
         requestedAfter,
         fetchCode: fetchGreenhouseVerificationCodeFromBackground,
       });
@@ -210,15 +299,21 @@ export async function submitBidApplication(
     return { submitted: confirmed, submitClicked: true };
   }
 
-  if (platform === "workable" && isTurnstileVisible()) {
-    return { submitted: false, captchaRequired: true, submitClicked: true };
-  }
-  if (platform === "lever" && isHcaptchaBlockingSubmit() && !isBidApplicationSubmitted()) {
-    return { submitted: false, captchaRequired: true, submitClicked: true };
-  }
-  if (isBidApplicationSubmitted()) {
+  const confirmed = await waitForBidApplicationSubmitted(
+    platform,
+    bidSubmitConfirmationTimeoutMs(platform)
+  );
+  if (confirmed) {
     return { submitted: true, submitClicked: true };
   }
+
+  if (platform === "workable" && isTurnstileChallengeVisible()) {
+    return { submitted: false, captchaRequired: true, submitClicked: true };
+  }
+  if (platform === "lever" && isHcaptchaBlockingSubmit()) {
+    return { submitted: false, captchaRequired: true, submitClicked: true };
+  }
+
   return { submitted: false, submitClicked: true };
 }
 
@@ -230,6 +325,7 @@ export async function maybeAutoSubmitBidApplication(params: {
   settleMs?: number;
   profileEmail?: string;
   profileId?: string;
+  companyName?: string;
 }): Promise<{
   submitted: boolean;
   captchaRequired?: boolean;
@@ -237,7 +333,7 @@ export async function maybeAutoSubmitBidApplication(params: {
   verificationRequired?: boolean;
   error?: string;
 }> {
-  const { platform, autoSubmit, unanswered, fillMode = "all", settleMs, profileEmail, profileId } =
+  const { platform, autoSubmit, unanswered, fillMode = "all", settleMs, profileEmail, profileId, companyName } =
     params;
   if (!autoSubmit || unanswered.length > 0 || fillMode === "profile") {
     return { submitted: false };
@@ -245,5 +341,5 @@ export async function maybeAutoSubmitBidApplication(params: {
   const delay =
     settleMs ?? (platform === "workable" || platform === "rippling" ? 1500 : 3000);
   await sleep(delay);
-  return submitBidApplication(platform, { profileEmail, profileId });
+  return submitBidApplication(platform, { profileEmail, profileId, companyName });
 }

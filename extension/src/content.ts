@@ -10,6 +10,7 @@ import { exportLeverCardTemplatesFromDom, filterLeverScanFields } from "./bid-le
 import { filterRipplingScanFields } from "./bid-rippling";
 import { filterWorkableScanFields, collectWorkableApiScanFields, collectWorkableFormFieldsAsync } from "./bid-workable";
 import { prepareBidPage } from "./bid-navigate";
+import { isBidApplicationSubmitted } from "./bid-submit";
 import type { BidJobProfileInfo, BidPlatform } from "./bid-api";
 
 /** Inlined here so content.js bundles without ES import (required for content scripts + executeScript inject). */
@@ -54,6 +55,7 @@ type ContentMessage =
       autoSubmit?: boolean;
       fillMode?: "all" | "profile" | "answers";
       profileId?: string;
+      companyName?: string;
       scanFields?: Array<{
         key: string;
         label: string;
@@ -77,6 +79,7 @@ type ContentMessage =
       };
     }
   | { action: "bidPing" }
+  | { action: "checkBidSubmitted"; platform: BidPlatform }
   | { action: "chatgptPing" }
   | {
       action: "chatgptNewChat";
@@ -1061,6 +1064,7 @@ function registerMessageListener(): void {
           skipNavigate: true,
           fillMode: msg.fillMode ?? "all",
           profileId: typeof msg.profileId === "string" ? msg.profileId : undefined,
+          companyName: typeof msg.companyName === "string" ? msg.companyName : undefined,
           scanFields: Array.isArray(msg.scanFields) ? msg.scanFields : undefined,
           greenhouseRemixEmbed: msg.greenhouseRemixEmbed === true,
           gptQuestionLabels: Array.isArray(msg.gptQuestionLabels) ? msg.gptQuestionLabels : undefined,
@@ -1194,6 +1198,14 @@ function registerMessageListener(): void {
           error: err instanceof Error ? err.message : "Failed to collect job URLs.",
         });
       }
+      return;
+    }
+
+    if (msg.action === "checkBidSubmitted") {
+      sendResponse({
+        ok: true,
+        submitted: isBidApplicationSubmitted(msg.platform),
+      });
       return;
     }
 

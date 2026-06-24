@@ -809,6 +809,7 @@ export async function fillBidForm(params: {
   greenhouseRemixEmbed?: boolean;
   gptQuestionLabels?: string[];
   profileId?: string;
+  companyName?: string;
   leverCardAnswers?: Record<string, string>;
   cardTemplates?: Record<string, Array<{ label: string; type: string; options?: string[] }>>;
 }): Promise<BidFillResult> {
@@ -827,6 +828,7 @@ export async function fillBidForm(params: {
     greenhouseRemixEmbed,
     gptQuestionLabels,
     profileId,
+    companyName,
     leverCardAnswers,
     cardTemplates,
   } = params;
@@ -887,6 +889,7 @@ export async function fillBidForm(params: {
       scanFields,
       gptQuestionLabels,
       profileId,
+      companyName,
     };
     if (isGreenhouseRemixEmbedForm() || greenhouseRemixEmbed === true) {
       return fillGreenhouseRemixBidForm(remixParams);
@@ -1065,6 +1068,7 @@ export async function fillBidForm(params: {
     fillMode,
     profileEmail: profileInfo.email,
     profileId,
+    companyName,
   });
   submitted = autoResult.submitted;
   captchaRequired = autoResult.captchaRequired === true;

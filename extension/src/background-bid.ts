@@ -62,7 +62,11 @@ import {
 import { workableApplyUrl, workableLocationAnswer } from "./bid-workable";
 import { ashbyLocationAnswer, isAshbyLocationLabel } from "./bid-ashby";
 import { isConnectionError, sendTabMessage } from "./tab-messaging";
-import { isGreenhouseSubmitConfirmationUrl } from "./bid-submit";
+import {
+  bidSubmitConfirmationTimeoutMs,
+  isBidSubmitConfirmationUrl,
+  isGreenhouseSubmitConfirmationUrl,
+} from "./bid-submit";
 import {
   greenhouseHispanicEthnicityAnswerFromMap,
   isGreenhouseHispanicEthnicityNoAnswer,
@@ -179,6 +183,48 @@ async function waitForGreenhouseConfirmationInTab(
     const timer = setTimeout(() => finish(false), timeoutMs);
     void poll();
   });
+}
+
+async function waitForBidSubmitConfirmationInTab(
+  tabId: number,
+  platform: BidPlatform,
+  timeoutMs = 15000
+): Promise<boolean> {
+  if (platform === "greenhouse") {
+    return waitForGreenhouseConfirmationInTab(tabId, timeoutMs);
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const url = await readTabUrl(tabId);
+    if (url && isBidSubmitConfirmationUrl(platform, url)) return true;
+    try {
+      const res = await sendTabMessage<{ submitted?: boolean }>(tabId, {
+        action: "checkBidSubmitted",
+        platform,
+      });
+      if (res.submitted) return true;
+    } catch (err) {
+      if (isConnectionError(err)) {
+        await sleep(500);
+        const urlAfter = await readTabUrl(tabId);
+        if (urlAfter && isBidSubmitConfirmationUrl(platform, urlAfter)) return true;
+      }
+    }
+    await sleep(350);
+  }
+
+  const finalUrl = await readTabUrl(tabId);
+  if (finalUrl && isBidSubmitConfirmationUrl(platform, finalUrl)) return true;
+  try {
+    const res = await sendTabMessage<{ submitted?: boolean }>(tabId, {
+      action: "checkBidSubmitted",
+      platform,
+    });
+    return res.submitted === true;
+  } catch {
+    return false;
+  }
 }
 
 type FillBidFormMessageResult = {
@@ -1638,6 +1684,7 @@ async function applySingleJob(
       autoSubmit: options.autoSubmit,
       fillMode: "answers" as const,
       profileId: job.profileId,
+      companyName: job.company,
       scanFields: scanFieldsForFill,
       greenhouseRemixEmbed,
       gptQuestionLabels: options.useChatGpt ? gptQuestionLabels : undefined,
@@ -1696,11 +1743,14 @@ async function applySingleJob(
     if (!fillRes?.ok) {
       if (
         options.autoSubmit &&
-        job.platform === "greenhouse" &&
         tab.id &&
-        (await waitForGreenhouseConfirmationInTab(tab.id, 10000))
+        (await waitForBidSubmitConfirmationInTab(
+          tab.id,
+          job.platform,
+          bidSubmitConfirmationTimeoutMs(job.platform)
+        ))
       ) {
-        status("Submit succeeded — confirmation page loaded.");
+        status("Submit succeeded — confirmation detected.");
         await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
         return finish({ status: "submitted" });
       }
@@ -1724,7 +1774,20 @@ async function applySingleJob(
       return finish({ status: "filled", error: err });
     }
 
-    if (fillRes.captchaRequired) {
+    if (fillRes.captchaRequired && !fillRes.submitted) {
+      if (
+        options.autoSubmit &&
+        tab.id &&
+        (await waitForBidSubmitConfirmationInTab(
+          tab.id,
+          job.platform,
+          bidSubmitConfirmationTimeoutMs(job.platform)
+        ))
+      ) {
+        status("Submit succeeded — confirmation detected.");
+        await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
+        return finish({ status: "submitted" });
+      }
       const err = "Form filled and submit clicked — solve hCaptcha on the page to finish.";
       await updateBidJobStatusApi(job.runFolder, job.filename, "filled", err);
       return finish({ status: "filled", error: err });
@@ -1744,15 +1807,18 @@ async function applySingleJob(
       return finish({ status: "submitted" });
     }
 
-    if (
-      options.autoSubmit &&
-      job.platform === "greenhouse" &&
-      tab.id &&
-      (await waitForGreenhouseConfirmationInTab(tab.id, 8000))
-    ) {
-      status("Submit succeeded — confirmation page loaded.");
-      await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
-      return finish({ status: "submitted" });
+    if (options.autoSubmit && tab.id && !fillRes.submitted) {
+      if (
+        await waitForBidSubmitConfirmationInTab(
+          tab.id,
+          job.platform,
+          bidSubmitConfirmationTimeoutMs(job.platform)
+        )
+      ) {
+        status("Submit succeeded — confirmation detected.");
+        await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
+        return finish({ status: "submitted" });
+      }
     }
 
     const submitNote =

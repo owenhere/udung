@@ -7,6 +7,10 @@ import {
   isGmailOAuthAppConfigured,
 } from "@/lib/gmail-oauth";
 import { getProfileGmailConnection } from "@/lib/profile-gmail";
+import {
+  greenhouseSubjectCompanyMatches,
+  parseGreenhouseSecuritySubjectCompany,
+} from "@/lib/greenhouse-verification-mail";
 
 const GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 
@@ -159,9 +163,11 @@ export async function fetchGreenhouseVerificationCode(options: {
   toEmail: string;
   requestedAfter: Date;
   profileId?: string;
+  companyName?: string;
 }): Promise<string | null> {
   const toEmail = options.toEmail.trim().toLowerCase();
   if (!toEmail) return null;
+  const expectedCompany = options.companyName?.trim() ?? "";
 
   const gmail = await getGmailClientForProfile(options.profileId);
   if (!gmail) {
@@ -176,16 +182,17 @@ export async function fetchGreenhouseVerificationCode(options: {
   const queries = [
     `from:(greenhouse.io OR mail.greenhouse.io) to:${toEmail} after:${afterSec}`,
     `from:greenhouse to:${toEmail} after:${afterSec}`,
-    `subject:(verification OR security OR code) to:${toEmail} after:${afterSec}`,
+    `subject:("Security code for your application" OR verification OR security OR code) to:${toEmail} after:${afterSec}`,
   ];
 
   const seenIds = new Set<string>();
+  const candidates: Array<{ internalDate: number; code: string }> = [];
   try {
     for (const q of queries) {
       const list = await gmail.users.messages.list({
         userId: "me",
         q,
-        maxResults: 8,
+        maxResults: 10,
       });
       for (const item of list.data.messages ?? []) {
         if (!item.id || seenIds.has(item.id)) continue;
@@ -201,20 +208,31 @@ export async function fetchGreenhouseVerificationCode(options: {
           continue;
         }
 
+        const headers = full.data.payload?.headers ?? [];
+        const fromHeader = headers.find((h) => h.name?.toLowerCase() === "from")?.value ?? "";
+        const subjectHeader = headers.find((h) => h.name?.toLowerCase() === "subject")?.value ?? "";
         const body = collectMessageText(full.data.payload);
-        const fromHeader =
-          full.data.payload?.headers?.find((h) => h.name?.toLowerCase() === "from")?.value ?? "";
         if (!/greenhouse/i.test(fromHeader) && !/greenhouse/i.test(body.slice(0, 500))) {
           continue;
         }
 
+        if (expectedCompany) {
+          const subjectCompany = parseGreenhouseSecuritySubjectCompany(subjectHeader);
+          if (!subjectCompany) continue;
+          if (!greenhouseSubjectCompanyMatches(subjectCompany, expectedCompany)) continue;
+        }
+
         const code = parseGreenhouseVerificationCode(body);
-        if (code) return code;
+        if (code) {
+          candidates.push({ internalDate: internalDate || 0, code });
+        }
       }
     }
   } catch (error) {
     throw formatGmailApiError(error);
   }
 
-  return null;
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.internalDate - a.internalDate);
+  return candidates[0]!.code;
 }

@@ -1355,6 +1355,7 @@ export async function fillGreenhouseRemixBidForm(params: {
   scanFields?: RemixScanField[];
   gptQuestionLabels?: string[];
   profileId?: string;
+  companyName?: string;
 }): Promise<BidFillResult> {
   const {
     answers,
@@ -1369,6 +1370,7 @@ export async function fillGreenhouseRemixBidForm(params: {
     scanFields,
     gptQuestionLabels,
     profileId,
+    companyName,
   } = params;
 
   if (!skipNavigate) {
@@ -1502,6 +1504,7 @@ export async function fillGreenhouseRemixBidForm(params: {
     fillMode,
     profileEmail: profileInfo.email,
     profileId,
+    companyName,
   });
   submitted = autoResult.submitted;
   captchaRequired = autoResult.captchaRequired === true;
