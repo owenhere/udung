@@ -92,6 +92,9 @@ export function profileFieldAnswerFromInfo(
     return info.phone.trim();
   }
   if (key.includes("linkedin") && info.linkedin?.trim()) return info.linkedin.trim();
+  if (isGreenhouseAsyncLocationLabel(label) && info.location?.trim()) {
+    return info.location.trim();
+  }
   if (
     key.includes("state") &&
     key.includes("reside") &&

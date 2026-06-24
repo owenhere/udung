@@ -2,8 +2,9 @@ import type { BidFormField, BidFillResult } from "./bid-form";
 import { AUTOCOMPLETE_OPTIONS_SETTLE_MS } from "./bid-form";
 import type { BidJobProfileInfo } from "./bid-api";
 import { prepareBidPage } from "./bid-navigate";
-import { isDirectProfileFieldLabel, normalizeQuestionKey, questionLabelForMatch } from "./chatgpt-parse";
-import { mapFreeformAnswerToChoiceOptions, isGreenhouseAsyncLocationLabel } from "./answer-bank-classify";
+import { isDirectProfileFieldLabel, normalizeQuestionKey, questionLabelForMatch, isAnswerEchoOfFieldLabel, findAnswerForInputName, questionLabelsMatchForFuzzy } from "./chatgpt-parse";
+import { mapFreeformAnswerToChoiceOptions, isGreenhouseAsyncLocationLabel, profileFieldAnswerFromInfo } from "./answer-bank-classify";
+import { isCoverLetterFileFieldLabel } from "./cover-letter-docx";
 import { maybeAutoSubmitBidApplication } from "./bid-submit";
 import {
   greenhouseHispanicEthnicityAnswerFromMap,
@@ -378,13 +379,11 @@ function collectGreenhouseQuestionBlocks(form: HTMLElement): HTMLElement[] {
 }
 
 function isGreenhouseCoverLetterField(field: BidFormField): boolean {
-  const key = normalizeText(field.label);
-  return /cover letter|coverletter|motivation letter/i.test(key);
+  return isCoverLetterFileFieldLabel(field.label);
 }
 
 export function isGreenhouseCoverLetterLabel(label: string): boolean {
-  const key = normalizeText(label);
-  return /cover letter|coverletter|motivation letter/i.test(key);
+  return isCoverLetterFileFieldLabel(label);
 }
 
 function isGreenhouseResumeField(field: BidFormField): boolean {
@@ -517,9 +516,19 @@ async function fillGreenhouseTypeaheadSelect(
   const trimmed = answer.trim();
   if (!trimmed) return false;
 
+  const blockLabel = greenhouseRawLabelFromBlock(block) || greenhouseScanLabelFromBlock(block);
+  if (blockLabel && isAnswerEchoOfFieldLabel(trimmed, blockLabel)) return false;
+
+  const isLocation = isGreenhouseLocationTypeaheadBlock(block);
+
   if (isGreenhouseSelectFilled(block)) {
-    const current = greenhouseSelectDisplayValue(block);
-    if (current && greenhouseOptionMatches(trimmed, current)) return true;
+    if (isLocation) {
+      if (greenhouseLocationAccepts(block, trimmed)) return true;
+      await clearGreenhouseSelectSelection(block);
+    } else {
+      const current = greenhouseSelectDisplayValue(block);
+      if (current && greenhouseOptionMatches(trimmed, current)) return true;
+    }
   }
 
   const combobox = greenhouseCombobox(block);
@@ -554,7 +563,9 @@ async function fillGreenhouseTypeaheadSelect(
     const preferFirst =
       options?.preferFirstOption === true || isGreenhouseLocationTypeaheadBlock(block);
     let optionEl: HTMLElement | null | undefined;
-    if (preferFirst) {
+    if (preferFirst && isLocation) {
+      optionEl = greenhousePickLocationOption(liveOptions, searchValue, trimmed);
+    } else if (preferFirst) {
       optionEl = liveOptions[0]?.el ?? null;
     } else {
       const { targets } = greenhouseMatchSelectAnswer(trimmed, liveTexts);
@@ -574,6 +585,7 @@ async function fillGreenhouseTypeaheadSelect(
   };
 
   const searchText = options?.searchText ?? trimmed;
+  if (blockLabel && isAnswerEchoOfFieldLabel(searchText, blockLabel)) return false;
   if (await tryFill(searchText)) return true;
 
   if (options?.otherFallback) {
@@ -586,6 +598,104 @@ function greenhouseLocationSearchText(location: string): string {
   const trimmed = location.trim();
   const cityPart = trimmed.split(",")[0]?.trim();
   return cityPart || trimmed;
+}
+
+function greenhouseLocationStateHint(location: string): string | null {
+  const match = location.trim().match(/,\s*([A-Z]{2})\b/);
+  return match?.[1]?.toLowerCase() ?? null;
+}
+
+export function greenhouseLocationAccepts(block: HTMLElement, desiredAnswer: string): boolean {
+  const current = greenhouseSelectDisplayValue(block);
+  if (!current) return false;
+  const city = greenhouseLocationSearchText(desiredAnswer).toLowerCase();
+  if (!city || isAnswerEchoOfFieldLabel(desiredAnswer, current)) return false;
+  return current.toLowerCase().includes(city);
+}
+
+function greenhousePickLocationOption(
+  liveOptions: Array<{ el: HTMLElement; text: string }>,
+  searchText: string,
+  fullAnswer: string
+): HTMLElement | null {
+  const city = greenhouseLocationSearchText(searchText).toLowerCase();
+  const state = greenhouseLocationStateHint(fullAnswer);
+  if (!city) return liveOptions[0]?.el ?? null;
+
+  let best: { el: HTMLElement; score: number } | null = null;
+  for (const item of liveOptions) {
+    const text = item.text.toLowerCase();
+    if (!text.includes(city)) continue;
+    let score = city.length;
+    if (state && text.includes(state)) score += 20;
+    if (text.includes("united states") || /\busa\b/.test(text)) score += 5;
+    if (!best || score > best.score) best = { el: item.el, score };
+  }
+  return best?.el ?? liveOptions[0]?.el ?? null;
+}
+
+async function clearGreenhouseSelectSelection(block: HTMLElement): Promise<boolean> {
+  const clearBtn = block.querySelector<HTMLButtonElement>(
+    'button[data-testid="clear-selection"], button[aria-label="Clear selections"]'
+  );
+  if (!clearBtn) return false;
+  clearBtn.click();
+  await sleep(GH.short);
+  return !greenhouseSelectDisplayValue(block);
+}
+
+function greenhouseStrictLocationAnswer(
+  field: BidFormField,
+  answers: Record<string, string>
+): string {
+  const label = field.label;
+  const matchLabel = questionLabelForMatch(label);
+  const keys = [
+    field.key,
+    field.key.replace(/^gh-/, ""),
+    field.input?.id,
+    field.input?.id ? `gh-${field.input.id}` : "",
+    label,
+    matchLabel,
+    normalizeQuestionKey(label),
+    normalizeQuestionKey(matchLabel),
+    label.toLowerCase(),
+    matchLabel.toLowerCase(),
+  ];
+  for (const key of keys) {
+    const value = key ? answers[key]?.trim() : "";
+    if (value && !isAnswerEchoOfFieldLabel(value, label)) return value;
+  }
+  const fromInputName = findAnswerForInputName(answers, label) ?? findAnswerForInputName(answers, matchLabel);
+  if (fromInputName?.trim() && !isAnswerEchoOfFieldLabel(fromInputName, label)) {
+    return fromInputName.trim();
+  }
+  return "";
+}
+
+export async function tryFillGreenhouseAsyncLocationField(
+  field: BidFormField,
+  answers: Record<string, string>,
+  profileInfo?: BidJobProfileInfo
+): Promise<boolean> {
+  if (!isGreenhouseAsyncTypeaheadSelect(field)) return false;
+  const block = resolveGreenhouseBlock(field);
+
+  const fromAnswers = greenhouseStrictLocationAnswer(field, answers);
+  const fromProfile = profileInfo
+    ? profileValueForLabel(field.label, profileInfo)?.trim() ||
+      profileFieldAnswerFromInfo(field.label, profileInfo)?.trim()
+    : "";
+  const answer = fromAnswers || fromProfile;
+  if (!answer || isAnswerEchoOfFieldLabel(answer, field.label)) return false;
+
+  if (greenhouseLocationAccepts(block, answer)) return true;
+
+  const searchText = greenhouseTypeaheadSearchText(field, answer);
+  return fillGreenhouseTypeaheadSelect(block, answer, {
+    searchText,
+    preferFirstOption: isGreenhouseLocationField(field),
+  });
 }
 
 function isGreenhouseEducationSelectField(field: BidFormField): boolean {
@@ -3257,7 +3367,7 @@ const COVER_LETTER_DOCX_MIME =
 export async function uploadGreenhouseCoverLetterDocx(docxBytes: ArrayBuffer): Promise<boolean> {
   const fields = collectGreenhouseFormFields();
   for (const field of fields) {
-    if (field.type !== "file" || !isGreenhouseCoverLetterField(field)) continue;
+    if (field.type !== "file" || !field.required || !isGreenhouseCoverLetterField(field)) continue;
     const block = resolveGreenhouseBlock(field);
     if (isGreenhouseFileFilled(block)) return true;
     const fileInput = block.querySelector<HTMLInputElement>('input[type="file"]');
@@ -3336,6 +3446,11 @@ function pushUnanswered(
 }
 
 function greenhouseAnswerForField(field: BidFormField, answers: Record<string, string>): string {
+  if (isGreenhouseAsyncLocationLabel(field.label) || field.input?.id === "candidate-location") {
+    const strict = greenhouseStrictLocationAnswer(field, answers);
+    if (strict) return strict;
+  }
+
   const matchLabel = questionLabelForMatch(field.label);
   const coreLabel = stripPromptDecorations(matchLabel);
   const labelKey = normalizeText(matchLabel);
@@ -3354,18 +3469,24 @@ function greenhouseAnswerForField(field: BidFormField, answers: Record<string, s
     coreLabel.toLowerCase(),
   ];
   for (const key of variants) {
-    if (key && answers[key]) return answers[key];
+    const value = key ? answers[key]?.trim() : "";
+    if (value && !isAnswerEchoOfFieldLabel(value, field.label)) return value;
   }
   const entries = Object.entries(answers);
   const exact = entries.find(
     ([k]) => normalizeQuestionKey(questionLabelForMatch(stripPromptDecorations(k))) === normalizedKey
   );
-  if (exact) return exact[1];
-  const fuzzy = entries.find(([k]) => {
-    const nk = normalizeQuestionKey(questionLabelForMatch(stripPromptDecorations(k)));
-    return nk.includes(normalizedKey) || normalizedKey.includes(nk);
-  });
-  return fuzzy?.[1] || "";
+  if (exact?.[1]?.trim() && !isAnswerEchoOfFieldLabel(exact[1], field.label)) return exact[1];
+  let best: { score: number; value: string } | null = null;
+  for (const [rawKey, value] of entries) {
+    const v = value.trim();
+    if (!v || isAnswerEchoOfFieldLabel(v, field.label)) continue;
+    const nk = normalizeQuestionKey(questionLabelForMatch(stripPromptDecorations(rawKey)));
+    if (!nk || !questionLabelsMatchForFuzzy(nk, normalizedKey)) continue;
+    const score = Math.min(nk.length, normalizedKey.length);
+    if (!best || score > best.score) best = { score, value: v };
+  }
+  return best?.value ?? "";
 }
 
 async function fillGreenhouseCustomSelect(
@@ -3467,12 +3588,15 @@ async function fillGreenhouseRequiredSelectFields(params: {
       const answer =
         greenhouseAnswerForField(f, params.answers) ||
         greenhouseResumeValueForField(f, params.resumeProfile, params.profileInfo, {
-          includeProfile: false,
+          includeProfile: true,
         }) ||
         "";
       if (!answer) return false;
 
       const block = resolveGreenhouseBlock(f);
+      if (isGreenhouseLocationField(f)) {
+        return !greenhouseLocationAccepts(block, answer);
+      }
       if (!isGreenhouseSelectFilled(block)) return true;
       const current = greenhouseSelectDisplayValue(block);
       return !(current && greenhouseOptionMatches(answer, current));
@@ -3499,11 +3623,24 @@ async function fillGreenhouseRequiredSelectFields(params: {
     const answer =
       greenhouseAnswerForField(field, params.answers) ||
       greenhouseResumeValueForField(field, params.resumeProfile, params.profileInfo, {
-        includeProfile: false,
+        includeProfile: true,
       }) ||
       "";
     if (!answer) {
       ghLog("select skip: no answer", { label: ghFieldLabel(field) });
+      continue;
+    }
+
+    if (isGreenhouseLocationField(field)) {
+      if (await tryFillGreenhouseAsyncLocationField(field, params.answers, params.profileInfo)) {
+        filled++;
+        liveFields = collectGreenhouseFormFields();
+        ghLog("select OK: location typeahead", { label: ghFieldLabel(field) });
+      } else {
+        ghLog("select FAIL: location typeahead", { label: ghFieldLabel(field) });
+        pushUnanswered(params.unanswered, field, params.unansweredKeys);
+      }
+      await sleep(GH.betweenFields);
       continue;
     }
 
@@ -3722,6 +3859,7 @@ export async function fillGreenhouseBidForm(params: {
       if (field.type === "file") {
         if (
           coverLetterDocxBytes &&
+          field.required &&
           isGreenhouseCoverLetterField(field) &&
           !isGreenhouseFileFilled(resolveGreenhouseBlock(field))
         ) {

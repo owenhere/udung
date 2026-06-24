@@ -1899,6 +1899,7 @@ export async function fillWorkableBidForm(params: {
       if (
         fillMode === "answers" &&
         isWorkableCoverLetterField(field) &&
+        field.required &&
         coverLetterDocxBytes
       ) {
         const fileInput = workableCoverLetterFileInput(field);

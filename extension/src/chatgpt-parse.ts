@@ -453,6 +453,7 @@ export function isStableFieldId(key: string): boolean {
   if (k === "name" || k === "email" || k === "phone" || k === "location" || k === "org") {
     return true;
   }
+  if (k === "candidate-location") return true;
   return k.startsWith("cards[") || k.startsWith("urls[") || /^question_\d+$/i.test(k);
 }
 
@@ -587,6 +588,12 @@ export function parseLeverBatchQaJsonResponse(
     const value = answer.trim();
     if (!key || !value) return;
     ingestBatchEntryById(result, key, value);
+    const keyNorm = normalizeQuestionKey(key);
+    if (key === "candidate-location" || keyNorm === "location city" || key === "Location (City)") {
+      ingestBatchEntryById(result, "candidate-location", value);
+      ingestBatchEntryById(result, "gh-candidate-location", value);
+      ingestBatchEntryById(result, "Location (City)", value);
+    }
   };
 
   if (Array.isArray(parsed)) {
@@ -954,6 +961,14 @@ export function normalizeQuestionKey(label: string): string {
     .trim();
 }
 
+/** True when an answer is just the field label echoed back (e.g. typing "Location (City)" into Location). */
+export function isAnswerEchoOfFieldLabel(answer: string, label: string): boolean {
+  const a = normalizeQuestionKey(questionLabelForMatch(stripPromptDecorations(answer)));
+  const l = normalizeQuestionKey(questionLabelForMatch(stripPromptDecorations(label)));
+  if (!a || !l) return false;
+  return a === l;
+}
+
 function workAuthorizationLabelKeyMatches(key: string): boolean {
   if (
     /require.*sponsor|need.*sponsor|will.*sponsor|commence.*sponsor|employment based visa|h ?1 ?b/.test(
@@ -1123,8 +1138,10 @@ function isPhoneQuestionForPrompt(label: string): boolean {
   );
 }
 
+import { isCoverLetterFileFieldLabel } from "./cover-letter-docx";
+
 function isCoverLetterQuestionLabel(label: string): boolean {
-  return /cover letter|coverletter|motivation letter/i.test((label || "").trim().toLowerCase());
+  return isCoverLetterFileFieldLabel(label);
 }
 
 export function formatQuestionForPrompt(q: {

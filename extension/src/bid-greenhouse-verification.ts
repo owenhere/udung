@@ -1,6 +1,21 @@
 import { findBidSubmitButton } from "./bid-submit";
 import type { GreenhouseVerificationCodeFetch } from "./bid-verification-proxy";
 
+/** Greenhouse email verification timing — keep polls short; Gmail fetch is the slow part. */
+const GH_VERIFY = {
+  fetchDeadlineMs: 45_000,
+  pollIntervalMs: 1_500,
+  /** Brief pause so a second code email can arrive before we fill. */
+  replacementSettleMs: 1_200,
+  replacementRechecks: 1,
+  formVisibleTimeoutMs: 8_000,
+  formVisiblePollMs: 250,
+  submitEnabledTimeoutMs: 5_000,
+  submitEnabledPollMs: 150,
+  afterFillMs: 200,
+  afterSubmitMs: 600,
+  resubmitRetryMs: 800,
+} as const;
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -81,22 +96,26 @@ export async function fillGreenhouseSecurityCode(code: string): Promise<boolean>
   return inputs.every((input, index) => input.value === normalized[index]);
 }
 
-async function waitForGreenhouseSubmitEnabled(timeoutMs = 8000): Promise<boolean> {
+async function waitForGreenhouseSubmitEnabled(
+  timeoutMs: number = GH_VERIFY.submitEnabledTimeoutMs
+): Promise<boolean> {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     const btn = findBidSubmitButton("greenhouse");
     if (btn instanceof HTMLButtonElement && !btn.disabled) return true;
     if (btn && !(btn instanceof HTMLButtonElement)) return true;
-    await sleep(200);
+    await sleep(GH_VERIFY.submitEnabledPollMs);
   }
   return false;
 }
 
-export async function waitForGreenhouseEmailVerification(timeoutMs = 12000): Promise<boolean> {
+export async function waitForGreenhouseEmailVerification(
+  timeoutMs: number = GH_VERIFY.formVisibleTimeoutMs
+): Promise<boolean> {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     if (isGreenhouseEmailVerificationVisible()) return true;
-    await sleep(400);
+    await sleep(GH_VERIFY.formVisiblePollMs);
   }
   return isGreenhouseEmailVerificationVisible();
 }
@@ -104,12 +123,12 @@ export async function waitForGreenhouseEmailVerification(timeoutMs = 12000): Pro
 export async function clickGreenhouseSubmitButton(): Promise<boolean> {
   const submitBtn = findBidSubmitButton("greenhouse");
   if (!submitBtn) return false;
-  await sleep(200);
+  await sleep(GH_VERIFY.afterFillMs);
   clickSubmitButtonOnce(submitBtn);
   return true;
 }
 
-/** Greenhouse often sends two codes in quick succession — prefer the latest matching email. */
+/** Greenhouse may send a second code — one quick recheck after the first hit. */
 async function fetchLatestGreenhouseVerificationCode(
   fetchCode: GreenhouseVerificationCodeFetch,
   email: string,
@@ -117,22 +136,23 @@ async function fetchLatestGreenhouseVerificationCode(
   profileId?: string,
   companyName?: string
 ): Promise<string | null> {
-  const deadline = Date.now() + 90_000;
+  const deadline = Date.now() + GH_VERIFY.fetchDeadlineMs;
   let code: string | null = null;
 
   while (Date.now() < deadline) {
     code = await fetchCode(email, requestedAfter, profileId, companyName);
     if (code) break;
-    await sleep(3000);
+    await sleep(GH_VERIFY.pollIntervalMs);
   }
   if (!code) return null;
 
-  // Wait for a possible replacement code before filling the form.
-  await sleep(3000);
-  for (let attempt = 0; attempt < 3; attempt++) {
+  await sleep(GH_VERIFY.replacementSettleMs);
+  for (let attempt = 0; attempt < GH_VERIFY.replacementRechecks; attempt++) {
     const latest = await fetchCode(email, requestedAfter, profileId, companyName);
     if (latest) code = latest;
-    await sleep(3000);
+    if (attempt < GH_VERIFY.replacementRechecks - 1) {
+      await sleep(GH_VERIFY.replacementSettleMs);
+    }
   }
 
   return code;
@@ -184,15 +204,15 @@ export async function resolveGreenhouseEmailVerification(params: {
   }
 
   await waitForGreenhouseSubmitEnabled();
-  await sleep(300);
+  await sleep(GH_VERIFY.afterFillMs);
   if (!(await clickGreenhouseSubmitButton())) {
     return { resolved: false, error: "Could not click Submit application after verification code" };
   }
 
-  await sleep(1000);
+  await sleep(GH_VERIFY.afterSubmitMs);
   if (isGreenhouseEmailVerificationVisible()) {
     try {
-      await sleep(2000);
+      await sleep(GH_VERIFY.resubmitRetryMs);
       const retryCode = await params.fetchCode(
         email,
         params.requestedAfter,
@@ -202,13 +222,12 @@ export async function resolveGreenhouseEmailVerification(params: {
       if (retryCode && retryCode !== code) {
         if (await fillGreenhouseSecurityCode(retryCode)) {
           await waitForGreenhouseSubmitEnabled();
-          await sleep(300);
+          await sleep(GH_VERIFY.afterFillMs);
           await clickGreenhouseSubmitButton();
-          await sleep(1000);
+          await sleep(GH_VERIFY.afterSubmitMs);
         }
       }
-    } catch {
-      // fall through to visibility check below
+    } catch {      // fall through to visibility check below
     }
     if (isGreenhouseEmailVerificationVisible()) {
       return { resolved: false, error: "Greenhouse verification form still visible after resubmit" };

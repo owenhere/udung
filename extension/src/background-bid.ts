@@ -26,6 +26,7 @@ import {
   findAnswerInParsedObject,
   isDirectProfileFieldLabel,
   isLinkedInProfileLabel,
+  isAnswerEchoOfFieldLabel,
   isVisaSponsorshipQuestionLabel,
   isWorkAuthorizationQuestionLabel,
   findWorkAuthorizationAnswer,
@@ -375,9 +376,23 @@ function isGreenhouseRemixEmbedUrl(url: string): boolean {
   }
 }
 
-function greenhouseRemixGptKeyForField(field: { key: string }): string | undefined {
+function greenhouseRemixGptKeyForField(field: { key: string; label: string }): string | undefined {
   const bareKey = field.key.replace(/^gh-/, "");
-  return isGreenhouseCustomQuestionKey(bareKey) ? bareKey : undefined;
+  if (isGreenhouseCustomQuestionKey(bareKey)) return bareKey;
+  if (bareKey === "candidate-location" || isGreenhouseAsyncLocationLabel(field.label)) {
+    return "candidate-location";
+  }
+  if (
+    bareKey === "race" ||
+    bareKey === "gender" ||
+    bareKey === "hispanic_ethnicity" ||
+    bareKey === "veteran_status" ||
+    bareKey === "disability_status" ||
+    isGreenhouseRaceFieldLabel(field.label)
+  ) {
+    return bareKey === "race" || isGreenhouseRaceFieldLabel(field.label) ? "race" : bareKey;
+  }
+  return undefined;
 }
 
 function useStableIdGptBatch(platform: BidPlatform, greenhouseRemixEmbed?: boolean): boolean {
@@ -425,6 +440,7 @@ function shouldResolveField(
       if (/^(first_name|last_name|preferred_name|email|phone|country|resume|resume_text)$/i.test(bareKey)) {
         return false;
       }
+      if (isGreenhouseAsyncLocationLabel(field.label) || bareKey === "candidate-location") return false;
       if (isDirectProfileFieldLabel(field.label)) return false;
       if (isGreenhouseCustomQuestionKey(bareKey)) return true;
       if (!field.required) return false;
@@ -447,6 +463,7 @@ function shouldResolveField(
     if (/^(first_name|last_name|preferred_name|email|phone|country|resume|resume_text)$/i.test(bareKey)) {
       return false;
     }
+    if (isGreenhouseAsyncLocationLabel(field.label) || bareKey === "candidate-location") return false;
     if (isDirectProfileFieldLabel(field.label)) return false;
     if (isGreenhouseCustomQuestionKey(bareKey)) return true;
     if (!field.required) return false;
@@ -700,6 +717,20 @@ async function resolveBatchQuestionAnswers(
         continue;
       }
     }
+    if (platform === "greenhouse") {
+      const bareKey = field.key.replace(/^gh-/, "");
+      if (
+        !answers[field.key]?.trim() &&
+        (isGreenhouseAsyncLocationLabel(field.label) || bareKey === "candidate-location") &&
+        job.profileInfo?.location?.trim()
+      ) {
+        const loc = job.profileInfo.location.trim();
+        storeAnswer(answers, field, loc);
+        answers["candidate-location"] = loc;
+        answers["gh-candidate-location"] = loc;
+        continue;
+      }
+    }
     if (platform === "workable" && isDirectProfileFieldLabel(field.label)) {
       const fromProfile = profileTextAnswerFromJob(field.label, job.profile);
       if (fromProfile) {
@@ -909,7 +940,7 @@ async function resolveBatchQuestionAnswers(
   const coverLetterFileField = uniqueFields.find(
     (field) =>
       field.type === "file" &&
-      field.required !== false &&
+      field.required === true &&
       isCoverLetterQuestionLabel(field.label)
   );
   if (useChatGpt && coverLetterFileField) {
@@ -1445,6 +1476,20 @@ function attachResolvedAnswersToScanFields<
 
     if (!resolved) return field;
 
+    if (
+      isGreenhouseAsyncLocationLabel(field.label) &&
+      isAnswerEchoOfFieldLabel(resolved, field.label)
+    ) {
+      const answerKey = pendingIndex >= 0 ? gptQuestionLabels[pendingIndex] : field.label;
+      resolved =
+        findAnswerForInputName(answers, answerKey)?.trim() ||
+        findBatchAnswerForLabel(answers, field.label, {
+          index: pendingIndex >= 0 ? pendingIndex : undefined,
+          questionLabels: gptQuestionLabels,
+        })?.trim() ||
+        "";
+    }
+
     let matchOptions = field.options ?? ["Yes", "No"];
     if (
       bareKey === "hispanic_ethnicity" ||
@@ -1466,10 +1511,15 @@ function attachResolvedAnswersToScanFields<
       ];
     }
 
-    if (field.type === "select" || field.options?.length) {
+    if (
+      (field.type === "select" || field.options?.length) &&
+      !isGreenhouseAsyncLocationLabel(field.label)
+    ) {
       const mapped = mapFreeformAnswerToChoiceOptions(field.label, resolved, matchOptions);
       if (mapped) resolved = mapped;
     }
+
+    if (!resolved || isAnswerEchoOfFieldLabel(resolved, field.label)) return field;
 
     return { ...field, resolvedAnswer: resolved };
   });
@@ -1796,7 +1846,10 @@ async function applySingleJob(
 
     let coverLetterDocxBytes: number[] | undefined;
     const coverLetterScanField = scanRes.fields?.find(
-      (f) => f.type === "file" && isCoverLetterQuestionLabel(f.label)
+      (f) =>
+        f.type === "file" &&
+        f.required === true &&
+        isCoverLetterQuestionLabel(f.label)
     );
     if (coverLetterScanField && options.useChatGpt) {
       const coverText = extractCoverLetterTextFromAnswers(answers, coverLetterScanField.label);

@@ -2,17 +2,19 @@ import type { BidFillResult, BidFormField } from "./bid-form";
 import type { BidJobProfileInfo } from "./bid-api";
 import { prepareBidPage } from "./bid-navigate";
 import { maybeAutoSubmitBidApplication } from "./bid-submit";
-import { mapFreeformAnswerToChoiceOptions, matchPersonalAnswerToOptions, profileFieldAnswerFromInfo } from "./answer-bank-classify";
+import { mapFreeformAnswerToChoiceOptions, matchPersonalAnswerToOptions, profileFieldAnswerFromInfo, isGreenhouseAsyncLocationLabel } from "./answer-bank-classify";
 import {
   findAnswerByLabelVariants,
   findBatchAnswerForLabel,
   findVisaSponsorshipAnswer,
+  isAnswerEchoOfFieldLabel,
   isDirectProfileFieldLabel,
   isLinkedInProfileLabel,
   isVisaSponsorshipQuestionLabel,
   isWorkAuthorizationWithoutSponsorshipLabel,
   normalizeQuestionKey,
   questionLabelForMatch,
+  questionLabelsMatchForFuzzy,
 } from "./chatgpt-parse";
 import {
   collectGreenhouseFormFields,
@@ -58,6 +60,8 @@ import {
   isGreenhouseRaceFieldApplicable,
   isGreenhouseRaceFieldLabel,
   tryFillGreenhouseProfileField,
+  tryFillGreenhouseAsyncLocationField,
+  greenhouseLocationAccepts,
 } from "./bid-greenhouse";
 
 type RemixScanField = {
@@ -231,7 +235,7 @@ function remixAnswerByScanField(
     normalizeQuestionKey(questionLabelForMatch(snap.label)),
   ]) {
     const value = answers[key]?.trim();
-    if (value) return value;
+    if (value && !isAnswerEchoOfFieldLabel(value, snap.label)) return value;
   }
 
   const fromVariants = findAnswerByLabelVariants(answers, snap.label);
@@ -263,13 +267,11 @@ function remixAnswerByScanField(
   const snapNorm = normalizeQuestionKey(questionLabelForMatch(snap.label));
   let best: { score: number; value: string } | null = null;
   for (const [rawKey, value] of Object.entries(answers)) {
-    if (!value.trim()) continue;
+    if (!value.trim() || isAnswerEchoOfFieldLabel(value, snap.label)) continue;
     const keyNorm = normalizeQuestionKey(questionLabelForMatch(rawKey));
-    if (!keyNorm) continue;
-    if (keyNorm === snapNorm || keyNorm.includes(snapNorm) || snapNorm.includes(keyNorm)) {
-      const score = Math.min(keyNorm.length, snapNorm.length);
-      if (!best || score > best.score) best = { score, value: value.trim() };
-    }
+    if (!keyNorm || !questionLabelsMatchForFuzzy(keyNorm, snapNorm)) continue;
+    const score = Math.min(keyNorm.length, snapNorm.length);
+    if (!best || score > best.score) best = { score, value: value.trim() };
   }
   return best?.value ?? "";
 }
@@ -343,7 +345,7 @@ function remixResolveAnswer(
   answers: Record<string, string>,
   gptQuestionLabels?: string[]
 ): string {
-  if (snap.resolvedAnswer?.trim()) {
+  if (snap.resolvedAnswer?.trim() && !isAnswerEchoOfFieldLabel(snap.resolvedAnswer, snap.label)) {
     remixLog("answer: resolvedAnswer", {
       id: snap.key,
       label: remixFieldLabel(snap),
@@ -527,7 +529,9 @@ async function fillRemixSnapField(
   answer: string,
   unanswered: BidFillResult["unanswered"],
   unansweredKeys: Set<string>,
-  scanFields?: RemixScanField[]
+  scanFields?: RemixScanField[],
+  answers?: Record<string, string>,
+  gptQuestionLabels?: string[]
 ): Promise<boolean> {
   const id = snap.key.replace(/^gh-/, "");
   const isSelect =
@@ -580,9 +584,25 @@ async function fillRemixSnapField(
     };
 
     const options = remixSelectOptionsForSnap(snap, snap.options, scanFields);
-    const resolved =
+    let resolved =
       mapFreeformAnswerToChoiceOptions(snap.label, answer, options.length ? options : undefined) ??
       answer.trim();
+    if (isAnswerEchoOfFieldLabel(resolved, snap.label) && answers) {
+      const retry =
+        greenhouseAnswerForField(
+          {
+            key: snap.key,
+            label: snap.label,
+            type: "select",
+            required: true,
+            element: block,
+            input: combobox,
+            customSelect: true,
+          },
+          answers
+        ) || remixResolveAnswer(snap, answers, gptQuestionLabels);
+      if (retry && !isAnswerEchoOfFieldLabel(retry, snap.label)) resolved = retry;
+    }
 
     let ok = false;
     let method = "";
@@ -763,13 +783,21 @@ async function fillGreenhouseRemixFromScanSnapshot(params: {
       continue;
     }
 
-    if (remixSnapAlreadyFilled(snap, live)) {
+    const answer = remixResolveAnswer(snap, params.answers, params.gptQuestionLabels);
+
+    if (id === "candidate-location" || isGreenhouseAsyncLocationLabel(snap.label)) {
+      const block = live.closest(".select__container") as HTMLElement | null;
+      if (block && answer && greenhouseLocationAccepts(block, answer)) {
+        remixLog("skip: location already correct", { id, answer: answer.slice(0, 40) });
+        filledCount++;
+        continue;
+      }
+    } else if (remixSnapAlreadyFilled(snap, live)) {
       remixLog("skip: already filled", { id, label: remixFieldLabel(snap) });
       filledCount++;
       continue;
     }
 
-    const answer = remixResolveAnswer(snap, params.answers, params.gptQuestionLabels);
     if (!answer) {
       if (remixIsCustomQuestionSnap(snap)) {
         remixLog("skip: unanswered — no answer", { id, label: remixFieldLabel(snap) });
@@ -794,7 +822,9 @@ async function fillGreenhouseRemixFromScanSnapshot(params: {
         answer,
         params.unanswered,
         params.unansweredKeys,
-        params.scanFields
+        params.scanFields,
+        params.answers,
+        params.gptQuestionLabels
       )
     ) {
       filledCount++;
@@ -1002,7 +1032,7 @@ function remixAnswerForLiveField(
   const id = field.input?.id || field.key.replace(/^gh-/, "");
   for (const key of [field.key, `gh-${id}`, id].filter(Boolean)) {
     const direct = answers[key]?.trim();
-    if (direct) return direct;
+    if (direct && !isAnswerEchoOfFieldLabel(direct, field.label)) return direct;
   }
 
   const snap = remixSnapForField(field, scanFields);
@@ -1291,6 +1321,27 @@ async function fillGreenhouseRemixFromLiveDom(params: {
 
   let filledCount = 0;
 
+  const locationTemplate = collectGreenhouseFormFields().find(
+    (f) =>
+      f.required &&
+      (f.input?.id === "candidate-location" || isGreenhouseAsyncLocationLabel(f.label))
+  );
+  if (locationTemplate) {
+    const locationField = matchLiveGreenhouseField(
+      locationTemplate,
+      collectGreenhouseFormFields()
+    );
+    if (
+      await tryFillGreenhouseAsyncLocationField(
+        locationField,
+        params.answers,
+        params.profileInfo
+      )
+    ) {
+      filledCount++;
+    }
+  }
+
   // Primary: walk scan snapshot by question id — same click path as scan (`readGreenhouseSelectOptions`).
   filledCount += await fillGreenhouseRemixFromScanSnapshot(params);
 
@@ -1301,8 +1352,24 @@ async function fillGreenhouseRemixFromLiveDom(params: {
     for (const template of liveFields) {
       if (template.type === "file" || !template.required) continue;
       const field = matchLiveGreenhouseField(template, liveFields);
-      if (isRemixFieldFilled(field)) continue;
       const fieldId = field.input?.id || field.key.replace(/^gh-/, "");
+      if (
+        fieldId === "candidate-location" ||
+        isGreenhouseAsyncLocationLabel(field.label)
+      ) {
+        if (
+          await tryFillGreenhouseAsyncLocationField(
+            field,
+            params.answers,
+            params.profileInfo
+          )
+        ) {
+          filledCount++;
+        }
+        await sleep(REMIX_GH.betweenFields);
+        continue;
+      }
+      if (isRemixFieldFilled(field)) continue;
       if (
         (fieldId === "race" || isGreenhouseRaceFieldLabel(field.label)) &&
         !isGreenhouseRaceFieldApplicable(params.answers)

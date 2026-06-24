@@ -30,21 +30,41 @@ export async function buildCoverLetterDocx(plainText: string): Promise<ArrayBuff
   return Packer.toArrayBuffer(doc);
 }
 
-export function isCoverLetterQuestionLabel(label: string): boolean {
+/** True for a cover-letter file-upload label (short), not long legal questions that mention "cover letter". */
+export function isCoverLetterFileFieldLabel(label: string): boolean {
   const key = (label || "").trim().toLowerCase();
-  return /cover letter|coverletter|motivation letter/.test(key);
+  if (!/(^cover letter\b|coverletter|motivation letter)/.test(key)) return false;
+  if (key.length > 72) return false;
+  if (
+    /privacy|acknowledg|consent|accuracy|misrepresent|questionnaire|assessment|recording|candidate privacy/i.test(
+      key
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/** @deprecated Use isCoverLetterFileFieldLabel — kept for imports that mean file-field labels. */
+export function isCoverLetterQuestionLabel(label: string): boolean {
+  return isCoverLetterFileFieldLabel(label);
 }
 
 export function extractCoverLetterTextFromAnswers(
   answers: Record<string, string>,
   labelHint?: string
 ): string {
+  const synthetic =
+    answers["gh-cover_letter_text"]?.trim() ||
+    answers["workable-cover_letter_text"]?.trim();
+  if (synthetic) return synthetic;
+
   const labels = [
     labelHint,
     "Cover Letter",
     "cover letter",
     "Motivation Letter",
-  ].filter((l): l is string => Boolean(l?.trim()));
+  ].filter((l): l is string => Boolean(l?.trim() && isCoverLetterFileFieldLabel(l)));
 
   for (const label of labels) {
     const direct =
@@ -52,16 +72,6 @@ export function extractCoverLetterTextFromAnswers(
       answers[label.toLowerCase()]?.trim() ||
       answers[label.replace(/\s+/g, " ").toLowerCase()]?.trim();
     if (direct) return direct;
-  }
-
-  const synthetic =
-    answers["gh-cover_letter_text"]?.trim() ||
-    answers["workable-cover_letter_text"]?.trim();
-  if (synthetic) return synthetic;
-
-  for (const [key, value] of Object.entries(answers)) {
-    if (!value?.trim()) continue;
-    if (isCoverLetterQuestionLabel(key)) return value.trim();
   }
 
   return "";
