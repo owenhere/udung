@@ -1,4 +1,4 @@
-import { ObjectId } from "mongodb";
+import { ObjectId, type Filter } from "mongodb";
 import { getDb, collections } from "@/lib/db";
 import { normalizeQuestionKey } from "@/lib/extension-qa-jobs";
 
@@ -54,18 +54,16 @@ export async function findAnswerInBank(params: {
   const db = await getDb();
   const coll = db.collection<AnswerBankDoc>(collections.answerBank);
 
-  const profileFilter = params.profileId
-    ? { $or: [{ profileId: params.profileId }, { profileId: { $exists: false } }, { profileId: null }] }
-    : {};
+  const filter: Filter<AnswerBankDoc> = {
+    questionKey,
+    createdBy: params.createdBy,
+  };
 
-  const doc = await coll.findOne(
-    {
-      questionKey,
-      createdBy: params.createdBy,
-      ...profileFilter,
-    },
-    { sort: { updatedAt: -1 } }
-  );
+  if (params.profileId) {
+    filter.$or = [{ profileId: params.profileId }, { profileId: { $exists: false } }];
+  }
+
+  const doc = await coll.findOne(filter, { sort: { updatedAt: -1 } });
 
   return doc;
 }
