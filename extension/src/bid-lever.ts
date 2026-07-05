@@ -33,18 +33,17 @@ export type LeverQuestionGroup = {
   uniqids: Array<{ id: string; option?: string }>;
 };
 
-/** Lever bid policy — update here when changing Lever auto-apply behavior. */
-export const LEVER_BID_STRATEGY = {
-  fillScope: "required_only" as const,
-  gptScope: "all_required" as const,
-};
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
 
-export function leverShouldSendToGpt(field: { type: string; required?: boolean }): boolean {
-  return field.type !== "file" && field.required === true;
+/** Lever bid policy — GPT for all non-file fields. */
+export const LEVER_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;
+
+export function leverShouldSendToGpt(field: { type: string }): boolean {
+  return field.type !== "file";
 }
 
 export function filterLeverScanFields(fields: BidFormField[]): BidFormField[] {
-  return fields.filter((field) => field.required || field.type === "file");
+  return filterGptScanFields(fields);
 }
 
 function leverFieldKey(

@@ -2,7 +2,7 @@ import {
   collectFormFieldsAsync,
   fillBidForm,
 } from "./bid-form";
-import { detectPlatformFromUrl, getBidPlatformStrategy } from "./bid-platform";
+import { detectPlatformFromUrl, filterGptScanFields } from "./bid-platform";
 import { filterAshbyScanFields } from "./bid-ashby";
 import { filterGreenhouseScanFields, greenhouseRemixRequiredCustomFieldNames, isGreenhouseCustomQuestionKey } from "./bid-greenhouse";
 import { isGreenhouseRemixEmbedForm } from "./bid-greenhouse-remix";
@@ -934,7 +934,6 @@ function registerMessageListener(): void {
           scanned = await collectFormFieldsAsync(platform);
         }
 
-        const strategy = getBidPlatformStrategy(platform);
         const forScan =
           platform === "lever"
             ? filterLeverScanFields(scanned)
@@ -952,9 +951,7 @@ function registerMessageListener(): void {
                         ? filterApplytojobScanFields(scanned)
                         : platform === "gem"
                           ? filterGemScanFields(scanned)
-                    : strategy.gptScope === "required_only"
-                    ? scanned.filter((field) => field.required || field.type === "file")
-                    : scanned;
+                          : filterGptScanFields(scanned);
         const fields = forScan.map((field) => ({
           label: field.label,
           key: field.key,

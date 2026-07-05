@@ -442,47 +442,22 @@ function remixSnapAlreadyFilled(snap: RemixScanField, live: HTMLElement): boolea
 }
 
 async function fillGreenhouseRemixProfilePass(params: {
-  profileInfo: BidJobProfileInfo;
-  resumeProfile?: Record<string, unknown> | null;
   pdfBytes?: ArrayBuffer | null;
   pdfFilename?: string | null;
 }): Promise<number> {
   let filledCount = 0;
-  const fields = collectGreenhouseFormFields();
-
-  for (const field of fields) {
-    if (field.type === "file") {
-      const block = resolveGreenhouseBlock(field);
-      if (params.pdfBytes && params.pdfFilename && isGreenhouseResumeField(field)) {
-        if (!isGreenhouseFileFilled(block)) {
-          const fileInput = block.querySelector<HTMLInputElement>('input[type="file"]');
-          if (fileInput) {
-            await uploadPdfToInput(fileInput, params.pdfBytes);
-          }
-        }
-        if (isGreenhouseFileFilled(block)) filledCount++;
+  for (const field of collectGreenhouseFormFields()) {
+    if (field.type !== "file") continue;
+    const block = resolveGreenhouseBlock(field);
+    if (!params.pdfBytes || !params.pdfFilename || !isGreenhouseResumeField(field)) continue;
+    if (!isGreenhouseFileFilled(block)) {
+      const fileInput = block.querySelector<HTMLInputElement>('input[type="file"]');
+      if (fileInput) {
+        await uploadPdfToInput(fileInput, params.pdfBytes);
       }
-      continue;
     }
-
-    if (!remixIsProfileField(field)) continue;
-    if (!field.required) continue;
-    if (field.customSelect || field.type === "radio" || field.type === "checkbox") continue;
-    if (isRemixFieldFilled(field)) {
-      filledCount++;
-      continue;
-    }
-    if (tryFillGreenhouseProfileField(field, params.profileInfo, params.resumeProfile ?? null)) {
-      filledCount++;
-      continue;
-    }
-    const fromInfo = profileFieldAnswerFromInfo(field.label, params.profileInfo)?.trim();
-    if (fromInfo && (field.type === "text" || field.type === "textarea")) {
-      setInputValue(resolveGreenhouseInput(field), fromInfo, { maxLength: field.maxLength });
-      if (isFieldFilled(field)) filledCount++;
-    }
+    if (isGreenhouseFileFilled(block)) filledCount++;
   }
-
   return filledCount;
 }
 
@@ -1544,12 +1519,7 @@ export async function fillGreenhouseRemixBidForm(params: {
   const unansweredKeys = new Set<string>();
 
   if (fillMode === "profile" || fillMode === "all") {
-    filledCount += await fillGreenhouseRemixProfilePass({
-      profileInfo,
-      resumeProfile,
-      pdfBytes,
-      pdfFilename,
-    });
+    filledCount += await fillGreenhouseRemixProfilePass({ pdfBytes, pdfFilename });
   } else if (fillMode === "answers" && scanFields?.length) {
     filledCount += await fillGreenhouseRemixFromLiveDom({
       answers,

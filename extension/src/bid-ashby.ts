@@ -9,26 +9,26 @@ import {
 } from "./bid-custom-select";
 import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
 import { prepareBidPage } from "./bid-navigate";
-import {
-  findWorkAuthorizationAnswer,
-  isWorkAuthorizationQuestionLabel,
-  normalizeQuestionKey,
-} from "./chatgpt-parse";
 import { findBidSubmitButton, maybeAutoSubmitBidApplication } from "./bid-submit";
 
-/** Ashby bid policy — update here when changing Ashby auto-apply behavior. */
-export const ASHBY_BID_STRATEGY = {
-  fillScope: "required_only" as const,
-  gptScope: "all_required" as const,
-};
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
 
-export function ashbyShouldSendToGpt(field: { type: string; required?: boolean }): boolean {
-  return field.type !== "file" && field.required === true;
+/** Ashby bid policy — GPT for all non-file fields including name/email. */
+export const ASHBY_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;
+
+/** Resume file path — uploaded in profile pass, not sent to GPT. */
+export const ASHBY_RESUME_FIELD_PATH = "_systemfield_resume";
+
+export function ashbyFieldPathFromKey(keyOrPath: string): string {
+  return keyOrPath.replace(/^ashby-/, "").trim();
 }
 
-/** Only required fields (+ resume file) go to scan/GPT. */
+export function isAshbyResumeFieldPath(keyOrPath: string): boolean {
+  return ashbyFieldPathFromKey(keyOrPath) === ASHBY_RESUME_FIELD_PATH;
+}
+
 export function filterAshbyScanFields(fields: BidFormField[]): BidFormField[] {
-  return fields.filter((field) => field.required || field.type === "file");
+  return filterGptScanFields(fields);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -319,22 +319,7 @@ function isAshbyAsyncListCombobox(
   );
 }
 
-export function isAshbyLocationLabel(label: string): boolean {
-  if (isWorkAuthorizationQuestionLabel(label)) return false;
-  const key = normalizeText(label);
-  if (/relocation|relocate|hybrid|remote work|willing to relocate/i.test(key)) return false;
-  if (/authorized to work|legally authorized|eligible to work|work authorization/i.test(key)) {
-    return false;
-  }
-  return (
-    /anticipated.*work.*location/i.test(key) ||
-    /location.*\(.*city.*country/i.test(key) ||
-    /work location/i.test(key) ||
-    /location|city|where are you located|reside|where do you live/i.test(key)
-  );
-}
-
-/** Ashby location fields often want "City, Country" rather than a street address. */
+/** Ashby location typeahead fields often want "City, Country" rather than a street address. */
 export function ashbyLocationAnswer(location: string): string {
   const trimmed = location.trim().replace(/\s+/g, " ");
   if (!trimmed) return "";
@@ -360,8 +345,7 @@ function shouldUseAshbyAsyncListFill(_field: BidFormField, block: HTMLElement | 
 }
 
 function ashbyFieldIsLocation(field: BidFormField, _block?: HTMLElement | null): boolean {
-  if (field.ashbyLocation) return true;
-  return isAshbyLocationLabel(field.label);
+  return field.ashbyLocation === true;
 }
 
 function ashbyLocationSearchText(location: string): string {
@@ -457,12 +441,34 @@ function isAshbyValueSelect(block: HTMLElement, meta?: AshbyFieldMeta): boolean 
   return !!findCustomSelectControl(block);
 }
 
+/** One DOM block per Ashby `data-field-path` (canonical field id). */
+function collectAshbyFieldPathBlocks(): HTMLElement[] {
+  const byPath = new Map<string, HTMLElement>();
+  for (const el of document.querySelectorAll<HTMLElement>("[data-field-path]")) {
+    const path = el.getAttribute("data-field-path")?.trim();
+    if (!path) continue;
+    const existing = byPath.get(path);
+    if (!existing) {
+      byPath.set(path, el);
+      continue;
+    }
+    if (el.hasAttribute("data-field-entry-id") && !existing.hasAttribute("data-field-entry-id")) {
+      byPath.set(path, el);
+    }
+  }
+  return Array.from(byPath.values());
+}
+
 export function collectAshbyFields(): BidFormField[] {
   const fields: BidFormField[] = [];
   const metaMap = getAshbyFieldMetaMap();
   const seenInputs = new Set<HTMLElement>();
 
-  const blocks = document.querySelectorAll<HTMLElement>("[data-field-entry-id]");
+  const pathBlocks = collectAshbyFieldPathBlocks();
+  const blocks =
+    pathBlocks.length > 0
+      ? pathBlocks
+      : Array.from(document.querySelectorAll<HTMLElement>("[data-field-entry-id]"));
 
   blocks.forEach((block, index) => {
     const label = ashbyLabelFromBlock(block);
@@ -483,6 +489,7 @@ export function collectAshbyFields(): BidFormField[] {
         required,
         element: block,
         input: fileInput,
+        ashbyFieldPath: fieldPath,
       });
       return;
     }
@@ -512,8 +519,7 @@ export function collectAshbyFields(): BidFormField[] {
     const combobox = findAshbyCombobox(block);
     if (combobox && !seenInputs.has(combobox)) {
       seenInputs.add(combobox);
-      const isLocation =
-        meta?.type === "Location" || isAshbyLocationLabel(label);
+      const isLocation = meta?.type === "Location";
       fields.push({
         key,
         label,
@@ -603,6 +609,25 @@ export function collectAshbyFields(): BidFormField[] {
       });
       return;
     }
+    if (checkboxes.length === 1) {
+      const cb = checkboxes[0];
+      if (!seenInputs.has(cb)) {
+        seenInputs.add(cb);
+        const optionLabel = optionLabelForInput(cb);
+        fields.push({
+          key,
+          label,
+          type: "checkbox",
+          required,
+          element: block,
+          input: cb,
+          options: optionLabel ? [optionLabel] : ["Yes"],
+          choiceMode: "single",
+          ashbyFieldPath: fieldPath,
+        });
+      }
+      return;
+    }
 
     const textarea = block.querySelector<HTMLTextAreaElement>("textarea");
     if ((meta?.type === "LongText" || textarea) && textarea && !seenInputs.has(textarea)) {
@@ -614,6 +639,7 @@ export function collectAshbyFields(): BidFormField[] {
         required,
         element: block,
         input: textarea,
+        ashbyFieldPath: fieldPath,
         maxLength: ashbyInputMaxLength(textarea),
       });
       return;
@@ -628,7 +654,7 @@ export function collectAshbyFields(): BidFormField[] {
         !isAshbyValueSelect(block, meta))
     ) {
       seenInputs.add(textInput);
-      const isLocation = meta?.type === "Location" || isAshbyLocationLabel(label);
+      const isLocation = meta?.type === "Location";
       fields.push({
         key,
         label,
@@ -636,6 +662,7 @@ export function collectAshbyFields(): BidFormField[] {
         required,
         element: block,
         input: textInput,
+        ashbyFieldPath: fieldPath,
         ashbyLocation: isLocation,
         maxLength: ashbyInputMaxLength(textInput),
       });
@@ -651,6 +678,7 @@ export function collectAshbyFields(): BidFormField[] {
         required,
         element: block,
         input: hidden ?? document.createElement("input"),
+        ashbyFieldPath: fieldPath,
         customSelect: true,
         options: meta?.options,
         choiceMode: meta?.type === "MultiValueSelect" ? "multi" : "dropdown",
@@ -671,6 +699,7 @@ export function collectAshbyFields(): BidFormField[] {
         required,
         element: block,
         input: nativeSelect,
+        ashbyFieldPath: fieldPath,
         options,
         choiceMode: "dropdown",
       });
@@ -686,6 +715,7 @@ export function collectAshbyFields(): BidFormField[] {
         required,
         element: block,
         input: textInput,
+        ashbyFieldPath: fieldPath,
         maxLength: ashbyInputMaxLength(textInput),
       });
     }
@@ -975,6 +1005,10 @@ function isGroupRequired(
   if (inputs.some((i) => i.required || i.getAttribute("aria-required") === "true")) return true;
   if (/[\*✱]/.test(questionLabel)) return true;
   if (!block) return false;
+  const titleEl = block.querySelector(
+    ".ashby-application-form-question-title, label[class*='question-title'], label[class*='_label_'], [class*='question-title']"
+  );
+  if (titleEl?.className && /_required_/i.test(titleEl.className)) return true;
   if (block.querySelector('[aria-required="true"], input[required], select[required], textarea[required]')) {
     return true;
   }
@@ -988,9 +1022,13 @@ function resolveChoiceGroupLabel(
   inputs: HTMLInputElement[],
   options: string[]
 ): string {
-  const block = inputs[0]?.closest(".application-question, .field, [data-field-entry-id]") as HTMLElement | null;
+  const block = inputs[0]?.closest(
+    ".application-question, .field, [data-field-entry-id], [data-field-path]"
+  ) as HTMLElement | null;
   const fromBlock = cleanFieldLabel(
-    block?.querySelector(".application-label, [class*='question-title'], legend")?.textContent?.trim() || ""
+    block?.querySelector(
+      ".application-label, .ashby-application-form-question-title, [class*='question-title'], legend"
+    )?.textContent?.trim() || ""
   );
   const candidates = [fromBlock, field.label].filter(Boolean);
   for (const candidate of candidates) {
@@ -1027,15 +1065,18 @@ export function consolidateAshbyFields(fields: BidFormField[]): BidFormField[] {
       const inputs = field.groupInputs?.length
         ? field.groupInputs
         : [field.input as HTMLInputElement];
-      const name = inputs[0]?.name || field.key;
-      const existing = radioByName.get(name);
+      const groupKey = field.ashbyFieldPath || inputs[0]?.name || field.key;
+      const existing = radioByName.get(groupKey);
       if (existing) {
         for (const inp of inputs) {
           if (!existing.groupInputs.includes(inp)) existing.groupInputs.push(inp);
         }
         existing.required = existing.required || field.required;
+        if (!existing.ashbyFieldPath && field.ashbyFieldPath) {
+          existing.ashbyFieldPath = field.ashbyFieldPath;
+        }
       } else {
-        radioByName.set(name, { ...field, groupInputs: [...inputs] });
+        radioByName.set(groupKey, { ...field, groupInputs: [...inputs] });
       }
       continue;
     }
@@ -1074,10 +1115,12 @@ export function consolidateAshbyFields(fields: BidFormField[]): BidFormField[] {
     result.push(field);
   }
 
-  for (const [name, field] of radioByName) {
+  for (const [groupKey, field] of radioByName) {
     const inputs = field.groupInputs;
     const options = inputs.map((input) => ashbyOptionLabel(input));
-    const block = inputs[0]?.closest(".application-question, .field, [data-field-entry-id]") as HTMLElement | null;
+    const block = inputs[0]?.closest(
+      ".application-question, .field, [data-field-entry-id], [data-field-path]"
+    ) as HTMLElement | null;
     field.label = resolveChoiceGroupLabel(field, inputs, options);
     field.options = options;
     field.groupInputs = inputs;
@@ -1087,7 +1130,7 @@ export function consolidateAshbyFields(fields: BidFormField[]): BidFormField[] {
     field.choiceMode = "single";
     field.required =
       field.required || isGroupRequired(inputs, block, field.label) || inputs.some((i) => i.required);
-    field.key = field.ashbyFieldPath ? `ashby-${field.ashbyFieldPath}` : `radio-${normalizeText(field.label)}-${name}`;
+    field.key = field.ashbyFieldPath ? `ashby-${field.ashbyFieldPath}` : `radio-${normalizeText(field.label)}-${groupKey}`;
     if (!field.ashbyFieldPath && block) {
       field.ashbyFieldPath = block.getAttribute("data-field-path") ?? undefined;
     }
@@ -1097,11 +1140,16 @@ export function consolidateAshbyFields(fields: BidFormField[]): BidFormField[] {
   for (const [name, field] of checkboxByName) {
     const inputs = field.groupInputs;
     if (inputs.length <= 1) {
+      if (field.ashbyFieldPath) {
+        field.key = `ashby-${field.ashbyFieldPath}`;
+      }
       result.push(field);
       continue;
     }
     const options = inputs.map((input) => ashbyOptionLabel(input));
-    const block = inputs[0]?.closest(".application-question, .field, [data-field-entry-id]") as HTMLElement | null;
+    const block = inputs[0]?.closest(
+      ".application-question, .field, [data-field-entry-id], [data-field-path]"
+    ) as HTMLElement | null;
     field.label = resolveChoiceGroupLabel(field, inputs, options);
     field.options = options;
     field.groupInputs = inputs;
@@ -1110,7 +1158,9 @@ export function consolidateAshbyFields(fields: BidFormField[]): BidFormField[] {
     field.choiceMode = "multi";
     field.required =
       field.required || isGroupRequired(inputs, block, field.label) || inputs.some((i) => i.required);
-    field.key = `checkbox-${normalizeText(field.label)}-${name}`;
+    field.key = field.ashbyFieldPath
+      ? `ashby-${field.ashbyFieldPath}`
+      : `checkbox-${normalizeText(field.label)}-${name}`;
     result.push(field);
   }
 
@@ -1124,13 +1174,17 @@ export function collectAshbyFormFields(): BidFormField[] {
 
 function attachAshbyFieldPaths(fields: BidFormField[]): BidFormField[] {
   for (const field of fields) {
-    if (field.ashbyFieldPath) continue;
     const path =
+      field.ashbyFieldPath ||
       field.element?.getAttribute("data-field-path") ||
-      field.element
-        ?.closest("[data-field-entry-id]")
-        ?.getAttribute("data-field-path");
-    if (path) field.ashbyFieldPath = path;
+      field.element?.closest("[data-field-path]")?.getAttribute("data-field-path") ||
+      field.element?.closest("[data-field-entry-id]")?.getAttribute("data-field-path");
+    if (path) {
+      field.ashbyFieldPath = path;
+      if (!field.key.startsWith("ashby-")) {
+        field.key = `ashby-${path}`;
+      }
+    }
   }
   return fields;
 }
@@ -1146,14 +1200,6 @@ export async function collectAshbyFormFieldsAsync(): Promise<BidFormField[]> {
   return fields;
 }
 
-function stripPromptDecorations(label: string): string {
-  return label
-    .replace(/\s*\[[^\]]*\]\s*/g, " ")
-    .replace(/\s*\(preferred:\s*[^)]*\)\s*/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 function ashbyNormalizeChoiceAnswer(field: BidFormField, answer: string): string {
   const trimmed = answer.trim();
   if (!trimmed) return "";
@@ -1166,37 +1212,17 @@ function ashbyNormalizeChoiceAnswer(field: BidFormField, answer: string): string
 }
 
 function ashbyAnswerForField(field: BidFormField, answers: Record<string, string>): string {
-  const coreLabel = stripPromptDecorations(field.label);
-  const labelKey = normalizeText(field.label);
-  const normalizedKey = normalizeQuestionKey(coreLabel);
-  const variants = [
+  const path = field.ashbyFieldPath || ashbyFieldPathFromKey(field.key);
+  const pathKeys = [
     field.key,
-    field.ashbyFieldPath ? `ashby-${field.ashbyFieldPath}` : "",
-    normalizedKey,
-    normalizeQuestionKey(field.label),
-    labelKey,
-    field.label.toLowerCase(),
-    coreLabel.toLowerCase(),
-  ];
-  for (const key of variants) {
-    if (key && answers[key]) return ashbyNormalizeChoiceAnswer(field, answers[key]);
+    path ? `ashby-${path}` : "",
+    path,
+  ].filter(Boolean);
+  for (const key of pathKeys) {
+    const value = answers[key];
+    if (value?.trim()) return ashbyNormalizeChoiceAnswer(field, value);
   }
-  for (const [k, v] of Object.entries(answers)) {
-    if (!v?.trim()) continue;
-    const kn = normalizeQuestionKey(stripPromptDecorations(k));
-    if (kn === normalizedKey || kn.includes(normalizedKey) || normalizedKey.includes(kn)) {
-      return ashbyNormalizeChoiceAnswer(field, v);
-    }
-  }
-  const fuzzy =
-    Object.entries(answers).find(
-      ([k]) =>
-        normalizeQuestionKey(stripPromptDecorations(k)) === normalizedKey ||
-        labelKey.includes(k) ||
-        k.includes(labelKey)
-    )?.[1] || "";
-
-  return fuzzy ? ashbyNormalizeChoiceAnswer(field, fuzzy) : "";
+  return "";
 }
 
 function findAshbyFieldBlock(field: BidFormField): HTMLElement | null {
@@ -1654,18 +1680,18 @@ function ashbyChoiceNeedsFill(field: BidFormField, answer: string): boolean {
 function setAshbyCheckboxFromAnswer(input: HTMLInputElement, answer: string, options?: string[]): boolean {
   const target = normalizeText(answer);
   if (!target) return false;
-  if (options && options.length > 1) {
+  if (options?.length) {
     const match = options.find(
       (opt) => normalizeText(opt) === target || normalizeText(opt).includes(target) || target.includes(normalizeText(opt))
     );
     if (match) {
-      const wantYes = /yes|true|agree|accept|authorized|eligible|male|female|select/i.test(match);
+      const wantYes = /yes|true|agree|accept|acknowledge|authorized|eligible|male|female|select/i.test(match);
       if (wantYes && !input.checked) input.click();
       else if (!wantYes && input.checked) input.click();
       return true;
     }
   }
-  const wantChecked = /yes|true|agree|accept|authorized|eligible|checked|select/i.test(target);
+  const wantChecked = /yes|true|agree|accept|acknowledge|authorized|eligible|checked|select/i.test(target);
   const wantUnchecked = /no|false|decline|uncheck|deselect|not/i.test(target);
   if (wantChecked && !input.checked) {
     input.click();
@@ -1678,21 +1704,6 @@ function setAshbyCheckboxFromAnswer(input: HTMLInputElement, answer: string, opt
   return false;
 }
 
-function profileValueForLabel(label: string, profile: BidJobProfileInfo): string | null {
-  const key = normalizeText(label);
-  if (key.includes("full name") || key === "name") return profile.name;
-  if (key.includes("first name")) return profile.name.split(" ")[0] ?? profile.name;
-  if (key.includes("last name")) return profile.name.split(" ").slice(1).join(" ") || profile.name;
-  if (key.includes("email")) return profile.email;
-  if (key.includes("phone")) return profile.phone;
-  if (key.includes("linkedin")) return profile.linkedin;
-  if (isAshbyLocationLabel(label) && profile.location) {
-    return ashbyLocationAnswer(profile.location);
-  }
-  if (key.includes("current title") || key.includes("job title")) return profile.title;
-  return null;
-}
-
 function isAshbyYesNoChoiceField(field: BidFormField): boolean {
   if (field.ashbyBoolean) return true;
   if (field.type !== "radio") return false;
@@ -1703,38 +1714,9 @@ function isAshbyYesNoChoiceField(field: BidFormField): boolean {
 function ashbyResolvedFieldValue(
   field: BidFormField,
   answers: Record<string, string>,
-  profileInfo: BidJobProfileInfo
+  _profileInfo: BidJobProfileInfo
 ): string {
-  if (isWorkAuthorizationQuestionLabel(field.label)) {
-    const fromAnswers = ashbyAnswerForField(field, answers);
-    const mappedFromAnswers = fromAnswers
-      ? mapFreeformAnswerToChoiceOptions(
-          field.label,
-          fromAnswers,
-          field.options ?? ["Yes", "No"]
-        )
-      : null;
-    if (mappedFromAnswers && /^(yes|no)$/i.test(mappedFromAnswers.trim())) {
-      return mappedFromAnswers;
-    }
-    const cross = findWorkAuthorizationAnswer(answers);
-    if (cross) {
-      return (
-        mapFreeformAnswerToChoiceOptions(field.label, cross, field.options ?? ["Yes", "No"]) ||
-        cross
-      );
-    }
-    return (
-      mapFreeformAnswerToChoiceOptions(
-        field.label,
-        "Yes, authorized to work in the United States without sponsorship",
-        field.options ?? ["Yes", "No"]
-      ) || "Yes"
-    );
-  }
-  const fromAnswers = ashbyAnswerForField(field, answers);
-  if (fromAnswers) return fromAnswers;
-  return profileValueForLabel(field.label, profileInfo) || "";
+  return ashbyAnswerForField(field, answers);
 }
 
 function isAshbyValueSelectFilled(block: HTMLElement): boolean {
@@ -1813,6 +1795,11 @@ function isAshbyFieldFilled(field: BidFormField): boolean {
   return false;
 }
 
+function shouldFillAshbyAnswerField(field: BidFormField, value: string): boolean {
+  if (field.type === "file") return false;
+  return !!value.trim() || field.required === true;
+}
+
 function reconcileAshbyUnanswered(
   answers: Record<string, string>,
   profileInfo: BidJobProfileInfo
@@ -1820,7 +1807,10 @@ function reconcileAshbyUnanswered(
   const result: BidFillResult["unanswered"] = [];
   const seen = new Set<string>();
   for (const field of collectAshbyFormFields()) {
-    if (field.type === "file" || !field.required) continue;
+    if (field.type === "file") continue;
+    if (!shouldFillAshbyAnswerField(field, ashbyResolvedFieldValue(field, answers, profileInfo))) {
+      continue;
+    }
     if (isAshbyFieldFilledLive(field)) continue;
     const answer =
       ashbyResolvedFieldValue(field, answers, profileInfo);
@@ -1855,8 +1845,9 @@ async function retryAshbyAnswerFields(
   const clickOpts = { force: true };
   let filledCount = 0;
   for (const field of fields) {
-    if (field.type === "file" || !field.required) continue;
+    if (field.type === "file") continue;
     const value = ashbyResolvedFieldValue(field, answers, profileInfo);
+    if (!shouldFillAshbyAnswerField(field, value)) continue;
     if (!value) continue;
     if (!ashbyChoiceNeedsFill(field, value)) continue;
 
@@ -1916,6 +1907,24 @@ async function retryAshbyAnswerFields(
   return filledCount;
 }
 
+/** Resume upload only — all text/select answers come from GPT. */
+async function fillAshbyProfilePass(params: {
+  pdfBytes?: ArrayBuffer | null;
+  pdfFilename?: string | null;
+}): Promise<number> {
+  let filledCount = 0;
+  for (const field of collectAshbyFormFields()) {
+    if (field.type !== "file") continue;
+    if (!params.pdfBytes || !params.pdfFilename || !(field.input instanceof HTMLInputElement)) {
+      continue;
+    }
+    await uploadAshbyResume(field.input, params.pdfBytes);
+    filledCount++;
+    await sleep(2000);
+  }
+  return filledCount;
+}
+
 /** Ashby-only scan + fill — all Ashby auto-apply logic lives in this file. */
 export async function fillAshbyBidForm(params: {
   profileInfo: BidJobProfileInfo;
@@ -1962,22 +1971,34 @@ export async function fillAshbyBidForm(params: {
   const unanswered: BidFillResult["unanswered"] = [];
   const unansweredKeys = new Set<string>();
 
+  if (fillMode === "profile" || fillMode === "all") {
+    filledCount += await fillAshbyProfilePass({ pdfBytes, pdfFilename });
+  }
+
+  if (fillMode === "profile") {
+    const autoResult = await maybeAutoSubmitBidApplication({
+      platform: "ashby",
+      autoSubmit,
+      unanswered,
+      fillMode,
+    });
+    return {
+      ok: true,
+      platform: "ashby",
+      filledCount,
+      unanswered,
+      submitted: autoResult.submitted,
+      submitClicked: autoResult.submitClicked === true,
+    };
+  }
+
   for (const field of fields) {
     const fromAnswers = ashbyAnswerForField(field, answers);
     const value = ashbyResolvedFieldValue(field, answers, profileInfo);
 
-    if (fillMode === "profile") {
-      if (field.type === "file" && pdfBytes && pdfFilename && field.input instanceof HTMLInputElement) {
-        await uploadAshbyResume(field.input, pdfBytes);
-        filledCount++;
-        await sleep(2000);
-      }
-      continue;
-    }
-
     if (fillMode !== "answers") continue;
     if (field.type === "file") continue;
-    if (!field.required && !value) continue;
+    if (!shouldFillAshbyAnswerField(field, value)) continue;
 
     const fieldBlock =
       resolveAshbyChoiceBlock(field) ?? findAshbyFieldBlock(field) ?? field.element;

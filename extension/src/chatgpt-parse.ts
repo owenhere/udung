@@ -992,7 +992,8 @@ function visaSponsorshipLabelKeyMatches(key: string): boolean {
       key
     ) ||
     (key.includes("sponsor") && key.includes("future")) ||
-    (key.includes("require") && key.includes("visa") && key.includes("sponsor"))
+    (key.includes("require") && key.includes("visa") && key.includes("sponsor")) ||
+    (key.includes("visa") && key.includes("sponsor") && key.includes("location"))
   );
 }
 

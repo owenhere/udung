@@ -1,22 +1,11 @@
 import type { BidFormField, BidFillResult } from "./bid-form";
 import type { BidJobProfileInfo } from "./bid-api";
-import { normalizeQuestionKey, isDirectProfileFieldLabel } from "./chatgpt-parse";
+import { normalizeQuestionKey } from "./chatgpt-parse";
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
 import { maybeAutoSubmitBidApplication } from "./bid-submit";
 
-/** Gem (jobs.gem.com) bid policy. */
-export const GEM_BID_STRATEGY = {
-  fillScope: "required_only" as const,
-  gptScope: "all_required" as const,
-};
-
-const PROFILE_KEYS = new Set([
-  "gem-firstname",
-  "gem-lastname",
-  "gem-email",
-  "gem-linkedin",
-  "gem-phone",
-  "gem-resume",
-]);
+/** Gem (jobs.gem.com) bid policy — GPT for all non-file fields. */
+export const GEM_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -40,13 +29,6 @@ function isVisible(el: Element): boolean {
   if (rect.width === 0 && rect.height === 0) return false;
   const style = window.getComputedStyle(node);
   return style.visibility !== "hidden" && style.display !== "none" && parseFloat(style.opacity) !== 0;
-}
-
-function splitProfileName(name: string): { first: string; last: string } {
-  const parts = (name || "").trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return { first: "", last: "" };
-  if (parts.length === 1) return { first: parts[0]!, last: parts[0]! };
-  return { first: parts[0]!, last: parts.slice(1).join(" ") };
 }
 
 function setReactInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
@@ -182,56 +164,11 @@ export async function collectGemFormFieldsAsync(): Promise<BidFormField[]> {
 }
 
 export function filterGemScanFields(fields: BidFormField[]): BidFormField[] {
-  return fields.filter((field) => {
-    if (field.key === "gem-cover-letter") return false;
-    if (field.type === "file" && field.key !== "gem-resume") return false;
-    if (PROFILE_KEYS.has(field.key)) return false;
-    return field.required;
-  });
+  return filterGptScanFields(fields);
 }
 
-export function gemShouldSendToGpt(field: {
-  type: string;
-  required?: boolean;
-  key: string;
-}): boolean {
-  if (field.type === "file") return false;
-  if (PROFILE_KEYS.has(field.key)) return false;
-  return field.required === true;
-}
-
-function gemLocationAnswer(info: Pick<BidJobProfileInfo, "location">, fallback?: string): string {
-  const raw = (info.location?.trim() || fallback?.trim() || "").replace(/\s+/g, " ");
-  if (!raw) return "";
-  const parts = raw.split(",").map((p) => p.trim()).filter(Boolean);
-  if (parts.length >= 2) {
-    const city = parts[parts.length - 2] || parts[0]!;
-    const country = parts[parts.length - 1]!;
-    if (/united states|usa\b|u\.s\./i.test(country)) {
-      return `${city}, United States`;
-    }
-    return `${city}, ${country}`;
-  }
-  if (/united states|usa\b|u\.s\./i.test(raw)) return raw;
-  return `${raw}, United States`;
-}
-
-function profileAnswer(field: BidFormField, profileInfo: BidJobProfileInfo): string {
-  const { first, last } = splitProfileName(profileInfo.name || "");
-  switch (field.key) {
-    case "gem-firstname":
-      return first;
-    case "gem-lastname":
-      return last;
-    case "gem-email":
-      return profileInfo.email?.trim() || "";
-    case "gem-linkedin":
-      return profileInfo.linkedin?.trim() || "";
-    case "gem-phone":
-      return profileInfo.phone?.trim() || "";
-    default:
-      return "";
-  }
+export function gemShouldSendToGpt(field: { type: string }): boolean {
+  return field.type !== "file";
 }
 
 function answerForField(field: BidFormField, answers: Record<string, string>): string {
@@ -421,29 +358,9 @@ export async function fillGemBidForm(params: {
       continue;
     }
 
-    if (PROFILE_KEYS.has(field.key) || isDirectProfileFieldLabel(field.label)) {
-      if (!shouldFillProfile) continue;
-      const value = profileAnswer(field, profileInfo);
-      if (!value.trim()) {
-        if (field.required) {
-          unanswered.push({ label: field.label, key: field.key, suggestedCategory: "profile" });
-        }
-        continue;
-      }
-      if (await fillGemField(field, value)) filledCount++;
-      continue;
-    }
-
     if (!shouldFillAnswers) continue;
 
-    let value = answerForField(field, answers);
-    if (!value.trim() && /residing|city and country/i.test(field.label)) {
-      value = gemLocationAnswer(profileInfo);
-    }
-    if (!value.trim() && /linkedin/i.test(field.label) && profileInfo.linkedin?.trim()) {
-      value = profileInfo.linkedin.trim();
-    }
-
+    const value = answerForField(field, answers);
     if (!value.trim()) {
       if (field.required && !unansweredSeen.has(field.key)) {
         unansweredSeen.add(field.key);

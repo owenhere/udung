@@ -1,21 +1,12 @@
 import type { BidFormField, BidFillResult } from "./bid-form";
 import type { BidJobProfileInfo } from "./bid-api";
 import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
-import { isDirectProfileFieldLabel, normalizeQuestionKey } from "./chatgpt-parse";
+import { normalizeQuestionKey } from "./chatgpt-parse";
 
-/** ApplyToJob (JazzHR / Resumator) bid policy. */
-export const APPLYTOJOB_BID_STRATEGY = {
-  fillScope: "required_only" as const,
-  gptScope: "all_required" as const,
-};
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
 
-const PROFILE_KEYS = new Set([
-  "applytojob-firstname",
-  "applytojob-lastname",
-  "applytojob-email",
-  "applytojob-phone",
-  "applytojob-resume",
-]);
+/** ApplyToJob (JazzHR / Resumator) bid policy — GPT for all non-file fields. */
+export const APPLYTOJOB_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;
 
 const SKIP_INPUT_IDS = new Set([
   "dv_deputy",
@@ -57,13 +48,6 @@ function isVisible(el: Element): boolean {
   if (rect.width === 0 && rect.height === 0) return false;
   const style = window.getComputedStyle(node);
   return style.visibility !== "hidden" && style.display !== "none" && parseFloat(style.opacity) !== 0;
-}
-
-function splitProfileName(name: string): { first: string; last: string } {
-  const parts = (name || "").trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return { first: "", last: "" };
-  if (parts.length === 1) return { first: parts[0]!, last: parts[0]! };
-  return { first: parts[0]!, last: parts.slice(1).join(" ") };
 }
 
 function parseFullAddress(answer: string): {
@@ -357,22 +341,13 @@ export async function collectApplytojobFormFieldsAsync(): Promise<BidFormField[]
 }
 
 export function filterApplytojobScanFields(fields: BidFormField[]): BidFormField[] {
-  return fields.filter((field) => {
-    if (field.type === "file") return false;
-    if (PROFILE_KEYS.has(field.key)) return false;
-    if (/recaptcha|human check/i.test(field.label)) return false;
-    return field.required;
-  });
+  return filterGptScanFields(fields).filter(
+    (field) => !/recaptcha|human check/i.test(field.label)
+  );
 }
 
-export function applytojobShouldSendToGpt(field: {
-  type: string;
-  required?: boolean;
-  key: string;
-}): boolean {
-  if (field.type === "file") return false;
-  if (PROFILE_KEYS.has(field.key)) return false;
-  return field.required === true;
+export function applytojobShouldSendToGpt(field: { type: string }): boolean {
+  return field.type !== "file";
 }
 
 async function ensureResumeUploadVisible(): Promise<void> {
@@ -433,29 +408,6 @@ async function uploadResume(pdfBytes: ArrayBuffer): Promise<boolean> {
   input.dispatchEvent(new Event("change", { bubbles: true }));
   await sleep(300);
   return !!input.files?.length;
-}
-
-function profileAnswer(
-  field: BidFormField,
-  profileInfo: BidJobProfileInfo
-): string {
-  const { first, last } = splitProfileName(profileInfo.name || "");
-
-  switch (field.key) {
-    case "applytojob-firstname":
-      return first;
-    case "applytojob-lastname":
-      return last;
-    case "applytojob-email":
-      return profileInfo.email?.trim() || "";
-    case "applytojob-phone":
-      return profileInfo.phone?.trim() || "";
-    default:
-      if (/linkedin/i.test(field.label) && profileInfo.linkedin?.trim()) {
-        return profileInfo.linkedin.trim();
-      }
-      return "";
-  }
 }
 
 function answerForField(field: BidFormField, answers: Record<string, string>): string {
@@ -750,8 +702,9 @@ export async function fillApplytojobBidForm(params: {
     resolvedAnswer?: string;
   }>;
 }): Promise<BidFillResult> {
-  const { profileInfo, answers, pdfBytes, autoSubmit, skipNavigate, fillMode = "all", scanFields } =
+  const { answers, pdfBytes, autoSubmit, skipNavigate, fillMode = "all", scanFields } =
     params;
+  void params.profileInfo;
 
   if (!skipNavigate) {
     const prep = await prepareApplytojobApplyPage();
@@ -818,26 +771,9 @@ export async function fillApplytojobBidForm(params: {
       continue;
     }
 
-    if (PROFILE_KEYS.has(field.key) || isDirectProfileFieldLabel(field.label)) {
-      if (!shouldFillProfile) continue;
-      const value = profileAnswer(field, profileInfo);
-      if (!value.trim()) {
-        if (field.required) {
-          unanswered.push({ label: field.label, key: field.key, suggestedCategory: "profile" });
-        }
-        continue;
-      }
-      if (await fillField(field, value)) filledCount++;
-      continue;
-    }
-
     if (!shouldFillAnswers) continue;
 
-    let value = answerForField(field, answers);
-    if (!value.trim() && /linkedin/i.test(field.label) && profileInfo.linkedin?.trim()) {
-      value = profileInfo.linkedin.trim();
-    }
-
+    const value = answerForField(field, answers);
     if (!value.trim()) {
       if (field.required && !unansweredSeen.has(field.key)) {
         unansweredSeen.add(field.key);

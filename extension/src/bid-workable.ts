@@ -12,13 +12,11 @@ import {
 } from "./chatgpt-parse";
 import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
 import { isCoverLetterQuestionLabel } from "./cover-letter-docx";
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
 import { maybeAutoSubmitBidApplication } from "./bid-submit";
 
-/** Workable bid policy — update here when changing Workable auto-apply behavior. */
-export const WORKABLE_BID_STRATEGY = {
-  fillScope: "required_only" as const,
-  gptScope: "all_required" as const,
-};
+/** Workable bid policy — GPT for all non-file fields. */
+export const WORKABLE_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;
 
 /** Workable address expects city, region, and country — not a street address. */
 export function workableLocationAnswer(
@@ -87,10 +85,60 @@ function normalizeText(value: string): string {
 
 function cleanFieldLabel(rawLabel: string): string {
   return rawLabel
+    .replace(/SVGs not supported by this browser\.?/gi, "")
     .replace(/[\*✱]/g, "")
     .replace(/\(required\)/gi, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function workableGdprConsentLabel(): string {
+  return "I accept the Privacy Notice and consent to the processing of my data";
+}
+
+function findWorkableGdprCheckbox(): HTMLInputElement | null {
+  const form = workableApplicationForm();
+  if (!form) return null;
+  return form.querySelector<HTMLInputElement>(
+    '[data-ui="gdpr"] input[type="checkbox"], input[name="gdpr"][type="checkbox"]'
+  );
+}
+
+function workableLabelFromBlock(block: HTMLElement): string {
+  const gdprInput = block.querySelector<HTMLInputElement>(
+    '[data-ui="gdpr"] input[type="checkbox"], input[name="gdpr"][type="checkbox"]'
+  );
+  if (gdprInput) {
+    const wrapperId = gdprInput.closest<HTMLElement>('[role="checkbox"]')?.id;
+    if (wrapperId) {
+      const labelSpan = document.getElementById(`checkbox_label_${wrapperId}`);
+      if (labelSpan?.textContent?.trim()) {
+        return cleanFieldLabel(labelSpan.textContent);
+      }
+    }
+    return workableGdprConsentLabel();
+  }
+
+  const labelEl = block.querySelector<HTMLElement>("[id$='_label'], label > span[id$='_label']");
+  if (labelEl?.textContent?.trim()) {
+    return cleanFieldLabel(labelEl.textContent);
+  }
+
+  const checkboxLabel = block.querySelector<HTMLElement>('span[id^="checkbox_label_"]');
+  if (checkboxLabel?.textContent?.trim()) {
+    return cleanFieldLabel(checkboxLabel.textContent);
+  }
+
+  const label = block.querySelector("label");
+  if (label) {
+    const clone = label.cloneNode(true) as HTMLElement;
+    clone
+      .querySelectorAll("svg, desc, input, [role='checkbox'], [role='radio']")
+      .forEach((el) => el.remove());
+    return cleanFieldLabel(clone.textContent || "");
+  }
+
+  return "";
 }
 
 export function workableJobShortcode(url?: string): string | null {
@@ -172,15 +220,27 @@ async function fetchWorkableFormSchema(): Promise<WorkableApiField[]> {
   return [];
 }
 
-/** Fast scan path — Workable API only, no DOM scroll or dropdown probing. */
+/** Fast scan path — API schema merged with live DOM so standard fields (e.g. address) are not dropped. */
 export async function collectWorkableApiScanFields(): Promise<BidFormField[]> {
   const apiFields = await fetchWorkableFormSchema();
   if (!apiFields.length) return [];
-  const fields = apiFields
-    .map((apiField) => apiFieldToBidField(apiField))
-    .filter((field): field is BidFormField => !!field);
-  normalizeWorkableRequiredFields(fields, apiFields);
-  return fields;
+  const byKey = new Map<string, BidFormField>();
+  for (const apiField of apiFields) {
+    const field = apiFieldToBidField(apiField);
+    if (field) byKey.set(field.key, field);
+  }
+  for (const domField of collectWorkableFormFieldsFromDom()) {
+    const existing = findWorkableApiFieldForDom(domField, byKey);
+    if (!existing) {
+      byKey.set(domField.key, domField);
+      continue;
+    }
+    mergeWorkableDomIntoApiField(existing, domField);
+  }
+  const merged = Array.from(byKey.values());
+  normalizeWorkableRequiredFields(merged, apiFields);
+  enrichWorkableChoiceFields(merged);
+  return merged;
 }
 
 function workableApplicationRoot(): HTMLElement {
@@ -472,7 +532,7 @@ function workableFieldIdFromBlock(block: HTMLElement): string {
   if (fileInput?.getAttribute("data-ui")) return fileInput.getAttribute("data-ui")!;
 
   const uiContainer = block.querySelector<HTMLElement>(
-    '[data-ui][data-input-type], [data-ui="phone"], [data-ui="email"], [data-ui^="CA_"], [data-ui^="QA_"]'
+    '[data-ui][data-input-type], [data-ui="phone"], [data-ui="email"], [data-ui="address"], [data-ui="gdpr"], [data-ui^="CA_"], [data-ui^="QA_"]'
   );
   if (uiContainer) {
     const ui = uiContainer.getAttribute("data-ui") || "";
@@ -513,7 +573,7 @@ function workableFormFieldBlocks(form: HTMLFormElement): HTMLElement[] {
   }
 
   for (const ui of form.querySelectorAll<HTMLElement>(
-    '[data-ui="phone"], [data-ui="email"], [data-ui^="CA_"], [data-ui^="QA_"], [data-input-type="select"]'
+    '[data-ui="phone"], [data-ui="email"], [data-ui="address"], [data-ui="gdpr"], [data-ui^="CA_"], [data-ui^="QA_"], [data-input-type="select"]'
   )) {
     const block =
       (ui.closest("label")?.parentElement as HTMLElement | null) ??
@@ -564,6 +624,11 @@ function mergeWorkableDomIntoApiField(existing: BidFormField, dom: BidFormField)
   } else if (dom.type === "radio" && existing.type === "text") {
     existing.type = "radio";
     existing.choiceMode = dom.choiceMode ?? "single";
+    existing.groupInputs = dom.groupInputs ?? existing.groupInputs;
+    if (dom.options?.length) existing.options = dom.options;
+  } else if (dom.type === "checkbox") {
+    existing.type = "checkbox";
+    existing.choiceMode = dom.choiceMode ?? "multi";
     existing.groupInputs = dom.groupInputs ?? existing.groupInputs;
     if (dom.options?.length) existing.options = dom.options;
   } else if (dom.type === "textarea" && existing.type === "text") {
@@ -652,7 +717,15 @@ function areCleanBooleanOptions(options?: string[]): boolean {
   return normalized.includes("yes") && normalized.includes("no");
 }
 
-function collectWorkableBooleanOptions(fieldIdOrBlock: string | HTMLElement): HTMLElement[] {
+function findWorkableCheckboxGroup(fieldId: string): HTMLElement | null {
+  const form = workableApplicationForm();
+  if (!form) return null;
+  return form.querySelector<HTMLElement>(
+    `div[role="group"][data-ui="${CSS.escape(fieldId)}"], [data-ui="${CSS.escape(fieldId)}"][role="group"]`
+  );
+}
+
+function collectWorkableRadioOptions(fieldIdOrBlock: string | HTMLElement): HTMLElement[] {
   let group: HTMLElement | null = null;
   if (typeof fieldIdOrBlock === "string") {
     group = findWorkableRadioGroup(fieldIdOrBlock);
@@ -663,23 +736,89 @@ function collectWorkableBooleanOptions(fieldIdOrBlock: string | HTMLElement): HT
   }
   if (!group) return [];
 
-  const options = Array.from(
+  const styledOptions = Array.from(
     group.querySelectorAll<HTMLElement>('[data-ui="option"][role="radio"]')
   );
-  if (options.length >= 2) return options;
+  if (styledOptions.length >= 2) return styledOptions;
 
-  return Array.from(group.querySelectorAll<HTMLElement>('input[type="radio"]'))
-    .map((input) => (input.closest('[data-ui="option"]') as HTMLElement | null) ?? input)
+  const roleRadios = Array.from(group.querySelectorAll<HTMLElement>('[role="radio"]')).filter(
+    (node, index, list) => list.indexOf(node) === index
+  );
+  if (roleRadios.length >= 2) return roleRadios;
+
+  return Array.from(group.querySelectorAll<HTMLInputElement>('input[type="radio"]'))
+    .map((input) => (input.closest('[role="radio"]') as HTMLElement | null) ?? input)
     .filter((node, index, list) => list.indexOf(node) === index);
 }
 
+function collectWorkableCheckboxOptions(fieldIdOrBlock: string | HTMLElement): HTMLInputElement[] {
+  if (typeof fieldIdOrBlock === "string" && fieldIdOrBlock === "gdpr") {
+    const gdpr = findWorkableGdprCheckbox();
+    return gdpr ? [gdpr] : [];
+  }
+
+  let group: HTMLElement | null = null;
+  if (typeof fieldIdOrBlock === "string") {
+    group = findWorkableCheckboxGroup(fieldIdOrBlock);
+  } else if (fieldIdOrBlock.matches('[role="group"]')) {
+    group = fieldIdOrBlock;
+  } else {
+    group = fieldIdOrBlock.querySelector<HTMLElement>('div[role="group"][data-ui]');
+  }
+  if (!group) {
+    if (typeof fieldIdOrBlock !== "string") {
+      const gdpr = fieldIdOrBlock.querySelector<HTMLInputElement>(
+        '[data-ui="gdpr"] input[type="checkbox"], input[name="gdpr"][type="checkbox"]'
+      );
+      if (gdpr) return [gdpr];
+    }
+    return [];
+  }
+
+  return Array.from(group.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).filter(
+    (input, index, list) => list.indexOf(input) === index
+  );
+}
+
+function workableCheckboxOptionLabel(input: HTMLInputElement): string {
+  const wrapper = input.closest<HTMLElement>('[role="checkbox"]');
+  const wrapperId = wrapper?.id;
+  if (wrapperId) {
+    const byId = document.getElementById(`checkbox_label_${wrapperId}`);
+    if (byId?.textContent?.trim()) return cleanFieldLabel(byId.textContent);
+  }
+  const labelEl = input.closest("label");
+  const span = labelEl?.querySelector<HTMLElement>('span[id^="checkbox_label_"]');
+  if (span?.textContent?.trim()) return cleanFieldLabel(span.textContent);
+  if (labelEl) {
+    const clone = labelEl.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('[role="checkbox"], input, svg').forEach((el) => el.remove());
+    const text = cleanFieldLabel(clone.textContent || "");
+    if (text) return text;
+  }
+  return input.value?.trim() || "Option";
+}
+
 function workableOptionLabel(node: HTMLElement): string {
-  const radioLabel = node.querySelector<HTMLElement>('span[id^="radio_label_"]');
+  const radioLabel =
+    node.querySelector<HTMLElement>('span[id^="radio_label_"]') ??
+    node.parentElement?.querySelector<HTMLElement>('span[id^="radio_label_"]');
   if (radioLabel?.textContent?.trim()) {
     const text = radioLabel.textContent.trim();
     if (/^yes$/i.test(text)) return "Yes";
     if (/^no$/i.test(text)) return "No";
     return text;
+  }
+
+  const wrapperId = node.id?.startsWith("wrapper_") ? node.id.slice("wrapper_".length) : node.id;
+  if (wrapperId) {
+    const byId = document.getElementById(`radio_label_${wrapperId}`);
+    if (byId?.textContent?.trim()) {
+      const text = byId.textContent.trim();
+      if (/^yes$/i.test(text)) return "Yes";
+      if (/^no$/i.test(text)) return "No";
+      return text;
+    }
   }
 
   const hiddenRadio =
@@ -700,10 +839,13 @@ function workableOptionLabel(node: HTMLElement): string {
 }
 
 function apiFieldToBidField(apiField: WorkableApiField): BidFormField | null {
-  const label = cleanFieldLabel(apiField.label || apiField.id || "");
+  let label = cleanFieldLabel(apiField.label || apiField.id || "");
   if (!label || apiField.type === "group") return null;
+  if (apiField.id === "gdpr") label = workableGdprConsentLabel();
 
   const mapped = mapWorkableFieldType(apiField);
+  let fieldType = mapped.type;
+  let choiceMode = mapped.choiceMode;
   const block = findWorkableFieldBlock(apiField.id, label);
   const input = workableFieldInput(apiField.id);
   const stubInput =
@@ -717,7 +859,7 @@ function apiFieldToBidField(apiField: WorkableApiField): BidFormField | null {
   let options = workableOptionsFromApi(apiField);
 
   if (mapped.type === "radio" && apiField.type === "boolean") {
-    const boolOptions = collectWorkableBooleanOptions(apiField.id);
+    const boolOptions = collectWorkableRadioOptions(apiField.id);
     if (boolOptions.length >= 2) {
       groupInputs = boolOptions as unknown as HTMLInputElement[];
       const domOptions = boolOptions.map((node) => workableOptionLabel(node));
@@ -725,17 +867,41 @@ function apiFieldToBidField(apiField: WorkableApiField): BidFormField | null {
     }
   }
 
+  if (mapped.type === "checkbox") {
+    const checkboxes = collectWorkableCheckboxOptions(apiField.id);
+    if (checkboxes.length >= 1) {
+      groupInputs = checkboxes;
+      const domOptions = checkboxes.map((node) => workableCheckboxOptionLabel(node));
+      if (domOptions.length) options = domOptions;
+    }
+  }
+
+  if (apiField.id === "gdpr" || normalizeText(label).includes("privacy notice")) {
+    label = workableGdprConsentLabel();
+    const gdprInput = findWorkableGdprCheckbox();
+    if (gdprInput) {
+      fieldType = "checkbox";
+      choiceMode = "single";
+      groupInputs = [gdprInput];
+      options = ["Yes"];
+    }
+  }
+
   return {
     key: `workable-${apiField.id}`,
     label,
-    type: mapped.type,
+    type: fieldType,
     required: apiField.required === true,
-    element: block ?? findWorkableRadioGroup(apiField.id) ?? document.createElement("div"),
+    element:
+      block ??
+      findWorkableRadioGroup(apiField.id) ??
+      findWorkableCheckboxGroup(apiField.id) ??
+      document.createElement("div"),
     input: stubInput as HTMLInputElement,
     options,
     groupInputs,
     customSelect: mapped.customSelect,
-    choiceMode: mapped.choiceMode,
+    choiceMode,
     maxLength: apiField.maxLength,
   };
 }
@@ -748,35 +914,56 @@ function collectWorkableFormFieldsFromDom(): BidFormField[] {
   const seen = new Set<string>();
 
   for (const block of workableFormFieldBlocks(form)) {
-    const labelEl = block.querySelector<HTMLElement>("[id$='_label'], label > span[id$='_label']");
-    const rawLabel = labelEl?.textContent || block.querySelector("label")?.textContent || "";
-    const label = cleanFieldLabel(rawLabel.replace(/\(optional\)/gi, ""));
-    if (!label || seen.has(normalizeText(label))) continue;
+    const gdprCheckbox = block.querySelector<HTMLInputElement>(
+      '[data-ui="gdpr"] input[type="checkbox"], input[name="gdpr"][type="checkbox"]'
+    );
+    const label = workableLabelFromBlock(block);
+    if (!label) continue;
 
-    const radioGroup = block.querySelector<HTMLElement>('[role="radiogroup"][data-ui]');
     const fieldId =
+      (gdprCheckbox ? "gdpr" : "") ||
       workableFieldIdFromBlock(block) ||
       normalizeText(label).replace(/\s+/g, "-").slice(0, 40);
+    const seenKey = fieldId || normalizeText(label);
+    if (seen.has(seenKey)) continue;
+
+    const radioGroup = block.querySelector<HTMLElement>('[role="radiogroup"][data-ui]');
+    const checkboxGroup = block.querySelector<HTMLElement>('div[role="group"][data-ui]');
 
     const input = workableFieldInput(fieldId);
     const fileInput = block.querySelector<HTMLInputElement>('input[type="file"]');
-    const boolOptions = radioGroup
-      ? collectWorkableBooleanOptions(radioGroup.getAttribute("data-ui") || fieldId)
+    const radioOptions = radioGroup
+      ? collectWorkableRadioOptions(radioGroup.getAttribute("data-ui") || fieldId)
       : fieldId.startsWith("QA_")
-        ? collectWorkableBooleanOptions(fieldId)
+        ? collectWorkableRadioOptions(fieldId)
         : [];
+    const checkboxInputs = checkboxGroup
+      ? collectWorkableCheckboxOptions(checkboxGroup.getAttribute("data-ui") || fieldId)
+      : [];
 
     let type: BidFormField["type"] = "text";
     let groupInputs: HTMLInputElement[] | undefined;
     let options: string[] | undefined;
     let customSelect = false;
+    let choiceMode: BidFormField["choiceMode"] | undefined;
 
     if (fileInput) {
       type = "file";
-    } else if (boolOptions.length >= 2) {
+    } else if (radioOptions.length >= 2) {
       type = "radio";
-      groupInputs = boolOptions as unknown as HTMLInputElement[];
-      options = boolOptions.map((node) => workableOptionLabel(node));
+      groupInputs = radioOptions as unknown as HTMLInputElement[];
+      options = radioOptions.map((node) => workableOptionLabel(node));
+      choiceMode = "single";
+    } else if (checkboxInputs.length >= 2) {
+      type = "checkbox";
+      groupInputs = checkboxInputs;
+      options = checkboxInputs.map((node) => workableCheckboxOptionLabel(node));
+      choiceMode = "multi";
+    } else if (gdprCheckbox) {
+      type = "checkbox";
+      groupInputs = [gdprCheckbox];
+      options = ["Yes"];
+      choiceMode = "single";
     } else if (block.querySelector("textarea")) {
       type = "textarea";
     } else if (block.querySelector('[role="combobox"]')) {
@@ -785,17 +972,19 @@ function collectWorkableFormFieldsFromDom(): BidFormField[] {
     }
 
     const required =
-      !/\(optional\)/i.test(rawLabel) &&
-      !/\(optional\)/i.test(label) &&
-      (!!block.querySelector("strong")?.textContent?.includes("*") ||
-        /[\*✱]/.test(rawLabel) ||
-        (!/\(optional\)/i.test(rawLabel) && !!fileInput?.required) ||
-        !!input?.getAttribute("aria-required") ||
-        !!input?.hasAttribute("required"));
+      fieldId === "gdpr" ||
+      !!gdprCheckbox ||
+      (!/\(optional\)/i.test(label) &&
+        (!!block.querySelector("strong")?.textContent?.includes("*") ||
+          /[\*✱]/.test(label) ||
+          !!fileInput?.required ||
+          !!input?.getAttribute("aria-required") ||
+          !!input?.hasAttribute("required") ||
+          checkboxInputs.some((cb) => cb.required)));
 
     fields.push({
       key: `workable-${fieldId}`,
-      label,
+      label: fieldId === "gdpr" ? workableGdprConsentLabel() : label,
       type,
       required,
       element: block,
@@ -803,12 +992,12 @@ function collectWorkableFormFieldsFromDom(): BidFormField[] {
       options,
       groupInputs,
       customSelect,
-      choiceMode: type === "radio" ? "single" : undefined,
+      choiceMode: choiceMode ?? (type === "radio" ? "single" : undefined),
       maxLength: readInputMaxLength(
         input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement ? input : undefined
       ),
     });
-    seen.add(normalizeText(label));
+    seen.add(seenKey);
   }
 
   return fields;
@@ -858,21 +1047,10 @@ function normalizeWorkableRequiredFields(
 }
 
 export function filterWorkableScanFields(fields: BidFormField[]): BidFormField[] {
-  const filtered = fields.filter((field) => {
-    if (isWorkableOptionalField(field)) return false;
-    if (field.type === "file") {
-      return isWorkableCoverLetterField(field) && field.required !== false;
-    }
-    if (isWorkablePhotoField(field)) return false;
-    if (isWorkableProfileField(field)) return true;
-    return field.required;
-  });
+  const filtered = filterGptScanFields(fields).filter((field) => !isWorkablePhotoField(field));
   console.log("[Udung Workable] scan filter", {
     inputCount: fields.length,
     outputCount: filtered.length,
-    profileFields: filtered
-      .filter(isWorkableProfileField)
-      .map((f) => ({ key: f.key, label: f.label, required: f.required })),
     phoneIncluded: filtered.some(isWorkablePhoneField),
   });
   return filtered;
@@ -884,6 +1062,40 @@ export function collectWorkableFormFields(): BidFormField[] {
     merged.set(field.key, field);
   }
   return Array.from(merged.values());
+}
+
+function enrichWorkableChoiceFields(fields: BidFormField[]): void {
+  for (const field of fields) {
+    const fieldId = field.key.replace(/^workable-/, "");
+
+    if (field.type === "radio" || field.type === "checkbox") {
+      const block = findWorkableFieldBlock(fieldId, field.label) ?? field.element;
+      if (block) field.element = block;
+    }
+
+    if (field.type === "radio") {
+      const radioOptions = collectWorkableRadioOptions(fieldId);
+      if (radioOptions.length >= 2) {
+        field.groupInputs = radioOptions as unknown as HTMLInputElement[];
+        const domOptions = radioOptions.map((node) => workableOptionLabel(node));
+        if (domOptions.some((option) => option !== "Option")) {
+          field.options = domOptions;
+        } else if (areCleanBooleanOptions(domOptions)) {
+          field.options = domOptions;
+        }
+      }
+      continue;
+    }
+
+    if (field.type === "checkbox") {
+      const checkboxes = collectWorkableCheckboxOptions(fieldId);
+      if (checkboxes.length >= 1) {
+        field.groupInputs = checkboxes;
+        field.options = checkboxes.map((node) => workableCheckboxOptionLabel(node));
+        field.choiceMode = checkboxes.length > 1 ? "multi" : "single";
+      }
+    }
+  }
 }
 
 async function collectWorkableFormFieldsWithApi(): Promise<BidFormField[]> {
@@ -908,6 +1120,7 @@ async function collectWorkableFormFieldsWithApi(): Promise<BidFormField[]> {
 
   const merged = Array.from(byKey.values());
   normalizeWorkableRequiredFields(merged, apiFields);
+  enrichWorkableChoiceFields(merged);
   return merged;
 }
 
@@ -930,21 +1143,10 @@ export async function collectWorkableFormFieldsAsync(options?: {
   const fields = await collectWorkableFormFieldsWithApi();
 
   for (const field of fields) {
-    if (field.type === "radio") {
-      const fieldId = field.key.replace(/^workable-/, "");
-      const options = collectWorkableBooleanOptions(fieldId);
-      if (options.length >= 2) {
-        field.groupInputs = options as unknown as HTMLInputElement[];
-        const domOptions = options.map((node) => workableOptionLabel(node));
-        if (areCleanBooleanOptions(domOptions)) field.options = domOptions;
-      }
-      const block = findWorkableFieldBlock(fieldId, field.label);
-      if (block) field.element = block;
-      continue;
-    }
     if (!field.customSelect || !field.element) continue;
     if (options?.skipOptionDiscovery || field.options?.length) continue;
-    const block = findWorkableFieldBlock(field.key.replace(/^workable-/, ""), field.label) ?? field.element;
+    const fieldId = field.key.replace(/^workable-/, "");
+    const block = findWorkableFieldBlock(fieldId, field.label) ?? field.element;
     const clicked = await readWorkableCustomSelectOptions(block);
     if (clicked.length) field.options = clicked;
     await sleep(100);
@@ -958,12 +1160,13 @@ function workableFieldFromSnapshot(snap: WorkableScanSnapshot): BidFormField {
   const block = findWorkableFieldBlock(fieldId, snap.label) ?? document.createElement("div");
   const input = workableFieldInput(fieldId);
   const fileInput = block.querySelector<HTMLInputElement>('input[type="file"]');
-  const radioGroup = findWorkableRadioGroup(fieldId);
-  const boolOptions = radioGroup ? collectWorkableBooleanOptions(radioGroup) : [];
+  const radioOptions = collectWorkableRadioOptions(fieldId);
+  const checkboxInputs = collectWorkableCheckboxOptions(fieldId);
 
   let type: BidFormField["type"] = (snap.type as BidFormField["type"]) || "text";
   if (fileInput) type = "file";
-  else if (boolOptions.length >= 2 || snap.type === "radio") type = "radio";
+  else if (radioOptions.length >= 2 || snap.type === "radio") type = "radio";
+  else if (checkboxInputs.length >= 1 || snap.type === "checkbox") type = "checkbox";
   else if (snap.type === "textarea") type = "textarea";
   else if (snap.type === "select") type = "select";
 
@@ -979,9 +1182,15 @@ function workableFieldFromSnapshot(snap: WorkableScanSnapshot): BidFormField {
     input: (input ?? fileInput ?? document.createElement("input")) as HTMLInputElement,
     options: snap.options,
     groupInputs:
-      boolOptions.length >= 2 ? (boolOptions as unknown as HTMLInputElement[]) : undefined,
+      type === "radio" && radioOptions.length >= 2
+        ? (radioOptions as unknown as HTMLInputElement[])
+        : type === "checkbox" && checkboxInputs.length >= 1
+          ? checkboxInputs
+          : undefined,
     customSelect,
-    choiceMode: snap.choiceMode ?? (type === "radio" ? "single" : undefined),
+    choiceMode:
+      snap.choiceMode ??
+      (type === "radio" ? "single" : type === "checkbox" ? (checkboxInputs.length > 1 ? "multi" : "single") : undefined),
     maxLength: snap.maxLength,
   };
 }
@@ -1002,6 +1211,7 @@ function collectWorkableFieldsForFill(scanFields: WorkableScanSnapshot[]): BidFo
   }
   const merged = Array.from(byKey.values());
   normalizeWorkableRequiredFields(merged);
+  enrichWorkableChoiceFields(merged);
   console.log("[Udung Workable] fill from snapshot", {
     snapshotCount: scanFields.length,
     domCount: domFields.length,
@@ -1009,30 +1219,6 @@ function collectWorkableFieldsForFill(scanFields: WorkableScanSnapshot[]): BidFo
     phoneIncluded: Array.from(byKey.values()).some(isWorkablePhoneField),
   });
   return merged;
-}
-
-async function fillWorkableProfileFields(profileInfo: BidJobProfileInfo): Promise<number> {
-  let filledCount = 0;
-  for (const field of collectWorkableFormFieldsFromDom()) {
-    if (field.type === "file" || !isWorkableProfileField(field)) continue;
-    const fieldId = field.key.replace(/^workable-/, "");
-    const block = findWorkableFieldBlock(fieldId, field.label) ?? field.element;
-    const value = profileValueForLabel(field.label, profileInfo);
-    if (!value) continue;
-
-    if (isWorkablePhoneField(field)) {
-      logWorkablePhone("profile pass fill", { value, key: field.key });
-      if (await fillWorkablePhoneField(block, value)) filledCount++;
-      continue;
-    }
-
-    const input = resolveWorkableInput(field);
-    if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
-      await typeWorkableInputValue(input, value);
-      if (isWorkableFieldFilled(field)) filledCount++;
-    }
-  }
-  return filledCount;
 }
 
 async function scrollWorkableFormForScan(): Promise<void> {
@@ -1308,18 +1494,6 @@ function stripPhoneCountryCode(phone: string): string {
   return value;
 }
 
-function profileValueForLabel(label: string, profile: BidJobProfileInfo): string | null {
-  const key = normalizeText(label);
-  if (key.includes("first name")) return profile.name.split(" ")[0] ?? profile.name;
-  if (key.includes("last name")) return profile.name.split(" ").slice(1).join(" ") || profile.name;
-  if (key.includes("email")) return profile.email;
-  if (key.includes("phone")) return stripPhoneCountryCode(profile.phone);
-  if (key.includes("linkedin")) return profile.linkedin;
-  if (key.includes("address")) return workableLocationAnswer(profile);
-  if (key.includes("location") || key.includes("city")) return workableLocationAnswer(profile);
-  return null;
-}
-
 function workableAnswerForField(field: BidFormField, answers: Record<string, string>): string {
   const matchLabel = questionLabelForMatch(field.label);
   const variants = [
@@ -1346,6 +1520,13 @@ function workableAnswerValue(
   profile: BidJobProfileInfo
 ): string {
   const fieldId = field.key.replace(/^workable-/, "");
+
+  if (fieldId === "gdpr") {
+    const fromAnswers = workableAnswerForField(field, answers);
+    if (fromAnswers && !/^(no|false)/i.test(fromAnswers.trim())) return fromAnswers;
+    return "yes";
+  }
+
   if (fieldId === "address" || normalizeText(field.label) === "address") {
     const fromProfile = workableLocationAnswer(profile);
     if (fromProfile) return fromProfile;
@@ -1359,16 +1540,28 @@ function workableAnswerValue(
     }
     return fromAnswers;
   }
-  if (isDirectProfileFieldLabel(field.label) || isWorkableProfileField(field)) {
-    return profileValueForLabel(field.label, profile) || "";
-  }
   return "";
 }
 
 function isWorkableRadioField(field: BidFormField): boolean {
   if (field.type !== "radio") return false;
   const fieldId = field.key.replace(/^workable-/, "");
-  return !!findWorkableRadioGroup(fieldId) || (field.groupInputs?.length ?? 0) > 0;
+  return (
+    collectWorkableRadioOptions(fieldId).length >= 2 ||
+    !!findWorkableRadioGroup(fieldId) ||
+    (field.groupInputs?.length ?? 0) > 0
+  );
+}
+
+function isWorkableCheckboxField(field: BidFormField): boolean {
+  if (field.type !== "checkbox") return false;
+  const fieldId = field.key.replace(/^workable-/, "");
+  if (fieldId === "gdpr") return !!findWorkableGdprCheckbox() || (field.groupInputs?.length ?? 0) > 0;
+  return (
+    collectWorkableCheckboxOptions(fieldId).length >= 1 ||
+    !!findWorkableCheckboxGroup(fieldId) ||
+    (field.groupInputs?.length ?? 0) > 0
+  );
 }
 
 function isWorkablePhotoField(field: BidFormField): boolean {
@@ -1464,11 +1657,146 @@ function workableRadioEntries(fieldId: string): Array<{
   label: string;
   value: string;
 }> {
-  return collectWorkableBooleanOptions(fieldId).map((node) => ({
+  return collectWorkableRadioOptions(fieldId).map((node) => ({
     node,
     label: workableOptionLabel(node),
     value: node.querySelector<HTMLInputElement>('input[type="radio"]')?.value ?? "",
   }));
+}
+
+function workableCheckboxEntries(fieldId: string): Array<{
+  input: HTMLInputElement;
+  label: string;
+}> {
+  return collectWorkableCheckboxOptions(fieldId).map((input) => ({
+    input,
+    label: workableCheckboxOptionLabel(input),
+  }));
+}
+
+function isWorkableCheckboxChecked(input: HTMLInputElement): boolean {
+  if (input.checked) return true;
+  const wrapper = input.closest<HTMLElement>('[role="checkbox"]');
+  return wrapper?.getAttribute("aria-checked") === "true";
+}
+
+function workableCheckboxMatches(targetTokens: Set<string>, optionLabel: string): boolean {
+  const normOption = normalizeText(optionLabel);
+  for (const token of targetTokens) {
+    if (!token) continue;
+    if (normOption === token || normOption.includes(token) || token.includes(normOption)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function workableCheckboxOptionNode(input: HTMLInputElement): HTMLElement {
+  return (
+    input.closest<HTMLElement>('[role="checkbox"]') ??
+    input.closest<HTMLElement>("label") ??
+    input
+  );
+}
+
+async function workableActivateCheckbox(input: HTMLInputElement): Promise<void> {
+  const wrapper = workableCheckboxOptionNode(input);
+  const label = input.closest("label");
+
+  wrapper.scrollIntoView({ block: "center", behavior: "instant" });
+  await sleep(80);
+
+  if (label && label !== wrapper) label.click();
+  await sleep(80);
+  if (isWorkableCheckboxChecked(input)) return;
+
+  wrapper.focus({ preventScroll: true });
+  dispatchWorkableMouseClick(wrapper);
+  await sleep(80);
+  if (isWorkableCheckboxChecked(input)) return;
+
+  input.click();
+  await sleep(80);
+  if (isWorkableCheckboxChecked(input)) return;
+
+  wrapper.dispatchEvent(
+    new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true })
+  );
+  wrapper.dispatchEvent(
+    new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true, cancelable: true })
+  );
+}
+
+async function setWorkableSingleCheckboxFromAnswer(
+  input: HTMLInputElement,
+  answer: string
+): Promise<boolean> {
+  const shouldCheck = /yes|true|accept|agree/i.test(answer.trim());
+  if (isWorkableCheckboxChecked(input) === shouldCheck) return true;
+  if (!shouldCheck) return false;
+  await workableActivateCheckbox(input);
+  await sleep(120);
+  return isWorkableCheckboxChecked(input);
+}
+
+async function setWorkableCheckboxGroupFromAnswer(
+  fieldId: string,
+  questionLabel: string,
+  answer: string,
+  scannedOptions?: string[]
+): Promise<boolean> {
+  const entries = workableCheckboxEntries(fieldId);
+  if (!entries.length) return false;
+
+  if (entries.length === 1) {
+    return setWorkableSingleCheckboxFromAnswer(entries[0]!.input, answer);
+  }
+
+  const optionLabels = scannedOptions?.length
+    ? scannedOptions
+    : entries.map((entry) => entry.label);
+  const mappedAnswer =
+    mapFreeformAnswerToChoiceOptions(questionLabel, answer, optionLabels) ?? answer;
+  const targetTokens = new Set(
+    mappedAnswer
+      .split(/\s*,\s*|\s+and\s+|\s*;\s*/i)
+      .map((part) => normalizeText(part))
+      .filter(Boolean)
+  );
+
+  let changed = false;
+  for (const entry of entries) {
+    const shouldBeChecked = workableCheckboxMatches(targetTokens, entry.label);
+    const isChecked = isWorkableCheckboxChecked(entry.input);
+    if (shouldBeChecked && !isChecked) {
+      await workableActivateCheckbox(entry.input);
+      changed = true;
+      await sleep(100);
+    } else if (!shouldBeChecked && isChecked) {
+      await workableActivateCheckbox(entry.input);
+      changed = true;
+      await sleep(100);
+    }
+  }
+
+  if (!changed) {
+    return entries.some(
+      (entry) =>
+        workableCheckboxMatches(targetTokens, entry.label) && isWorkableCheckboxChecked(entry.input)
+    );
+  }
+
+  return entries.some(
+    (entry) =>
+      workableCheckboxMatches(targetTokens, entry.label) && isWorkableCheckboxChecked(entry.input)
+  );
+}
+
+function isWorkableCheckboxGroupFilled(fieldId: string): boolean {
+  const entries = workableCheckboxEntries(fieldId);
+  if (!entries.length) return false;
+  if (entries.length === 1) return isWorkableCheckboxChecked(entries[0]!.input);
+  return entries.some((entry) => isWorkableCheckboxChecked(entry.input));
 }
 
 function workableScannedOptionsForField(
@@ -1561,9 +1889,7 @@ function dispatchWorkableMouseClick(element: HTMLElement): void {
 }
 
 function workableRadioOptionNode(node: HTMLElement): HTMLElement {
-  if (node.getAttribute("role") === "radio" && node.getAttribute("data-ui") === "option") {
-    return node;
-  }
+  if (node.getAttribute("role") === "radio") return node;
   return (
     node.closest<HTMLElement>('[data-ui="option"][role="radio"]') ??
     node.closest<HTMLElement>('[role="radio"]') ??
@@ -1692,6 +2018,13 @@ function isWorkableFieldFilled(field: BidFormField): boolean {
       (input) => input instanceof HTMLInputElement && input.checked
     );
   }
+  if (field.type === "checkbox") {
+    const fieldId = field.key.replace(/^workable-/, "");
+    if (isWorkableCheckboxGroupFilled(fieldId)) return true;
+    return (field.groupInputs ?? []).some(
+      (input) => input instanceof HTMLInputElement && isWorkableCheckboxChecked(input)
+    );
+  }
   if (field.type === "select" && field.input instanceof HTMLSelectElement && !field.customSelect) {
     return !!field.input.value;
   }
@@ -1733,6 +2066,11 @@ async function fillWorkableAnswerField(
   if (isWorkableRadioField(field)) {
     const scannedOptions = workableScannedOptionsForField(field, scanFields);
     return setWorkableRadioFromAnswer(fieldId, field.label, value, scannedOptions);
+  }
+
+  if (isWorkableCheckboxField(field)) {
+    const scannedOptions = workableScannedOptionsForField(field, scanFields);
+    return setWorkableCheckboxGroupFromAnswer(fieldId, field.label, value, scannedOptions);
   }
 
   if (field.type === "select" && field.input instanceof HTMLSelectElement && !field.customSelect) {
@@ -1828,7 +2166,6 @@ export async function fillWorkableBidForm(params: {
       }
       if (fileInput?.files?.length) filledCount++;
     }
-    filledCount += await fillWorkableProfileFields(profileInfo);
     logWorkablePhone("profile pass done", {
       filledCount,
       profilePhone: profileInfo.phone || "",
@@ -1966,6 +2303,16 @@ export async function fillWorkableBidForm(params: {
       const scannedOptions = workableScannedOptionsForField(field, scanFields);
       if (await setWorkableRadioFromAnswer(fieldId, field.label, value, scannedOptions)) filledCount++;
       else if (field.required) unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+      continue;
+    }
+
+    if (isWorkableCheckboxField(field)) {
+      const scannedOptions = workableScannedOptionsForField(field, scanFields);
+      if (await setWorkableCheckboxGroupFromAnswer(fieldId, field.label, value, scannedOptions)) {
+        filledCount++;
+      } else if (field.required) {
+        unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+      }
       continue;
     }
 

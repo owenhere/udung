@@ -10,15 +10,14 @@ import {
   normalizeQuestionKey,
   questionLabelForMatch,
 } from "./chatgpt-parse";
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
 import { maybeAutoSubmitBidApplication } from "./bid-submit";
 
-/** Rippling bid policy — update here when changing Rippling auto-apply behavior. */
-export const RIPPLING_BID_STRATEGY = {
-  fillScope: "required_only" as const,
-  gptScope: "all_required" as const,
-  /** Always decline SMS/text-message opt-in before submit. */
-  smsConsent: "no" as const,
-};
+/** Rippling bid policy — GPT for all non-file fields. */
+export const RIPPLING_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;
+
+/** Always decline SMS/text-message opt-in before submit. */
+export const RIPPLING_SMS_CONSENT = "no" as const;
 
 function ripplingHasStandardLabel(fieldEl: HTMLElement): boolean {
   return !!fieldEl.querySelector('span[id$="-label"]');
@@ -516,12 +515,6 @@ function isRipplingResumeField(field: BidFormField): boolean {
   const label = normalizeText(field.label);
   if (label.includes("resume") || label.includes("cv")) return true;
   return !!field.element?.querySelector('input[data-testid="input-resume"]');
-}
-
-function isRipplingCoverLetterField(field: BidFormField): boolean {
-  const label = normalizeText(field.label);
-  if (label.includes("cover letter")) return true;
-  return !!field.element?.querySelector('input[data-testid="input-cover_letter"]');
 }
 
 function ripplingResumeInput(): HTMLInputElement | null {
@@ -1097,11 +1090,7 @@ function collectRipplingFormFieldsFromDom(): BidFormField[] {
 }
 
 export function filterRipplingScanFields(fields: BidFormField[]): BidFormField[] {
-  return fields.filter((field) => {
-    if (isRipplingCoverLetterField(field)) return false;
-    if (field.type === "file") return false;
-    return field.required;
-  });
+  return filterGptScanFields(fields);
 }
 
 type RipplingApiQuestion = {

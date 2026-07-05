@@ -11,6 +11,7 @@ import {
   isGreenhouseHispanicEthnicityNoAnswer,
   isGreenhouseRaceFieldLabel,
 } from "./bid-greenhouse-eeoc";
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
 
 export {
   greenhouseHispanicEthnicityAnswerFromMap,
@@ -18,24 +19,15 @@ export {
   isGreenhouseRaceFieldLabel,
 } from "./bid-greenhouse-eeoc";
 
-/** Greenhouse bid policy — update here when changing Greenhouse auto-apply behavior. */
-export const GREENHOUSE_BID_STRATEGY = {
-  fillScope: "required_only" as const,
-  gptScope: "required_only" as const,
-};
+/** Greenhouse bid policy — GPT for all non-file fields including name/email. */
+export const GREENHOUSE_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;
 
-export function greenhouseShouldSendToGpt(field: { type: string; required?: boolean }): boolean {
-  return field.type !== "file" && field.required === true;
+export function greenhouseShouldSendToGpt(field: { type: string }): boolean {
+  return field.type !== "file";
 }
 
 export function filterGreenhouseScanFields(fields: BidFormField[]): BidFormField[] {
-  return fields
-    .filter((field) => {
-      const bareKey = field.key.replace(/^gh-/, "");
-      if (isGreenhouseCustomQuestionKey(bareKey)) return true;
-      return field.required || field.type === "file";
-    })
-    .map((field) => {
+  return filterGptScanFields(fields).map((field) => {
       const sanitized = sanitizeGreenhouseFieldOptions(field, field.options);
       if (sanitized === field.options) return field;
       return { ...field, options: sanitized };
@@ -272,7 +264,23 @@ export function tryFillGreenhouseProfileField(
 ): boolean {
   if (field.type === "file" || field.customSelect) return false;
   if (field.type === "checkbox" || field.type === "radio") return false;
-  const value = greenhouseResumeValueForField(field, resumeProfile, profileInfo);
+  if (isGreenhousePhoneTelField(field)) {
+    const phone =
+      greenhouseProfileAnswerFromInfo(field.input?.id || field.key, profileInfo) ||
+      profileInfo.phone?.trim() ||
+      "";
+    if (!phone) return false;
+    fillGreenhousePhoneField(field, phone);
+    return isFieldFilled(field);
+  }
+  const id = field.input?.id || field.key.replace(/^gh-/, "");
+  const fromId = isGreenhouseProfileFieldKey(id)
+    ? greenhouseProfileAnswerFromInfo(id, profileInfo)
+    : "";
+  const value =
+    fromId ||
+    greenhouseResumeValueForField(field, resumeProfile, profileInfo) ||
+    profileValueForLabel(field.label, profileInfo);
   if (!value) return false;
   setInputValue(resolveGreenhouseInput(field), value, { maxLength: field.maxLength });
   return isFieldFilled(field);
@@ -923,11 +931,89 @@ export const GREENHOUSE_PROFILE_FIELD_NAMES = new Set([
   "country",
   "resume",
   "resume_text",
+  "candidate-location",
+  "address",
+  "address_1",
+  "address1",
+  "street",
+  "street_address",
+  "city",
+  "state",
+  "zip",
+  "zip_code",
+  "postal_code",
 ]);
 
 export function isGreenhouseProfileFieldKey(keyOrId: string): boolean {
   const id = keyOrId.replace(/^gh-/, "").trim();
   return id.length > 0 && GREENHOUSE_PROFILE_FIELD_NAMES.has(id);
+}
+
+/** Phone/address fields that must be filled even when optional — resolved via GPT (stable gh-{id} keys). */
+export function isGreenhouseRemixGptContactFieldKey(
+  keyOrId: string,
+  label?: string
+): boolean {
+  const id = keyOrId.replace(/^gh-/, "").trim();
+  if (id === "phone") return true;
+  if (
+    id === "candidate-location" ||
+    /^(address|address_1|address1|street|street_address|city|state|zip|zip_code|postal_code)$/i.test(
+      id
+    )
+  ) {
+    return true;
+  }
+  if (!label?.trim()) return false;
+  if (isGreenhouseAsyncLocationLabel(label)) return true;
+  const key = label.trim().toLowerCase().replace(/\s+/g, " ");
+  if (/\bphone\b/.test(key) && !/\bsms\b/.test(key) && !/\bconsent\b/.test(key)) return true;
+  if (
+    /^address\b/.test(key) ||
+    /\bstreet address\b/.test(key) ||
+    /\bmailing address\b/.test(key) ||
+    /^city\b/.test(key) ||
+    /^state\b/.test(key) ||
+    /\bzip\b/.test(key) ||
+    /\bpostal\b/.test(key) ||
+    /^location\b/.test(key) ||
+    /\bwhere are you located\b/.test(key)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** Resolve profile/contact values by stable Greenhouse input id (gh-{id} keys). */
+export function greenhouseProfileAnswerFromInfo(
+  keyOrId: string,
+  profileInfo: BidJobProfileInfo
+): string {
+  const id = keyOrId.replace(/^gh-/, "").trim();
+  const name = profileInfo.name?.trim() ?? "";
+  const parts = name ? name.split(/\s+/) : [];
+
+  if (id === "first_name" && name) return parts[0] ?? name;
+  if (id === "last_name" && name) return parts.length > 1 ? parts.slice(1).join(" ") : name;
+  if (id === "preferred_name" && name) return parts[0] ?? name;
+  if (id === "email") return profileInfo.email?.trim() ?? "";
+  if (id === "phone") return profileInfo.phone?.trim() ?? "";
+  if (id === "country") return "United States";
+  if (
+    id === "candidate-location" ||
+    /^(address|address_1|address1|street|street_address|city|state|zip|zip_code|postal_code)$/i.test(id)
+  ) {
+    return profileInfo.location?.trim() ?? "";
+  }
+  return "";
+}
+
+export function greenhouseProfileFieldTreatAsRequired(field: BidFormField): boolean {
+  if (field.required) return true;
+  const id = (field.input?.id || field.key.replace(/^gh-/, "")).trim();
+  if (id === "phone" || isGreenhousePhoneTelField(field)) return true;
+  if (id === "country" && !!field.input?.closest?.(".phone-input__country")) return true;
+  return isGreenhouseProfileFieldKey(id);
 }
 
 export function isGreenhouseCustomQuestionKey(keyOrId: string): boolean {
@@ -2696,7 +2782,10 @@ function collectGreenhouseFields(): BidFormField[] {
           key: greenhouseFieldKey(phoneTel, phoneLabel, index),
           label: phoneLabel,
           type: "text",
-          required: isGreenhouseBlockRequired(block, phoneTel),
+          required:
+            isGreenhouseBlockRequired(block, phoneTel) ||
+            phoneTel.id === "phone" ||
+            !!document.getElementById("phone-error"),
           element: block,
           input: phoneTel,
         });
@@ -2712,7 +2801,8 @@ function collectGreenhouseFields(): BidFormField[] {
       const stubInput = combobox ?? document.createElement("input");
       if (combobox) handledInputs.add(combobox);
       const isMulti = !!block.querySelector('[class*="value-container--is-multi"]');
-      const selectLabel = block.closest(".phone-input__country")
+      const inPhoneCountry = !!block.closest(".phone-input__country");
+      const selectLabel = inPhoneCountry
         ? cleanFieldLabel(
             block.querySelector(".select__label, label")?.textContent || "Country"
           )
@@ -2721,7 +2811,7 @@ function collectGreenhouseFields(): BidFormField[] {
         key: greenhouseFieldKey(stubInput, selectLabel, index),
         label: selectLabel,
         type: "select",
-        required: isGreenhouseBlockRequired(block, combobox),
+        required: isGreenhouseBlockRequired(block, combobox) || inPhoneCountry,
         element: block,
         input: combobox ?? (stubInput as HTMLInputElement),
         customSelect: true,

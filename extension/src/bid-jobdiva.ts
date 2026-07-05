@@ -2,13 +2,11 @@ import type { BidFormField, BidFillResult } from "./bid-form";
 import type { BidJobProfileInfo } from "./bid-api";
 import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
 import { normalizeQuestionKey } from "./chatgpt-parse";
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
 import { findBidSubmitButton, maybeAutoSubmitBidApplication } from "./bid-submit";
 
-/** JobDiva bid policy — update here when changing JobDiva auto-apply behavior. */
-export const JOBDIVA_BID_STRATEGY = {
-  fillScope: "required_only" as const,
-  gptScope: "all_required" as const,
-};
+/** JobDiva bid policy — GPT for all non-file fields. */
+export const JOBDIVA_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;
 
 export const JOBDIVA_APPLY_OPTIONS_MODAL_ID = "applyOptionsModal";
 export const JOBDIVA_QUICK_APPLY_MODAL_ID = "quickApplyModal";
@@ -47,29 +45,6 @@ function isVisible(el: Element): boolean {
   if (rect.width === 0 && rect.height === 0) return false;
   const style = window.getComputedStyle(node);
   return style.visibility !== "hidden" && style.display !== "none" && parseFloat(style.opacity) !== 0;
-}
-
-function splitProfileName(name: string): { first: string; last: string } {
-  const parts = (name || "").trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return { first: "", last: "" };
-  if (parts.length === 1) return { first: parts[0]!, last: parts[0]! };
-  return { first: parts[0]!, last: parts.slice(1).join(" ") };
-}
-
-function digitsOnlyPhone(phone: string): string {
-  return (phone || "").replace(/\D/g, "");
-}
-
-function formatUsPhone(phone: string): string {
-  const digits = digitsOnlyPhone(phone);
-  if (digits.length === 11 && digits.startsWith("1")) {
-    const d = digits.slice(1);
-    return `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}`;
-  }
-  if (digits.length === 10) {
-    return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
-  }
-  return phone.trim();
 }
 
 function setReactInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
@@ -324,18 +299,11 @@ export function isJobdivaApplicationSubmitted(): boolean {
 }
 
 export function filterJobdivaScanFields(fields: BidFormField[]): BidFormField[] {
-  return fields.filter((field) => {
-    if (field.type === "file") return field.key === "jobdiva-resume";
-    if (field.key === "jobdiva-referrer") return field.required;
-    if (/text message|phoneconsent/i.test(field.label)) return false;
-    return field.required;
-  });
+  return filterGptScanFields(fields);
 }
 
-export function jobdivaShouldSendToGpt(field: { type: string; required?: boolean; key: string }): boolean {
-  if (field.type === "file") return false;
-  if (PROFILE_FIELD_KEYS.has(field.key)) return false;
-  return field.required === true;
+export function jobdivaShouldSendToGpt(field: { type: string }): boolean {
+  return field.type !== "file";
 }
 
 async function clickButtonMatching(pattern: RegExp, scope: ParentNode = document): Promise<boolean> {
@@ -466,19 +434,6 @@ async function uploadResumeViaDropzone(root: HTMLElement, pdfBytes: ArrayBuffer)
   );
   await sleep(400);
   return !!root.querySelector(".jd-dropzone-filecard");
-}
-
-function profileAnswerForField(
-  field: BidFormField,
-  profileInfo: BidJobProfileInfo
-): string {
-  const key = field.key;
-  const { first, last } = splitProfileName(profileInfo.name || "");
-  if (key === "jobdiva-firstname") return first;
-  if (key === "jobdiva-lastname") return last;
-  if (key === "jobdiva-email") return profileInfo.email?.trim() || "";
-  if (key === "jobdiva-phone") return formatUsPhone(profileInfo.phone || "");
-  return "";
 }
 
 function answerForField(field: BidFormField, answers: Record<string, string>): string {
@@ -612,8 +567,9 @@ export async function fillJobdivaBidForm(params: {
     resolvedAnswer?: string;
   }>;
 }): Promise<BidFillResult> {
-  const { profileInfo, answers, pdfBytes, autoSubmit, skipNavigate, fillMode = "all", scanFields } =
+  const { answers, pdfBytes, autoSubmit, skipNavigate, fillMode = "all", scanFields } =
     params;
+  void params.profileInfo;
 
   if (!skipNavigate) {
     const prep = await prepareJobdivaApplyPage();
@@ -679,23 +635,6 @@ export async function fillJobdivaBidForm(params: {
       if (!shouldFillProfile || !pdfBytes) continue;
       const uploaded = await fillJobdivaField(field, "resume.pdf", pdfBytes);
       if (uploaded) filledCount++;
-      continue;
-    }
-
-    if (PROFILE_FIELD_KEYS.has(field.key)) {
-      if (!shouldFillProfile) continue;
-      const profileValue = profileAnswerForField(field, profileInfo);
-      if (!profileValue.trim()) {
-        if (field.required) {
-          unanswered.push({
-            label: field.label,
-            key: field.key,
-            suggestedCategory: "profile",
-          });
-        }
-        continue;
-      }
-      if (await fillJobdivaField(field, profileValue)) filledCount++;
       continue;
     }
 

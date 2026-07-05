@@ -13,9 +13,7 @@ import {
 } from "./qa-api";
 import {
   mapFreeformAnswerToChoiceOptions,
-  matchPersonalAnswerToOptions,
   isGreenhouseAsyncLocationLabel,
-  profileTextAnswerFromJob,
 } from "./answer-bank-classify";
 import {
   applyBatchAnswersToFields,
@@ -39,15 +37,11 @@ import {
   questionLabelsMatchForFuzzy,
 } from "./chatgpt-parse";
 import {
-  ripplingAddressComponentAnswer,
   ripplingApplyUrl,
-  ripplingCurrentlyEmployedAnswer,
-  ripplingEmploymentDateAnswer,
 } from "./bid-rippling";
 import {
   isLeverAddressComponentLabel,
   isLeverCardInputName,
-  isLeverCurrentLocationLabel,
   applyLeverTemplateCardAnswers,
   backfillLeverCardAnswersFromLabels,
   buildLeverCardAnswerMap,
@@ -60,8 +54,10 @@ import {
   pendingIndexForLeverField,
   storeLeverFieldAnswer,
 } from "./bid-lever";
-import { workableApplyUrl, workableLocationAnswer } from "./bid-workable";
-import { ashbyLocationAnswer, isAshbyLocationLabel } from "./bid-ashby";
+import { workableApplyUrl } from "./bid-workable";
+import {
+  isGreenhouseCustomQuestionKey,
+} from "./bid-greenhouse";
 import { isConnectionError, sendTabMessage } from "./tab-messaging";
 import {
   bidSubmitConfirmationTimeoutMs,
@@ -69,48 +65,10 @@ import {
   isGreenhouseSubmitConfirmationUrl,
 } from "./bid-submit";
 import {
-  greenhouseHispanicEthnicityAnswerFromMap,
-  isGreenhouseHispanicEthnicityNoAnswer,
-  isGreenhouseRaceFieldLabel,
-} from "./bid-greenhouse-eeoc";
-import { isGreenhouseCustomQuestionKey } from "./bid-greenhouse";
-import {
   buildCoverLetterDocx,
   extractCoverLetterTextFromAnswers,
   isCoverLetterQuestionLabel,
 } from "./cover-letter-docx";
-
-/** Keep in sync with bid-platform.ts STRATEGIES (background SW must not import bid-platform — shared chunk breaks MV3). */
-function getBidPlatformStrategy(platform: BidPlatform): {
-  fillScope: "required_only" | "all_fields";
-  gptScope: "required_only" | "all_non_profile" | "all_required";
-} {
-  if (platform === "ashby") {
-    return { fillScope: "required_only", gptScope: "all_required" };
-  }
-  if (platform === "lever") {
-    return { fillScope: "required_only", gptScope: "all_required" };
-  }
-  if (platform === "greenhouse") {
-    return { fillScope: "required_only", gptScope: "required_only" };
-  }
-  if (platform === "rippling") {
-    return { fillScope: "required_only", gptScope: "all_required" };
-  }
-  if (platform === "workable") {
-    return { fillScope: "required_only", gptScope: "all_required" };
-  }
-  if (platform === "jobdiva") {
-    return { fillScope: "required_only", gptScope: "all_required" };
-  }
-  if (platform === "applytojob") {
-    return { fillScope: "required_only", gptScope: "all_required" };
-  }
-  if (platform === "gem") {
-    return { fillScope: "required_only", gptScope: "all_required" };
-  }
-  return { fillScope: "required_only", gptScope: "required_only" };
-}
 
 export interface BidBatchProgress {
   running: boolean;
@@ -371,10 +329,20 @@ function storeAnswer(
   if (stripped) answers[stripped] = trimmed;
 }
 
-function gptScopeForPlatform(
+function gptPendingExclusionReason(
+  field: { label: string; key: string; type: string },
+  answers: Record<string, string>,
   platform: BidPlatform
-): "required_only" | "all_non_profile" | "all_required" {
-  return getBidPlatformStrategy(platform).gptScope;
+): string | null {
+  if (!shouldResolveField(field)) {
+    return `shouldResolveField=false (type=${field.type})`;
+  }
+  if (answers[field.key]?.trim()) return `answerAlreadySet:field.key=${field.key}`;
+  const stable = platformStableGptKey(platform, field);
+  if (stable && answers[stable]?.trim()) return `answerAlreadySet:stable=${stable}`;
+  const labelKey = normalizeQuestionKey(field.label);
+  if (answers[labelKey]?.trim()) return `answerAlreadySet:normalizeQuestionKey(label)`;
+  return null;
 }
 
 function isGreenhouseRemixEmbedUrl(url: string): boolean {
@@ -385,139 +353,44 @@ function isGreenhouseRemixEmbedUrl(url: string): boolean {
   }
 }
 
-function greenhouseRemixGptKeyForField(field: { key: string; label: string }): string | undefined {
-  const bareKey = field.key.replace(/^gh-/, "");
-  if (isGreenhouseCustomQuestionKey(bareKey)) return bareKey;
-  if (bareKey === "candidate-location" || isGreenhouseAsyncLocationLabel(field.label)) {
-    return "candidate-location";
-  }
-  if (
-    bareKey === "race" ||
-    bareKey === "gender" ||
-    bareKey === "hispanic_ethnicity" ||
-    bareKey === "veteran_status" ||
-    bareKey === "disability_status" ||
-    isGreenhouseRaceFieldLabel(field.label)
-  ) {
-    return bareKey === "race" || isGreenhouseRaceFieldLabel(field.label) ? "race" : bareKey;
-  }
+function ashbyGptKeyForField(field: { key: string; label: string }): string | undefined {
+  if (!field.key.startsWith("ashby-")) return undefined;
+  const bareKey = field.key.replace(/^ashby-/, "");
+  return bareKey || undefined;
+}
+
+function greenhouseGptKeyForField(field: { key: string; label: string }): string | undefined {
+  if (!field.key.startsWith("gh-")) return undefined;
+  return field.key.replace(/^gh-/, "") || undefined;
+}
+
+function platformStableGptKey(
+  platform: BidPlatform,
+  field: { key: string; label: string }
+): string | undefined {
+  if (platform === "lever") return leverGptKeyForField(field);
+  if (platform === "ashby") return ashbyGptKeyForField(field);
+  if (platform === "greenhouse") return greenhouseGptKeyForField(field);
+  const prefix = `${platform}-`;
+  if (field.key.startsWith(prefix)) return field.key.slice(prefix.length);
   return undefined;
 }
 
-function useStableIdGptBatch(platform: BidPlatform, greenhouseRemixEmbed?: boolean): boolean {
-  return platform === "lever" || (platform === "greenhouse" && greenhouseRemixEmbed === true);
+function useStableIdGptBatch(platform: BidPlatform, _greenhouseRemixEmbed?: boolean): boolean {
+  return (
+    platform === "lever" ||
+    platform === "ashby" ||
+    platform === "greenhouse" ||
+    platform === "workable" ||
+    platform === "gem" ||
+    platform === "jobdiva" ||
+    platform === "applytojob" ||
+    platform === "rippling"
+  );
 }
 
-function shouldResolveField(
-  field: {
-    label: string;
-    key: string;
-    type: string;
-    required?: boolean;
-    inputName?: string;
-  },
-  platform: BidPlatform,
-  useChatGpt = false,
-  opts?: { greenhouseRemixEmbed?: boolean }
-): boolean {
-  if (field.type === "file") return false;
-  if (platform === "greenhouse") {
-    const bareKey = field.key.replace(/^gh-/, "");
-    if (isGreenhouseCustomQuestionKey(bareKey)) return field.required !== false;
-  }
-  // Required LinkedIn URL fields go to GPT (profile JSON often has no linkedin).
-  if (isLinkedInProfileLabel(field.label)) {
-    if (platform === "gem" && field.key === "gem-linkedin") return false;
-    return field.required === true;
-  }
-    if (useChatGpt) {
-    if (platform === "rippling") {
-      if (field.key === "rippling-sms_opt_in") return false;
-      return field.required === true;
-    }
-    if (platform === "ashby") {
-      if (isAshbyLocationLabel(field.label)) return false;
-      return field.required === true;
-    }
-    if (platform === "workable") {
-      if (isDirectProfileFieldLabel(field.label)) return false;
-      const bareKey = field.key.replace(/^workable-/, "");
-      if (/^(firstname|lastname|name|email|phone|address)$/i.test(bareKey)) return false;
-      return field.required === true;
-    }
-    if (platform === "jobdiva") {
-      if (/^(jobdiva-firstname|jobdiva-lastname|jobdiva-email|jobdiva-phone|jobdiva-resume)$/i.test(field.key)) {
-        return false;
-      }
-      if (isDirectProfileFieldLabel(field.label)) return false;
-      return field.required === true;
-    }
-    if (platform === "applytojob") {
-      if (/^applytojob-(firstname|lastname|email|phone|resume)$/i.test(field.key)) {
-        return false;
-      }
-      if (isDirectProfileFieldLabel(field.label)) return false;
-      return field.required === true;
-    }
-    if (platform === "gem") {
-      if (/^gem-(firstname|lastname|email|linkedin|phone|resume)$/i.test(field.key)) {
-        return false;
-      }
-      if (isDirectProfileFieldLabel(field.label)) return false;
-      return field.required === true;
-    }
-    if (platform === "greenhouse" && opts?.greenhouseRemixEmbed) {
-      const bareKey = field.key.replace(/^gh-/, "");
-      if (/^(first_name|last_name|preferred_name|email|phone|country|resume|resume_text)$/i.test(bareKey)) {
-        return false;
-      }
-      if (isGreenhouseAsyncLocationLabel(field.label) || bareKey === "candidate-location") return false;
-      if (isDirectProfileFieldLabel(field.label)) return false;
-      if (isGreenhouseCustomQuestionKey(bareKey)) return true;
-      if (!field.required) return false;
-      return true;
-    }
-    return field.required === true;
-  }
-  if (platform === "rippling") {
-    if (field.key === "rippling-sms_opt_in") return false;
-    return field.required === true;
-  }
-  if (platform === "ashby" && isAshbyLocationLabel(field.label)) return false;
-  if (platform === "workable") return field.required === true;
-  if (platform === "jobdiva") return field.required === true;
-  if (platform === "applytojob") return field.required === true;
-  if (platform === "gem") return field.required === true;
-  const scope = gptScopeForPlatform(platform);
-  if (scope === "all_non_profile") return true;
-  if (!field.required) return false;
-  // Remix embed: GPT for application questions only — profile fields filled from profile pass.
-  if (platform === "greenhouse" && opts?.greenhouseRemixEmbed) {
-    const bareKey = field.key.replace(/^gh-/, "");
-    if (/^(first_name|last_name|preferred_name|email|phone|country|resume|resume_text)$/i.test(bareKey)) {
-      return false;
-    }
-    if (isGreenhouseAsyncLocationLabel(field.label) || bareKey === "candidate-location") return false;
-    if (isDirectProfileFieldLabel(field.label)) return false;
-    if (isGreenhouseCustomQuestionKey(bareKey)) return true;
-    if (!field.required) return false;
-    return true;
-  }
-  // Standard name/email/phone/resume fields — filled from profile, not GPT.
-  // Application questions that mention phone/email (e.g. SMS consent) still go to GPT.
-  if (isDirectProfileFieldLabel(field.label)) {
-    if (
-      platform === "lever" &&
-      isLeverCardInputName(field.inputName) &&
-      isLeverAddressComponentLabel(field.label)
-    ) {
-      return true;
-    }
-    return false;
-  }
-  if (platform === "greenhouse" && isGreenhouseAsyncLocationLabel(field.label)) return false;
-  if (platform === "lever" && isLeverCurrentLocationLabel(field.label)) return false;
-  return true;
+function shouldResolveField(field: { type: string }, ..._rest: unknown[]): boolean {
+  return field.type !== "file";
 }
 
 function dedupeScanFields<
@@ -566,23 +439,10 @@ function greenhouseRemixPendingExclusionReason(
   field: { label: string; key: string; type: string; required?: boolean; inputName?: string },
   answers: Record<string, string>,
   platform: BidPlatform,
-  useChatGpt: boolean,
-  resolveOpts: { greenhouseRemixEmbed?: boolean }
+  _useChatGpt: boolean,
+  _resolveOpts: { greenhouseRemixEmbed?: boolean }
 ): string | null {
-  if (!shouldResolveField(field, platform, useChatGpt, resolveOpts)) {
-    const bareKey = field.key.replace(/^gh-/, "");
-    return `shouldResolveField=false (required=${String(field.required)}, bareKey=${bareKey})`;
-  }
-  if (answers[field.key]?.trim()) return `answerAlreadySet:field.key=${field.key}`;
-  if (platform === "lever" && field.inputName) return null;
-  const bareKey = field.key.replace(/^gh-/, "");
-  if (resolveOpts.greenhouseRemixEmbed && isGreenhouseCustomQuestionKey(bareKey)) {
-    if (answers[bareKey]?.trim()) return `answerAlreadySet:bareKey=${bareKey}`;
-    return null;
-  }
-  const labelKey = normalizeQuestionKey(field.label);
-  if (answers[labelKey]?.trim()) return `answerAlreadySet:normalizeQuestionKey(label)`;
-  return null;
+  return gptPendingExclusionReason(field, answers, platform);
 }
 
 /** Merge a post-resume scan into the initial scan (Lever may reveal card fields after upload). */
@@ -641,12 +501,19 @@ function dedupeFieldsForGptPending<T extends { label: string; key: string }>(
   platform: BidPlatform,
   greenhouseRemixEmbed?: boolean
 ): T[] {
-  // Greenhouse / Remix custom questions use unique `question_*` ids — never label-dedupe them.
-  if (platform === "lever" || platform === "greenhouse" || greenhouseRemixEmbed) return fields;
+  // Greenhouse / Remix / Ashby / Lever use stable field ids — never label-dedupe them.
+  if (
+    platform === "lever" ||
+    platform === "greenhouse" ||
+    platform === "ashby" ||
+    greenhouseRemixEmbed
+  ) {
+    return fields;
+  }
   return dedupeFieldsByQuestionLabel(fields);
 }
 
-function ensureGreenhouseRemixCustomQuestionsInPending<
+function ensureGptFieldsInPending<
   T extends {
     key: string;
     label: string;
@@ -661,8 +528,7 @@ function ensureGreenhouseRemixCustomQuestionsInPending<
   const pendingKeys = new Set(pending.map((field) => field.key));
   const out = [...pending];
   for (const field of uniqueFields) {
-    const bareKey = field.key.replace(/^gh-/, "");
-    if (!isGreenhouseCustomQuestionKey(bareKey) || field.required === false) continue;
+    if (!shouldResolveField(field)) continue;
     if (!pendingKeys.has(field.key)) {
       out.push(field);
       pendingKeys.add(field.key);
@@ -716,162 +582,7 @@ async function resolveBatchQuestionAnswers(
   }
 
   for (const field of uniqueFields) {
-    if (platform === "workable") {
-      const bareKey = field.key.replace(/^workable-/, "");
-      if (!answers[field.key]?.trim() && bareKey === "address" && job.profileInfo?.location) {
-        storeAnswer(answers, field, workableLocationAnswer(job.profileInfo));
-        continue;
-      }
-    }
-    if (platform === "ashby") {
-      if (
-        !answers[field.key]?.trim() &&
-        isWorkAuthorizationQuestionLabel(field.label) &&
-        (field.type === "radio" ||
-          field.options?.some((option) => /^(yes|no)$/i.test(option.trim())))
-      ) {
-        const workAuth =
-          findWorkAuthorizationAnswer(answers) ||
-          promptConditions ||
-          "Yes, authorized to work in the United States without sponsorship";
-        const mapped = mapFreeformAnswerToChoiceOptions(
-          field.label,
-          workAuth,
-          field.options ?? ["Yes", "No"]
-        );
-        if (mapped) storeAnswer(answers, field, mapped);
-        continue;
-      }
-      if (
-        !answers[field.key]?.trim() &&
-        isAshbyLocationLabel(field.label) &&
-        job.profileInfo?.location
-      ) {
-        storeAnswer(answers, field, ashbyLocationAnswer(job.profileInfo.location));
-        continue;
-      }
-    }
-    if (platform === "greenhouse") {
-      const bareKey = field.key.replace(/^gh-/, "");
-      if (
-        !answers[field.key]?.trim() &&
-        (isGreenhouseAsyncLocationLabel(field.label) || bareKey === "candidate-location") &&
-        job.profileInfo?.location?.trim()
-      ) {
-        const loc = job.profileInfo.location.trim();
-        storeAnswer(answers, field, loc);
-        answers["candidate-location"] = loc;
-        answers["gh-candidate-location"] = loc;
-        continue;
-      }
-    }
-    if (platform === "workable" && isDirectProfileFieldLabel(field.label)) {
-      const fromProfile = profileTextAnswerFromJob(field.label, job.profile);
-      if (fromProfile) {
-        storeAnswer(answers, field, fromProfile);
-        continue;
-      }
-      const info = job.profileInfo;
-      const labelKey = field.label.trim().toLowerCase();
-      if (info?.phone && labelKey.includes("phone")) {
-        console.log("[Udung Workable Phone] preseed from profileInfo", {
-          label: field.label,
-          key: field.key,
-          phone: info.phone.slice(0, 30),
-        });
-        storeAnswer(answers, field, info.phone);
-      } else if (info?.email && labelKey.includes("email")) {
-        storeAnswer(answers, field, info.email);
-      } else if (info?.name) {
-        if (labelKey.includes("first name")) {
-          storeAnswer(answers, field, info.name.split(" ")[0] ?? info.name);
-        } else if (labelKey.includes("last name")) {
-          storeAnswer(answers, field, info.name.split(" ").slice(1).join(" ") || info.name);
-        }
-      } else if (info?.location && (labelKey.includes("address") || labelKey.includes("location"))) {
-        storeAnswer(answers, field, info.location);
-      }
-    }
-    if (!answers[field.key]?.trim() && isLinkedInProfileLabel(field.label)) {
-      const linkedin =
-        job.profileInfo?.linkedin?.trim() ||
-        profileTextAnswerFromJob(field.label, job.profile)?.trim() ||
-        "";
-      if (linkedin) {
-        storeAnswer(answers, field, linkedin);
-        continue;
-      }
-    }
-  }
-
-  if (platform === "greenhouse") {
-    const hispanicAnswer = greenhouseHispanicEthnicityAnswerFromMap(answers);
-    for (const field of uniqueFields) {
-      const labelKey = normalizeQuestionKey(questionLabelForMatch(field.label));
-      const isRaceField =
-        field.key === "gh-race" || labelKey.includes("identify your race");
-      if (!isRaceField) continue;
-      if (!isGreenhouseHispanicEthnicityNoAnswer(hispanicAnswer)) {
-        delete answers[field.key];
-        delete answers[normalizeQuestionKey(field.label)];
-        continue;
-      }
-      if (answers[field.key]?.trim() || answers[normalizeQuestionKey(field.label)]) continue;
-      const mapped = matchPersonalAnswerToOptions(
-        field.label,
-        field.options ?? [
-          "Decline To Self Identify",
-          "Decline to Self Identify",
-          "I do not wish to answer",
-          "I don't wish to answer",
-        ]
-      );
-      if (mapped) storeAnswer(answers, field, mapped);
-    }
-  }
-
-  if (platform === "rippling") {
-    for (const field of uniqueFields) {
-      if (answers[field.key]?.trim()) continue;
-      const addressValue = ripplingAddressComponentAnswer(
-        field.label,
-        job.profileInfo,
-        job.profile
-      );
-      if (addressValue) storeAnswer(answers, field, addressValue);
-    }
-    for (const field of uniqueFields) {
-      if (answers[field.key]?.trim()) continue;
-      const labelKey = normalizeQuestionKey(questionLabelForMatch(field.label));
-      if (labelKey.includes("signature") && labelKey.includes("full name") && job.profileInfo.name) {
-        storeAnswer(answers, field, job.profileInfo.name);
-      }
-      if (field.type === "checkbox" && field.options?.length) {
-        if (
-          /agree|certify|read and agree|acknowledge|consent|legal acknowledgment/i.test(labelKey) ||
-          field.options.some((opt) => /read and agree/i.test(opt))
-        ) {
-          storeAnswer(answers, field, field.options[0]);
-        }
-      }
-      const employedAnswer = ripplingCurrentlyEmployedAnswer(field.label, field.options);
-      if (employedAnswer) storeAnswer(answers, field, employedAnswer);
-      const employmentDate = ripplingEmploymentDateAnswer(field.label, job.profile);
-      if (employmentDate) storeAnswer(answers, field, employmentDate);
-      if (field.key === "rippling-sms_opt_in") {
-        storeAnswer(
-          answers,
-          field,
-          field.options?.find((opt) => /do not consent/i.test(opt)) ??
-            field.options?.find((opt) => /^no\b/i.test(opt.trim())) ??
-            "No - I do not consent to receiving text messages"
-        );
-      }
-    }
-  }
-
-  for (const field of uniqueFields) {
-    if (!shouldResolveField(field, platform, useChatGpt, resolveOpts)) continue;
+    if (!shouldResolveField(field)) continue;
 
     if (!useChatGpt) {
       const profileBacked = resolveFieldWithoutGpt(field, job.profile);
@@ -936,38 +647,23 @@ async function resolveBatchQuestionAnswers(
     resolveOpts.greenhouseRemixEmbed
   );
 
-  if (platform === "greenhouse" && resolveOpts.greenhouseRemixEmbed) {
-    const beforeEnsure = pending.length;
-    pending = ensureGreenhouseRemixCustomQuestionsInPending(uniqueFields, pending);
-    if (pending.length !== beforeEnsure) {
-      console.log("[Udung BG] greenhouse GPT pipeline — ensured custom questions in pending", {
-        beforeEnsure,
-        afterEnsure: pending.length,
-        added: pending
-          .slice(beforeEnsure)
-          .map((field) => field.key.replace(/^gh-/, "")),
-      });
-    }
-  }
+  pending = ensureGptFieldsInPending(uniqueFields, pending);
+
+  const stableIdBatch = useStableIdGptBatch(platform, resolveOpts.greenhouseRemixEmbed);
 
   const gptPromptLabel = (field: (typeof pending)[number]) =>
     platform === "lever" ? leverPromptLabelForField(field, pending) : field.label;
 
   const gptAnswerKey = (field: (typeof pending)[number]) => {
-    if (platform === "lever") return leverGptKeyForField(field);
-    const remixKey = resolveOpts.greenhouseRemixEmbed
-      ? greenhouseRemixGptKeyForField(field)
-      : undefined;
-    if (remixKey) return remixKey;
+    const stable = platformStableGptKey(platform, field);
+    if (stable && stableIdBatch) return stable;
     return gptPromptLabel(field);
   };
-
-  const stableIdBatch = useStableIdGptBatch(platform, resolveOpts.greenhouseRemixEmbed);
 
   if (platform === "greenhouse" && resolveOpts.greenhouseRemixEmbed) {
     logGreenhouseGptPipeline("resolveBatch:pending", pending, {
       stableIdBatch,
-      gptKeys: pending.map((field) => greenhouseRemixGptKeyForField(field) ?? field.key),
+      gptKeys: pending.map((field) => gptAnswerKey(field)),
     });
   }
 
@@ -1042,7 +738,7 @@ async function resolveBatchQuestionAnswers(
         inputName:
           platform === "lever"
             ? leverGptKeyForField(field)
-            : greenhouseRemixGptKeyForField(field),
+            : gptAnswerKey(field),
         type: field.type,
         options: field.options,
         choiceMode: field.choiceMode,
@@ -1499,15 +1195,6 @@ function attachResolvedAnswersToScanFields<
       resolved = findVisaSponsorshipAnswer(answers)?.trim() || "";
     }
 
-    const isRaceField =
-      bareKey === "race" || isGreenhouseRaceFieldLabel(field.label);
-    if (
-      isRaceField &&
-      !isGreenhouseHispanicEthnicityNoAnswer(greenhouseHispanicEthnicityAnswerFromMap(answers))
-    ) {
-      return field;
-    }
-
     if (!resolved) return field;
 
     if (
@@ -1530,7 +1217,7 @@ function attachResolvedAnswersToScanFields<
       bareKey === "gender" ||
       bareKey === "veteran_status" ||
       bareKey === "disability_status" ||
-      isRaceField
+      bareKey === "race"
     ) {
       matchOptions = [
         ...new Set([
@@ -1578,9 +1265,12 @@ async function applySingleJob(
 ): Promise<{ status: string; error?: string; pdfLog?: string }> {
   const status = (msg: string) => options.onStatus?.(msg);
   let pdfLog: string | undefined;
+  let submittedSuccess = false;
 
-  const finish = (result: { status: string; error?: string }) =>
-    pdfLog ? { ...result, pdfLog } : result;
+  const finish = (result: { status: string; error?: string }) => {
+    if (result.status === "submitted") submittedSuccess = true;
+    return pdfLog ? { ...result, pdfLog } : result;
+  };
 
   if (!job.pdfFilename) {
     return { status: "failed", error: "Resume PDF not found in data/auto/pdf for this company." };
@@ -2129,7 +1819,9 @@ async function applySingleJob(
     await updateBidJobStatusApi(job.runFolder, job.filename, "filled", submitNote);
     return finish({ status: "filled", error: submitNote });
   } finally {
-    // Keep tab open for review when not auto-submitted
+    if (submittedSuccess && tab.id) {
+      await chrome.tabs.remove(tab.id).catch(() => {});
+    }
   }
 }
 

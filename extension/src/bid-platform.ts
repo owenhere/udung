@@ -8,6 +8,15 @@ import { APPLYTOJOB_BID_STRATEGY } from "./bid-applytojob";
 import { GEM_BID_STRATEGY } from "./bid-gem";
 import { JOBDIVA_BID_STRATEGY } from "./bid-jobdiva";
 import { WORKABLE_BID_STRATEGY } from "./bid-workable";
+import {
+  GPT_ONLY_BID_STRATEGY,
+  filterGptScanFields,
+  shouldSendFieldToGpt,
+  type BidPlatformStrategy,
+} from "./bid-gpt-policy";
+
+export type { BidPlatformStrategy };
+export { GPT_ONLY_BID_STRATEGY, filterGptScanFields, shouldSendFieldToGpt };
 
 /** Detect ATS platform from job URL (extension-side). Keep in sync with lib/bid-jobs.ts */
 export function detectPlatformFromUrl(url: string): BidPlatform {
@@ -28,12 +37,6 @@ export function detectPlatformFromUrl(url: string): BidPlatform {
   return "generic";
 }
 
-export interface BidPlatformStrategy {
-  fillScope: "required_only" | "all_fields";
-  /** all_non_profile: every non-file field; all_required: required fields incl. name/email; required_only: required except profile labels */
-  gptScope: "required_only" | "all_non_profile" | "all_required";
-}
-
 const STRATEGIES: Record<string, BidPlatformStrategy> = {
   ashby: ASHBY_BID_STRATEGY,
   lever: LEVER_BID_STRATEGY,
@@ -45,10 +48,7 @@ const STRATEGIES: Record<string, BidPlatformStrategy> = {
   gem: GEM_BID_STRATEGY,
 };
 
-const DEFAULT_STRATEGY: BidPlatformStrategy = {
-  fillScope: "required_only",
-  gptScope: "required_only",
-};
+const DEFAULT_STRATEGY: BidPlatformStrategy = GPT_ONLY_BID_STRATEGY;
 
 export function getBidPlatformStrategy(platform: BidPlatform): BidPlatformStrategy {
   return STRATEGIES[platform] ?? DEFAULT_STRATEGY;
