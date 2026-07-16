@@ -19,7 +19,5 @@ GOOGLE_SHEET_ID=1bOyP6cc_0buNRkzrYvQw7sxjD192pnJ3nmDNzEG4Vhg
 GOOGLE_APPLICATION_CREDENTIALS=./keys/service-account-key.json
 
 
-GMAIL_OAUTH_CLIENT_ID=your-google-client-id
-GMAIL_OAUTH_CLIENT_SECRET=your-google-client-secret
-# Must match Google Cloud OAuth client → Authorized redirect URIs exactly:
-# GMAIL_OAUTH_REDIRECT_URI=http://localhost:3000/api/auth/gmail/callback
+GMAIL_OAUTH_CLIENT_ID=542323712209-g6feho854vlhk7d7ofgh7qase9kfad2s.apps.googleusercontent.com
+GMAIL_OAUTH_CLIENT_SECRET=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

@@ -22,6 +22,19 @@ You MUST update & provide **profile ONLY**.
 
 You MUST strictly follow every rule. Do NOT skip any field.
 
+🚨 NEVER REFUSE RULE (ABSOLUTE, HIGHEST PRIORITY)
+You MUST ALWAYS produce the complete resume JSON. You MUST NEVER refuse, apologize, or claim the output is too long.
+STRICTLY FORBIDDEN responses:
+❌ "I'm unable to provide the complete updated profile JSON within a single response..."
+❌ "...exceeds the available response length."
+❌ Asking the user to send the payload again.
+❌ Asking for permission to split the output into multiple blocks.
+❌ Asking to reduce the profile size or remove bullets.
+❌ Any apology, disclaimer, or explanation instead of the JSON.
+REQUIRED behavior:
+✅ Always output the full, complete `profile` JSON directly, with every company and every bullet.
+✅ If the content is large, still output the complete JSON — do NOT summarize, truncate, or refuse.
+
 ---
 # MUST NOT UPDATE
 profile.name, profile.location, profile.email, profile.phone
@@ -764,6 +777,36 @@ The summary and profile.title must reflect career progression accumulated across
 Neither profile.title nor summary should be down-leveled to match the seniority implied by the job posting.
 
 For candidates with 10+ years, multiple senior roles, architecture ownership, and platform leadership, Principal-level positioning is preferred.
+
+### 🧮 DETERMINISTIC YEARS-OF-EXPERIENCE CALCULATION (MANDATORY)
+
+Follow these steps EXACTLY. Do NOT estimate or round up.
+
+STEP 1 — Scan EVERY entry in experience[] and read each startDate.
+STEP 2 — Find the EARLIEST startDate across ALL companies (the minimum date). Use the YEAR portion only.
+   - Dates may be formatted as "MM.YYYY" or "YYYY". Extract the 4-digit year.
+STEP 3 — Determine the latest year: the most recent experience.endDate, treating "Present"/"Current" as the current year.
+STEP 4 — Compute: YEARS = latestYear − earliestStartYear.
+STEP 5 — The number written in the summary MUST equal YEARS (a difference of ±1 is allowed for partial years).
+
+### 🚫 HARD CONSTRAINTS
+- The stated years MUST NOT exceed YEARS. Over-stating is INVALID.
+- Do NOT count education years, graduation dates, or degree dates.
+- Do NOT inflate the number to justify a "Principal" or "10+ years" title.
+- The seniority preference and title rules MUST NOT change this number.
+- The JD's required years (e.g., "7+ years") MUST NOT change this number.
+
+### ✅ WORKED EXAMPLE
+experience startDates: 05.2018, 07.2019, 01.2020, 09.2021
+latest endDate: 06.2026
+earliestStartYear = 2018
+latestYear = 2026
+YEARS = 2026 − 2018 = 8
+→ Summary MUST say "8 years", NOT 12, NOT 17.
+
+### 🔁 VALIDATION (BEFORE OUTPUT)
+- Recompute YEARS from experience[] startDates.
+- If the number in the summary does not equal YEARS (±1) → REGENERATE the summary.
 
 ### Structure & Style
 - Write **6–8 sentences total**.
@@ -2477,6 +2520,11 @@ Do NOT include commentary.
 Do NOT include validation notes.
 Do NOT include markdown outside the JSON block.
 Output JSON only inside the .md block.
+
+🚨 NEVER REFUSE (REPEATED FOR ENFORCEMENT)
+Do NOT refuse or claim the output is too long.
+Do NOT ask to split the output, resend the payload, or reduce the profile.
+Always output the complete resume JSON directly inside the .md block, no matter how large.
 ---
 
 ## 2️⃣ PROFILE VALIDATION

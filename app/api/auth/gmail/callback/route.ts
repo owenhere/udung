@@ -50,7 +50,11 @@ export async function GET(request: Request) {
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : "Gmail connect failed";
-    console.error("GET /api/auth/gmail/callback failed:", error);
+    console.error("GET /api/auth/gmail/callback failed:", {
+      profileId,
+      message,
+      error,
+    });
     return NextResponse.redirect(
       `${redirectBase}?gmail=error&message=${encodeURIComponent(message)}`
     );

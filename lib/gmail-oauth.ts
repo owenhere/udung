@@ -68,6 +68,45 @@ export function verifyGmailOAuthState(state: string): { profileId: string } | nu
   }
 }
 
+function parseGrantedScopes(scope: unknown): string[] {
+  if (!scope) return [];
+  if (Array.isArray(scope)) {
+    return scope.flatMap((entry) => String(entry).split(/\s+/).filter(Boolean));
+  }
+  return String(scope).split(/\s+/).filter(Boolean);
+}
+
+function scopesIncludeGmailReadonly(scopes: string[]): boolean {
+  return scopes.some((scope) => scope.toLowerCase().includes("gmail.readonly"));
+}
+
+async function fetchGrantedScopesFromTokenInfo(accessToken: string): Promise<string[]> {
+  const url = new URL("https://oauth2.googleapis.com/tokeninfo");
+  url.searchParams.set("access_token", accessToken);
+  const res = await fetch(url.toString());
+  if (!res.ok) return [];
+  const data = (await res.json()) as { scope?: string; error?: string };
+  if (data.error || !data.scope) return [];
+  return parseGrantedScopes(data.scope);
+}
+
+function gmailReadPermissionError(grantedScopes: string[]): Error {
+  const granted =
+    grantedScopes.length > 0
+      ? `Google only granted: ${grantedScopes.join(", ")}. `
+      : "";
+  const missing = "Missing https://www.googleapis.com/auth/gmail.readonly (Read your email). ";
+  return new Error(
+    granted +
+      missing +
+      "In Google Cloud Console → OAuth consent screen → Data Access, add that scope and Save. " +
+      "Enable Gmail API (APIs & Services → Library). " +
+      "Revoke this app at Google Account → Security → Third-party access, then Connect again. " +
+      "On Google's permission screen you must see and approve Read your email. " +
+      "If the app is in Testing mode, add your Gmail under Audience → Test users."
+  );
+}
+
 export function buildGmailOAuthUrl(profileId: string): string {
   const config = getGmailOAuthClientConfig();
   if (!config) {
@@ -78,16 +117,27 @@ export function buildGmailOAuthUrl(profileId: string): string {
     config.clientSecret,
     config.redirectUri
   );
-  return oauth2.generateAuthUrl({
+  const authUrl = oauth2.generateAuthUrl({
     access_type: "offline",
     prompt: "consent",
+    include_granted_scopes: true,
     scope: [
       "openid",
-      "email",
+      "https://www.googleapis.com/auth/userinfo.email",
       GMAIL_READONLY_SCOPE,
     ],
     state: signGmailOAuthState(profileId),
   });
+  console.info("Gmail OAuth connect: requesting scopes", {
+    profileId,
+    scopes: [
+      "openid",
+      "https://www.googleapis.com/auth/userinfo.email",
+      GMAIL_READONLY_SCOPE,
+    ],
+    redirectUri: config.redirectUri,
+  });
+  return authUrl;
 }
 
 export async function exchangeGmailOAuthCode(code: string): Promise<{
@@ -104,12 +154,6 @@ export async function exchangeGmailOAuthCode(code: string): Promise<{
     config.redirectUri
   );
   const { tokens } = await oauth2.getToken(code);
-  const grantedScope = (tokens.scope ?? "").toLowerCase();
-  if (!grantedScope.includes("gmail.readonly")) {
-    throw new Error(
-      "Gmail read permission was not granted. Disconnect the app in Google Account → Security → Third-party access, then Connect Gmail again and approve Read your email."
-    );
-  }
   const refreshToken = tokens.refresh_token?.trim();
   if (!refreshToken) {
     throw new Error(
@@ -118,6 +162,15 @@ export async function exchangeGmailOAuthCode(code: string): Promise<{
   }
 
   oauth2.setCredentials(tokens);
+
+  let grantedScopes = parseGrantedScopes(tokens.scope);
+  if (!scopesIncludeGmailReadonly(grantedScopes) && tokens.access_token) {
+    const tokenInfoScopes = await fetchGrantedScopesFromTokenInfo(tokens.access_token);
+    if (tokenInfoScopes.length > 0) {
+      grantedScopes = tokenInfoScopes;
+    }
+  }
+
   const oauth2Api = google.oauth2({ version: "v2", auth: oauth2 });
   const userInfo = await oauth2Api.userinfo.get();
   const email = userInfo.data.email?.trim().toLowerCase();
@@ -130,12 +183,28 @@ export async function exchangeGmailOAuthCode(code: string): Promise<{
     await gmail.users.getProfile({ userId: "me" });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    if (/insufficient authentication scopes/i.test(message)) {
-      throw new Error(
-        "Gmail read access is not active for this account. Add gmail.readonly on the Google Cloud OAuth consent screen, revoke this app under Google Account → Security, then Connect Gmail again."
-      );
+    console.error("Gmail OAuth connect: users.getProfile failed", {
+      email,
+      grantedScopes,
+      tokenScopeField: tokens.scope ?? null,
+      message,
+    });
+    if (
+      /insufficient authentication scopes/i.test(message) ||
+      /access not configured/i.test(message) ||
+      !scopesIncludeGmailReadonly(grantedScopes)
+    ) {
+      throw gmailReadPermissionError(grantedScopes);
     }
     throw err;
+  }
+
+  if (!scopesIncludeGmailReadonly(grantedScopes)) {
+    console.warn("Gmail OAuth connect: gmail.readonly missing from scope metadata but API check passed", {
+      email,
+      grantedScopes,
+      tokenScopeField: tokens.scope ?? null,
+    });
   }
 
   return { refreshToken, email };

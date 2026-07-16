@@ -202,15 +202,16 @@ export function ProfileGmailConnect({ profileId, profileName }: ProfileGmailConn
                 Library).
               </li>
               <li>
-                On the OAuth consent screen → <strong>Data Access</strong>, add scopes:{" "}
+                On the OAuth consent screen → <strong>Data Access</strong>, add scope:{" "}
                 <code className="text-[11px]">https://www.googleapis.com/auth/gmail.readonly</code>{" "}
-                (shown as &quot;Read your email&quot;) and{" "}
-                <code className="text-[11px]">email</code>.
+                (shown as &quot;Read your email&quot;). Without this scope, Connect will always fail
+                even after disconnect/reconnect.
               </li>
               <li>
-                If Connect succeeds but apply shows <strong>insufficient authentication scopes</strong>,
-                go to Google Account → Security → Third-party access, remove this app, then Connect
-                Gmail again.
+                If you see &quot;Gmail read permission was not granted&quot;: revoke the app at
+                Google Account → Security → Third-party access, confirm the scope above is on the
+                consent screen, then Connect Gmail again and check &quot;Read your email&quot; on
+                the Google permission screen.
               </li>
               <li>
                 If the app is in <strong>Testing</strong> mode, add the Gmail address you are

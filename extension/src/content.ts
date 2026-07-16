@@ -14,31 +14,10 @@ import { filterApplytojobScanFields } from "./bid-applytojob";
 import { filterGemScanFields } from "./bid-gem";
 import { prepareBidPage } from "./bid-navigate";
 import { isBidApplicationSubmitted } from "./bid-submit";
+import { extractValidJsonString, parseSingleQaJsonResponse } from "./chatgpt-parse";
 import type { BidJobProfileInfo, BidPlatform } from "./bid-api";
 
-/** Inlined here so content.js bundles without ES import (required for content scripts + executeScript inject). */
-function parseSingleQaJsonResponse(raw: string): string {
-  const trimmed = (raw || "").trim();
-  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  const text = fenced ? fenced[1].trim() : trimmed;
-  try {
-    const parsed = JSON.parse(text) as { answer?: string };
-    if (typeof parsed.answer === "string" && parsed.answer.trim()) return parsed.answer.trim();
-  } catch {
-    const start = text.indexOf("{");
-    const end = text.lastIndexOf("}");
-    if (start >= 0 && end > start) {
-      try {
-        const parsed = JSON.parse(text.slice(start, end + 1)) as { answer?: string };
-        if (typeof parsed.answer === "string" && parsed.answer.trim()) return parsed.answer.trim();
-      } catch {
-        // fall through
-      }
-    }
-  }
-  if (text && !text.startsWith("{")) return text;
-  return "";
-}
+/** Content script uses shared QA JSON parser from chatgpt-parse (bundled by esbuild). */
 
 type ContentMessage =
   | { action: "getSelection" }
@@ -304,16 +283,32 @@ function highlightPage(negativeKeywords: string[], positiveKeywords: string[]): 
 
 const SELECTORS = {
   input: [
+    'form[data-type="unified-composer"] div#prompt-textarea.ProseMirror[contenteditable="true"]',
+    'form[data-type="unified-composer"] div#prompt-textarea[contenteditable="true"]',
+    'form[data-type="unified-composer"] div.ProseMirror[contenteditable="true"]',
+    'div#prompt-textarea.ProseMirror[contenteditable="true"]',
+    'div#prompt-textarea[contenteditable="true"]',
+    'div.ProseMirror[contenteditable="true"][role="textbox"]',
+    'div.ProseMirror[contenteditable="true"][id="prompt-textarea"]',
     "textarea#prompt-textarea",
+    "textarea[name='prompt-textarea']",
     "textarea[data-id='root']",
-    "[contenteditable='true'][data-placeholder]",
-    "p[data-placeholder='Ask anything']",
   ],
   sendBtn: [
-    "#composer-submit-button",
     "button[data-testid='send-button']",
+    "#composer-submit-button",
     "button[aria-label='Send prompt']",
     "button[aria-label='Send message']",
+    'form[data-type="unified-composer"] button[data-testid="send-button"]',
+    'form[data-type="unified-composer"] button#composer-submit-button',
+    'form[data-type="unified-composer"] button.composer-submit-button-color[aria-label="Send prompt"]',
+    'form[data-type="unified-composer"] button.composer-submit-button-color[aria-label="Send message"]',
+    'form[data-type="unified-composer"] button[aria-label*="Send"]',
+  ],
+  newChatBtn: [
+    '[data-testid="create-new-chat-button"]',
+    'a[data-testid="create-new-chat-button"]',
+    'a[href="/"][data-sidebar-item="true"]',
   ],
   stopBtn: [
     "button[data-testid='stop-button']",
@@ -321,8 +316,11 @@ const SELECTORS = {
     "button[aria-label='Stop generating']",
     "button[aria-label*='Stop']",
     "form button[type='button'][aria-label*='Stop']",
+    'form[data-type="unified-composer"] button.composer-submit-button-color[aria-label*="Stop"]',
   ],
   assistantMsg: [
+    'section[data-turn="assistant"]',
+    '[data-testid^="conversation-turn-"][data-turn="assistant"]',
     '[data-message-author-role="assistant"]',
     '[data-testid="assistant-message"]',
     ".agent-turn",
@@ -340,6 +338,81 @@ function getFirstElement<T extends Element>(selectors: string[]): T | null {
     if (el) return el as T;
   }
   return null;
+}
+
+function isVisibleElement(el: Element): boolean {
+  const html = el as HTMLElement;
+  const style = window.getComputedStyle(html);
+  if (style.display === "none" || style.visibility === "hidden") return false;
+  if (html.getAttribute("aria-hidden") === "true") return false;
+  return true;
+}
+
+/** Prefer the visible ChatGPT composer (ProseMirror div), not the hidden fallback textarea. */
+function getPromptInput(): HTMLElement | null {
+  const composer = document.querySelector('form[data-type="unified-composer"]');
+  if (composer) {
+    const inComposer =
+      composer.querySelector<HTMLElement>(
+        'div#prompt-textarea[contenteditable="true"], div.ProseMirror[contenteditable="true"]'
+      ) ?? null;
+    if (inComposer && isVisibleElement(inComposer)) return inComposer;
+  }
+
+  for (const selector of SELECTORS.input) {
+    const matches = document.querySelectorAll(selector);
+    for (const el of matches) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (el instanceof HTMLTextAreaElement) {
+        if (el.style.display === "none") continue;
+        if (!isVisibleElement(el)) continue;
+        return el;
+      }
+      if (el.getAttribute("contenteditable") !== "true") continue;
+      // ProseMirror can report odd computed visibility during layout; prefer it when present.
+      if (!isVisibleElement(el) && el.getBoundingClientRect().height <= 0) continue;
+      return el;
+    }
+  }
+  return null;
+}
+
+function isVoiceOrDictationButton(btn: HTMLButtonElement): boolean {
+  const label = (btn.getAttribute("aria-label") ?? "").toLowerCase();
+  return /^(start )?voice|start dictation|dictation|microphone|speak/.test(label);
+}
+
+function getSendButton(): HTMLButtonElement | null {
+  const hasText = getComposerPromptText().length > 0;
+
+  for (const selector of SELECTORS.sendBtn) {
+    const btn = document.querySelector(selector);
+    if (!(btn instanceof HTMLButtonElement) || btn.disabled) continue;
+    if (isVoiceOrDictationButton(btn)) continue;
+    return btn;
+  }
+
+  const composer = document.querySelector('form[data-type="unified-composer"]');
+  if (composer) {
+    const buttons = composer.querySelectorAll<HTMLButtonElement>(
+      'button.composer-submit-button-color, button[data-testid="send-button"], button#composer-submit-button, [grid-area="trailing"] button'
+    );
+    for (const btn of buttons) {
+      if (btn.disabled || isVoiceOrDictationButton(btn)) continue;
+      const label = (btn.getAttribute("aria-label") ?? "").toLowerCase();
+      if (label.includes("send") || label.includes("submit")) return btn;
+      // After text is entered, ChatGPT replaces Voice with an unlabeled/icon send control.
+      if (hasText && btn.classList.contains("composer-submit-button-color")) return btn;
+    }
+  }
+  return null;
+}
+
+function clickNewChatButton(): boolean {
+  const btn = getFirstElement<HTMLElement>(SELECTORS.newChatBtn);
+  if (!btn) return false;
+  btn.click();
+  return true;
 }
 
 function isChatGptPage(): boolean {
@@ -574,9 +647,93 @@ function dispatchInputEvents(el: HTMLElement): void {
   el.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+function composerHasPromptText(minLength = 1): boolean {
+  return getComposerPromptText().length >= minLength;
+}
+
+function pasteIntoProseMirror(el: HTMLElement, prompt: string): boolean {
+  try {
+    el.focus();
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData("text/plain", prompt);
+    const pasteEvent = new ClipboardEvent("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: dataTransfer,
+    });
+    // ProseMirror often preventDefault() after handling paste — still success if text lands.
+    el.dispatchEvent(pasteEvent);
+    return composerHasPromptText(Math.min(20, prompt.trim().length));
+  } catch {
+    return false;
+  }
+}
+
+function setProseMirrorValue(el: HTMLElement, prompt: string): boolean {
+  try {
+    el.focus();
+    el.click();
+
+    const selection = window.getSelection();
+    if (selection) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+
+    document.execCommand("selectAll", false);
+
+    // Prefer paste — ProseMirror often ignores execCommand insertText for large payloads.
+    if (pasteIntoProseMirror(el, prompt) && composerHasPromptText(Math.min(20, prompt.trim().length))) {
+      return true;
+    }
+
+    const inserted = document.execCommand("insertText", false, prompt);
+    el.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: prompt.slice(0, 100),
+      })
+    );
+
+    if (composerHasPromptText(Math.min(20, prompt.trim().length))) {
+      return true;
+    }
+
+    if (!inserted) {
+      // Last resort: replace DOM content and fire input events.
+      el.innerHTML = "";
+      const paragraph = document.createElement("p");
+      paragraph.textContent = prompt;
+      el.appendChild(paragraph);
+      dispatchInputEvents(el);
+      el.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "insertFromPaste",
+          data: prompt.slice(0, 100),
+        })
+      );
+    }
+
+    return composerHasPromptText(1) || true;
+  } catch {
+    el.textContent = prompt;
+    dispatchInputEvents(el);
+    return true;
+  }
+}
+
 function setPromptValue(prompt: string): boolean {
-  const inputEl = getFirstElement<HTMLElement>(SELECTORS.input);
-  if (!inputEl) return false;
+  const inputEl = getPromptInput();
+  if (!inputEl) {
+    console.warn("[Udung] setPromptValue: prompt input not found");
+    return false;
+  }
 
   if (inputEl instanceof HTMLTextAreaElement) {
     const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
@@ -588,10 +745,11 @@ function setPromptValue(prompt: string): boolean {
     return true;
   }
 
-  if (inputEl instanceof HTMLParagraphElement) {
-    inputEl.innerText = prompt;
-    dispatchInputEvents(inputEl);
-    return true;
+  if (
+    inputEl.getAttribute("contenteditable") === "true" ||
+    inputEl.classList.contains("ProseMirror")
+  ) {
+    return setProseMirrorValue(inputEl, prompt);
   }
 
   inputEl.textContent = prompt;
@@ -599,16 +757,77 @@ function setPromptValue(prompt: string): boolean {
   return true;
 }
 
+function submitPromptViaEnter(inputEl: HTMLElement): void {
+  inputEl.focus();
+  const eventInit: KeyboardEventInit = {
+    key: "Enter",
+    code: "Enter",
+    keyCode: 13,
+    which: 13,
+    bubbles: true,
+    cancelable: true,
+  };
+  inputEl.dispatchEvent(new KeyboardEvent("keydown", eventInit));
+  inputEl.dispatchEvent(new KeyboardEvent("keypress", eventInit));
+  inputEl.dispatchEvent(new KeyboardEvent("keyup", eventInit));
+}
+
 function clickSendPrompt(): boolean {
-  const btn = getFirstElement<HTMLButtonElement>(SELECTORS.sendBtn);
-  if (!btn || btn.disabled) return false;
-  btn.click();
-  return true;
+  const btn = getSendButton();
+  if (btn) {
+    btn.click();
+    return true;
+  }
+  const inputEl = getPromptInput();
+  if (inputEl) {
+    submitPromptViaEnter(inputEl);
+    return true;
+  }
+  return false;
 }
 
 function isSendButtonAvailable(): boolean {
-  const btn = getFirstElement<HTMLButtonElement>(SELECTORS.sendBtn);
-  return Boolean(btn && !btn.disabled);
+  if (getSendButton()) return true;
+  // Text present in composer is enough — Enter submit can be used if send btn is still Voice.
+  return getComposerPromptText().length > 0;
+}
+
+function getComposerPromptText(): string {
+  const inputEl = getPromptInput();
+  if (!inputEl) return "";
+  if (inputEl instanceof HTMLTextAreaElement) return inputEl.value.trim();
+
+  // Ignore empty ProseMirror placeholder-only content.
+  const clone = inputEl.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll(".placeholder, [data-placeholder]").forEach((node) => {
+    const text = (node.textContent ?? "").trim();
+    if (!text || node.getAttribute("data-empty-paragraph") != null) {
+      node.remove();
+    }
+  });
+  return (clone.textContent ?? "").trim();
+}
+
+function isStreamActive(): boolean {
+  if (document.querySelector("[data-scroll-root][data-stream-active]")) return true;
+  if (document.querySelector("#thread[data-stream-active]")) return true;
+  if (document.querySelector('[data-testid="conversation-turn"]:has([data-writing-block])')) {
+    return true;
+  }
+  return false;
+}
+
+function getAssistantTurnSections(): HTMLElement[] {
+  const sections = Array.from(
+    document.querySelectorAll<HTMLElement>('section[data-turn="assistant"]')
+  );
+  if (sections.length > 0) return sections;
+
+  return Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[data-testid^="conversation-turn-"][data-turn="assistant"]'
+    )
+  );
 }
 
 async function waitForSendButton({
@@ -622,19 +841,23 @@ async function waitForSendButton({
 }
 
 function isStreaming(): boolean {
+  if (isStreamActive()) return true;
   const stopBtn = getFirstElement<HTMLButtonElement>(SELECTORS.stopBtn);
   return Boolean(stopBtn && !stopBtn.disabled);
 }
 
 function isGenerating(): boolean {
   if (isStreaming()) return true;
-  const sendBtn = getFirstElement<HTMLButtonElement>(SELECTORS.sendBtn);
+  const sendBtn = getSendButton();
   const label = sendBtn?.getAttribute("aria-label") ?? "";
   if (sendBtn?.disabled && /stop|generating|streaming/i.test(label)) return true;
   return Boolean(document.querySelector("button[data-testid='stop-button']:not([disabled])"));
 }
 
 function getAssistantMessageElements(): HTMLElement[] {
+  const turns = getAssistantTurnSections();
+  if (turns.length > 0) return turns;
+
   const seen = new Set<HTMLElement>();
   const found: HTMLElement[] = [];
 
@@ -651,41 +874,148 @@ function getAssistantMessageElements(): HTMLElement[] {
   const assistantArticles = articles.filter(
     (article) =>
       article.querySelector('[data-message-author-role="assistant"]') ||
-      article.querySelector(".markdown.prose, .markdown")
+      article.querySelector(".markdown.prose, .markdown-new-styling, .markdown")
   );
   if (assistantArticles.length > 0) return assistantArticles;
 
   return articles;
 }
 
+function findMarkdownContent(root: ParentNode): HTMLElement | null {
+  return (
+    root.querySelector<HTMLElement>(".markdown.prose") ||
+    root.querySelector<HTMLElement>(".markdown-new-styling") ||
+    root.querySelector<HTMLElement>(".markdown") ||
+    root.querySelector<HTMLElement>('[class*="markdown"]')
+  );
+}
+
+const CODE_MIRROR_SELECTORS = [
+  "#code-block-viewer pre.cm-content",
+  "#code-block-viewer code",
+  ".cm-editor pre.cm-content",
+  "pre.cm-content",
+] as const;
+
+function isCodeBlockWrapperPre(el: Element): boolean {
+  return (
+    el.tagName === "PRE" &&
+    Boolean(el.querySelector("#code-block-viewer, .cm-editor, pre.cm-content"))
+  );
+}
+
+function extractCodeMirrorBlock(root: ParentNode): string {
+  for (const selector of CODE_MIRROR_SELECTORS) {
+    const elements = root.querySelectorAll<HTMLElement>(selector);
+    for (let i = elements.length - 1; i >= 0; i--) {
+      const text = (elements[i].textContent ?? "").trim();
+      if (text.length < 2) continue;
+      if (text.includes("{") || text.startsWith("[")) return text;
+    }
+  }
+  return "";
+}
+
+function scoreAssistantCodeBlock(text: string): number {
+  let score = text.length;
+  if (text.includes('"answer"')) score += 20000;
+  if (text.includes('"answers"')) score += 20000;
+  if (text.includes('"info"')) score += 25000;
+  if (text.includes('"experience"')) score += 15000;
+  if (text.includes('"descriptionLines"')) score += 12000;
+  if (text.includes("{")) score += 10000;
+  if (text.startsWith("[")) score += 8000;
+  if (/^JSON\b/i.test(text)) score -= 50000;
+  if (extractValidJsonString(text)) score += 100000;
+  return score;
+}
+
+function extractBestCodeBlock(root: ParentNode): string {
+  const codeMirror = extractCodeMirrorBlock(root);
+  if (codeMirror) return codeMirror;
+
+  let best = "";
+  let bestScore = -1;
+  root.querySelectorAll("pre, code").forEach((el) => {
+    if (isCodeBlockWrapperPre(el)) return;
+    if (el.tagName === "CODE") {
+      if (el.closest("pre.cm-content, #code-block-viewer, .cm-editor")) {
+        // CodeMirror keeps JSON inside pre.cm-content > code — do not skip.
+      } else if (el.closest("pre")) {
+        return;
+      }
+    }
+    const text = (el.textContent ?? "").trim();
+    if (text.length < 2) return;
+    const score = scoreAssistantCodeBlock(text);
+    if (score > bestScore) {
+      bestScore = score;
+      best = text;
+    }
+  });
+  return best;
+}
+
+function normalizeAssistantCode(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+
+  const qaAnswer = parseSingleQaJsonResponse(trimmed);
+  if (qaAnswer) return qaAnswer;
+
+  const validJson = extractValidJsonString(trimmed);
+  if (validJson) return validJson;
+
+  return trimmed;
+}
+
 function extractTextFromAssistantNode(node: HTMLElement): string {
-  const pres = node.querySelectorAll("pre");
+  const searchRoot =
+    node.matches('[data-message-author-role="assistant"]')
+      ? node
+      : node.querySelector<HTMLElement>('[data-message-author-role="assistant"]') ?? node;
+
+  const markdown = findMarkdownContent(searchRoot) ?? findMarkdownContent(node);
+  const codeRoot = markdown ?? searchRoot;
+
+  const bestCode = extractBestCodeBlock(codeRoot);
+  if (bestCode && (bestCode.includes("{") || bestCode.startsWith("["))) {
+    return bestCode;
+  }
+
+  const pres = searchRoot.querySelectorAll("pre");
   for (let i = pres.length - 1; i >= 0; i--) {
     const text = (pres[i].textContent ?? "").trim();
-    if (text.includes("{") && text.length > 0) return text;
+    if (text.length > 0) return text;
   }
 
-  const codes = node.querySelectorAll("code");
-  for (let i = codes.length - 1; i >= 0; i--) {
-    const text = (codes[i].textContent ?? "").trim();
-    if (text.startsWith("{") || text.startsWith("[")) return text;
-  }
-
-  const markdown =
-    node.querySelector(".markdown.prose") ||
-    node.querySelector(".markdown") ||
-    node.querySelector('[class*="markdown"]');
   if (markdown) return (markdown.textContent ?? "").trim();
 
-  return (node.textContent ?? "").trim();
+  return (searchRoot.textContent ?? "").trim();
 }
 
 function extractLastJsonLikeBlock(root: ParentNode = document.body): string {
+  const codeMirror = extractCodeMirrorBlock(root);
+  if (codeMirror) return codeMirror;
+
   let best = "";
+  let bestScore = -1;
   root.querySelectorAll("pre, code").forEach((el) => {
+    if (isCodeBlockWrapperPre(el)) return;
+    if (el.tagName === "CODE") {
+      if (el.closest("pre.cm-content, #code-block-viewer, .cm-editor")) {
+        // keep CodeMirror code nodes
+      } else if (el.closest("pre")) {
+        return;
+      }
+    }
     const text = (el.textContent ?? "").trim();
-    if (!text.includes("{")) return;
-    if (text.length > best.length) best = text;
+    if (!text.includes("{") && !text.startsWith("[")) return;
+    const score = scoreAssistantCodeBlock(text);
+    if (score > bestScore) {
+      bestScore = score;
+      best = text;
+    }
   });
   return best;
 }
@@ -696,6 +1026,8 @@ function getLastAssistantRawText(): string {
   if (last) {
     const text = extractTextFromAssistantNode(last);
     if (text.length > 0) return text;
+    const jsonFromTurn = extractLastJsonLikeBlock(last);
+    if (jsonFromTurn) return jsonFromTurn;
   }
   return extractLastJsonLikeBlock();
 }
@@ -703,7 +1035,13 @@ function getLastAssistantRawText(): string {
 function hasMeaningfulAssistantResponse(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed.length < 2) return false;
-  if (trimmed.startsWith("{")) return trimmed.includes('"') || trimmed.length > 10;
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    return trimmed.length > 10;
+  }
+  if (/```(?:json)?/i.test(trimmed)) return true;
+  if (trimmed.includes('"answer"') || trimmed.includes('"answers"')) return true;
+  if (trimmed.includes('"info"') && trimmed.includes('"experience"')) return true;
+  if (extractValidJsonString(trimmed)) return true;
   return trimmed.length > 5;
 }
 
@@ -721,7 +1059,13 @@ async function waitForAssistantResponse(
     if (hasMeaningfulAssistantResponse(lastText) && !isGenerating()) {
       await sleep(300);
       const again = getLastAssistantRawText();
-      if (again.length >= lastText.length) return again;
+      if (again.length >= lastText.length) {
+        const normalized = normalizeAssistantCode(again);
+        if (extractValidJsonString(normalized) || !again.includes("{")) {
+          return again;
+        }
+      }
+      if (extractValidJsonString(normalizeAssistantCode(lastText))) return lastText;
     }
     await sleep(intervalMs);
   }
@@ -740,15 +1084,41 @@ async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsA
   );
 
   await sleep(delayMsAfterCreate);
-  await waitUntil(() => Boolean(getFirstElement(SELECTORS.input)), { timeoutMs, intervalMs: 250 });
+  let inputReady = await waitUntil(() => Boolean(getPromptInput()), {
+    timeoutMs: Math.min(timeoutMs, 10000),
+    intervalMs: 250,
+  });
+
+  if (!inputReady) {
+    clickNewChatButton();
+    await sleep(delayMsAfterCreate);
+    inputReady = await waitUntil(() => Boolean(getPromptInput()), { timeoutMs, intervalMs: 250 });
+  }
+
+  if (!inputReady) {
+    throw new Error(
+      "Prompt input not found after creating new chat. Open chatgpt.com, confirm the composer is visible, and reload the extension."
+    );
+  }
 
   if (initialPrompt?.trim()) {
-    const promptSet = setPromptValue(initialPrompt.trim());
-    if (!promptSet) throw new Error("Cannot find prompt input to send initial prompt.");
+    const prompt = initialPrompt.trim();
+    let promptSet = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      promptSet = setPromptValue(prompt);
+      if (promptSet && composerHasPromptText(Math.min(20, prompt.length))) break;
+      await sleep(400);
+    }
+    if (!promptSet) {
+      throw new Error("Cannot find prompt input to send initial prompt.");
+    }
+    if (!composerHasPromptText(1)) {
+      throw new Error("Could not insert initial prompt into ChatGPT composer.");
+    }
 
     const sendReady = await waitForSendButton({
-      timeoutMs: Math.min(timeoutMs, 15000),
-      minDelayMs: 1500,
+      timeoutMs: Math.min(timeoutMs, 20000),
+      minDelayMs: 800,
     });
     if (!sendReady) throw new Error("Send button did not become available for initial prompt.");
 
@@ -766,18 +1136,30 @@ async function submitPromptAndGetCode(
   delayMsBeforePoll = 2000,
   delayMsAfterDone = 1200
 ): Promise<string> {
-  const hasInput = await waitUntil(() => Boolean(getFirstElement(SELECTORS.input)), {
-    timeoutMs,
+  const hasInput = await waitUntil(() => Boolean(getPromptInput()), {
+    timeoutMs: Math.min(timeoutMs, 30000),
     intervalMs: 250,
   });
-  if (!hasInput) throw new Error("Prompt input not found.");
+  if (!hasInput) {
+    throw new Error(
+      "Prompt input not found. Open chatgpt.com with the composer visible, then reload the Udung extension."
+    );
+  }
 
-  const promptSet = setPromptValue(prompt);
+  let promptSet = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    promptSet = setPromptValue(prompt);
+    if (promptSet && composerHasPromptText(Math.min(20, prompt.trim().length))) break;
+    await sleep(400);
+  }
   if (!promptSet) throw new Error("Unable to set prompt text.");
+  if (!composerHasPromptText(1)) {
+    throw new Error("Could not insert prompt text into ChatGPT composer.");
+  }
 
   const sendReady = await waitForSendButton({
     timeoutMs: Math.min(timeoutMs, 20000),
-    minDelayMs: 1200,
+    minDelayMs: 600,
   });
   if (!sendReady) throw new Error("Send button not available after setting prompt.");
 
@@ -1273,8 +1655,8 @@ function registerMessageListener(): void {
         msg.delayMsBeforePoll,
         msg.delayMsAfterDone
       );
-      const parsed = parseSingleQaJsonResponse(raw);
-      sendResponse({ ok: true, code: parsed || raw, raw });
+      const code = normalizeAssistantCode(raw);
+      sendResponse({ ok: true, code, raw });
       return;
     }
 

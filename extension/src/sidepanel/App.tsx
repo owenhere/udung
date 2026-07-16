@@ -696,7 +696,7 @@ export default function App() {
       return;
     }
     if (isDuplicateJob) {
-      setError("This company is already saved for the selected profile (in DB or job JSON).");
+      setError("This company is already saved for this email (in DB or job JSON).");
       return;
     }
     if (isLinkedInJobLink(link.trim())) {

@@ -146,9 +146,29 @@ export async function POST(request: Request) {
     const storageDir = getStorageDir();
     await ensureDir(storageDir);
 
+    const profileEmail = (() => {
+      if (!profileJson || typeof profileJson !== "object" || Array.isArray(profileJson)) {
+        return "";
+      }
+      const info = (profileJson as { info?: unknown }).info;
+      if (!info || typeof info !== "object" || Array.isArray(info)) return "";
+      const email = (info as { email?: unknown }).email;
+      return typeof email === "string" ? email.trim().toLowerCase() : "";
+    })();
+
+    if (!profileEmail) {
+      return NextResponse.json(
+        {
+          error:
+            "Selected profile has no email. Add an email to the profile before storing a job.",
+        },
+        { status: 400 }
+      );
+    }
+
     let duplicateResult;
     try {
-      duplicateResult = await findDuplicateJob({ company, profileId });
+      duplicateResult = await findDuplicateJob({ company, email: profileEmail });
     } catch (err) {
       console.error("Duplicate check failed:", err);
       return NextResponse.json(
@@ -165,10 +185,11 @@ export async function POST(request: Request) {
         : "saved job JSON files";
       return NextResponse.json(
         {
-          error: `A job for "${company}" with this profile already exists in ${where}.`,
+          error: `A job for "${company}" with email ${profileEmail} already exists in ${where}.`,
           duplicate: true,
           inDb: duplicateResult.inDb,
           inFiles: duplicateResult.inFiles,
+          email: profileEmail,
         },
         { status: 409 }
       );

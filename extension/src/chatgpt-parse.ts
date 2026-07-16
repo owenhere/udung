@@ -240,6 +240,14 @@ function mapNumberedBatchKeys(
   });
 }
 
+/** Return normalized JSON text when raw contains a parseable JSON object or array. */
+export function extractValidJsonString(raw: string): string | null {
+  const parsed = tryParseJson(raw);
+  if (parsed === null) return null;
+  if (typeof parsed !== "object") return null;
+  return JSON.stringify(parsed);
+}
+
 /** Parse single-question JSON: { "question": "...", "answer": "..." } */
 export function parseSingleQaJsonResponse(raw: string, expectedQuestion?: string): string {
   const parsed = tryParseJson(raw);

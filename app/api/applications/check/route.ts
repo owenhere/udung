@@ -4,7 +4,11 @@ import { authOptions } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
-import { findDuplicateJob, normalizeJobCompany } from "@/lib/job-duplicate";
+import {
+  findDuplicateJob,
+  normalizeJobCompany,
+  normalizeJobEmail,
+} from "@/lib/job-duplicate";
 
 const CORS_ALLOWED_ORIGINS = (process.env.CORS_ALLOWED_ORIGINS ?? "https://jobright.ai")
   .split(",")
@@ -71,6 +75,8 @@ export async function GET(request: Request) {
     const companyNorm = companyParam ? normalizeJobCompany(companyParam) : "";
     const linkNorm = linkParam ? normalizeLink(linkParam) : "";
     const profileId = profileIdParam && ObjectId.isValid(profileIdParam) ? profileIdParam : null;
+    const emailParam = searchParams.get("email");
+    const emailNorm = emailParam ? normalizeJobEmail(emailParam) : "";
 
     let companyExists = false;
     let linkExists = false;
@@ -80,15 +86,18 @@ export async function GET(request: Request) {
     let duplicate = false;
     let duplicateInDb = false;
     let duplicateInFiles = false;
+    let duplicateEmail = "";
 
-    if (companyNorm && profileId) {
+    if (companyNorm && (profileId || emailNorm)) {
       const duplicateResult = await findDuplicateJob({
         company: companyParam ?? "",
-        profileId,
+        profileId: profileId ?? undefined,
+        email: emailNorm || undefined,
       });
       duplicate = duplicateResult.duplicate;
       duplicateInDb = duplicateResult.inDb;
       duplicateInFiles = duplicateResult.inFiles;
+      duplicateEmail = duplicateResult.email;
       profileUsedForCompany = duplicateResult.inDb;
       profileUsedForCompanyInStore = duplicateResult.inFiles;
       companyExists = duplicateResult.duplicate;
@@ -99,15 +108,16 @@ export async function GET(request: Request) {
       const job = app.associatedJob as { company?: string; link?: string } | undefined;
       const appCompany = job?.company ? normalizeJobCompany(job.company) : "";
       const appLink = job?.link ? normalizeLink(job.link) : "";
-      const appProfileId = (app.associatedProfile as ObjectId)?.toString();
+      const resume = app.resume as { info?: { email?: string } } | undefined;
+      const appEmail = resume?.info?.email ? normalizeJobEmail(resume.info.email) : "";
 
       if (companyNorm && appCompany === companyNorm) companyExists = true;
       if (linkNorm && appLink && appLink === linkNorm) linkExists = true;
       if (
         companyNorm &&
-        profileId &&
+        duplicateEmail &&
         appCompany === companyNorm &&
-        appProfileId === profileId
+        appEmail === duplicateEmail
       ) {
         profileUsedForCompany = true;
         duplicate = true;
@@ -126,6 +136,7 @@ export async function GET(request: Request) {
         duplicate,
         duplicateInDb,
         duplicateInFiles,
+        email: duplicateEmail || undefined,
       },
       { headers }
     );

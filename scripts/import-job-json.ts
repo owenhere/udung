@@ -259,12 +259,32 @@ async function main() {
       continue;
     }
 
-    const existing = await appsColl.findOne({
-      "associatedJob.company": { $regex: new RegExp(`^${company.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") },
-      associatedProfile: profileOid,
-    });
+    const email = typeof resume.info?.email === "string" ? resume.info.email.trim().toLowerCase() : "";
+    const existing = email
+      ? await appsColl.findOne({
+          "associatedJob.company": {
+            $regex: new RegExp(`^${company.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+          },
+          $or: [
+            {
+              $expr: {
+                $eq: [
+                  { $toLower: { $trim: { input: { $ifNull: ["$resume.info.email", ""] } } } },
+                  email,
+                ],
+              },
+            },
+            { associatedProfile: profileOid },
+          ],
+        })
+      : await appsColl.findOne({
+          "associatedJob.company": {
+            $regex: new RegExp(`^${company.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+          },
+          associatedProfile: profileOid,
+        });
     if (existing) {
-      console.log("Skip (already in DB):", company, "|", name);
+      console.log("Skip (already in DB):", company, email || profileIdStr, "|", name);
       continue;
     }
 
