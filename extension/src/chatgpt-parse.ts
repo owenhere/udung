@@ -950,6 +950,18 @@ export function isDirectProfileFieldLabel(label: string): boolean {
     return true;
   }
 
+  // Simple location fields (not "relocation", "location preference", etc.)
+  if (
+    key === "location" ||
+    key === "current location" ||
+    key === "your location" ||
+    key.startsWith("location (city") ||
+    key === "location city only" ||
+    /^city\b/.test(key)
+  ) {
+    return !key.includes("reloc") && !key.includes("prefer") && !key.includes("willing");
+  }
+
   if (key.includes("resume") || key.includes("cv") || key.includes("curriculum") || key.includes("attachment")) {
     // "How many years… on your resume?" is not the resume upload field.
     if (isApplicationQuestion) return false;

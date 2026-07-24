@@ -263,7 +263,6 @@ export default function App() {
       if (profRes.ok) {
         const data = await profRes.json();
         setProfiles(data);
-        if (data.length && !profileId) setProfileId(data[0]._id);
       }
       if (tplRes.ok) {
         const data = await tplRes.json();
@@ -271,7 +270,7 @@ export default function App() {
         if (data.length && !templateId) setTemplateId(data[0]._id);
       }
     }
-  }, [profileId, templateId]);
+  }, [templateId]);
 
   useEffect(() => {
     loadBaseUrl();
@@ -688,6 +687,7 @@ export default function App() {
   const handleStore = async () => {
     setError("");
     if (!profileId) {
+      window.alert("Please select a profile before storing.");
       setError("Select a profile before storing.");
       return;
     }
@@ -846,12 +846,12 @@ export default function App() {
 
         try {
           if (processedInCurrentChat === 0 || processedInCurrentChat >= batchSize) {
-            setAutoStatus("Creating new chat...");
+            setAutoStatus("Creating new chat and waiting for initial prompt reply...");
             const newChatRes = (await sendMessageToTab(tab.id, {
               action: "chatgptNewChat",
               initialPrompt: autoInitialPrompt,
               delayMsAfterCreate: 1500,
-              timeoutMs: 90000,
+              timeoutMs: 180000,
             })) as { ok: boolean; error?: string };
             if (!newChatRes.ok) throw new Error(newChatRes.error || "Failed to create new chat.");
             processedInCurrentChat = 0;
@@ -1008,12 +1008,12 @@ export default function App() {
 
         try {
           if (processedInCurrentChat === 0 || processedInCurrentChat >= batchSize) {
-            setAutoUpdateStatus("Creating new chat...");
+            setAutoUpdateStatus("Creating new chat and waiting for initial prompt reply...");
             const newChatRes = (await sendMessageToTab(tab.id, {
               action: "chatgptNewChat",
               initialPrompt: autoUpdatePrompt,
               delayMsAfterCreate: 1500,
-              timeoutMs: 90000,
+              timeoutMs: 180000,
             })) as { ok: boolean; error?: string };
             if (!newChatRes.ok) throw new Error(newChatRes.error || "Failed to create new chat.");
             processedInCurrentChat = 0;
@@ -1088,6 +1088,7 @@ export default function App() {
 
   const handleBulkExtraction = useCallback(async () => {
     if (!profileId) {
+      window.alert("Please select a profile before saving jobs.");
       setError("Please select a profile first");
       return;
     }
@@ -1580,7 +1581,7 @@ export default function App() {
           type="button"
           className="btn-primary"
           onClick={handleBulkExtraction}
-          disabled={bulkRunning || !profileId}
+          disabled={bulkRunning}
           style={{ width: "100%", marginBottom: "6px" }}
         >
           {bulkRunning ? "Saving..." : `Save ${bulkJobCount || "10"} Jobs`}
@@ -1637,7 +1638,6 @@ export default function App() {
           className="btn-primary"
           disabled={
             storeLoading ||
-            !profileId ||
             !company.trim() ||
             !title.trim() ||
             !jd.trim() ||

@@ -1072,6 +1072,71 @@ async function waitForAssistantResponse(
   return lastText || getLastAssistantRawText();
 }
 
+function countAssistantTurns(): number {
+  return getAssistantMessageElements().length;
+}
+
+function getLastAssistantPreview(maxLen = 200): string {
+  const text = getLastAssistantRawText().trim();
+  if (!text) return "";
+  return text.length > maxLen ? `${text.slice(0, maxLen)}…` : text;
+}
+
+function hasCompletedInitialPromptReply(assistantTurnsBeforeSend: number): boolean {
+  if (isGenerating()) return false;
+  const turns = countAssistantTurns();
+  if (turns <= assistantTurnsBeforeSend) return false;
+  const text = getLastAssistantRawText().trim();
+  // Initial master-prompt replies are usually short acknowledgements ("Ready...") —
+  // require real content, not an empty/streaming shell.
+  return text.length >= 8;
+}
+
+async function waitForInitialPromptReply(
+  assistantTurnsBeforeSend: number,
+  timeoutMs: number
+): Promise<void> {
+  const started = await waitUntil(
+    () => isGenerating() || countAssistantTurns() > assistantTurnsBeforeSend,
+    { timeoutMs: Math.min(timeoutMs, 60000), intervalMs: 300 }
+  );
+  if (!started) {
+    throw new Error(
+      "ChatGPT never started answering the initial prompt. Keep the ChatGPT tab focused and try again."
+    );
+  }
+
+  const finished = await waitUntil(
+    () => hasCompletedInitialPromptReply(assistantTurnsBeforeSend),
+    { timeoutMs, intervalMs: 400 }
+  );
+  if (!finished) {
+    throw new Error(
+      `Timed out waiting for ChatGPT to finish the initial prompt reply. Last preview: ${
+        getLastAssistantPreview() || "(empty)"
+      }`
+    );
+  }
+
+  // Stabilize: ensure the reply is no longer growing.
+  let lastLen = getLastAssistantRawText().trim().length;
+  for (let i = 0; i < 5; i++) {
+    await sleep(400);
+    if (isGenerating()) {
+      const reFinished = await waitUntil(
+        () => hasCompletedInitialPromptReply(assistantTurnsBeforeSend),
+        { timeoutMs: Math.min(timeoutMs, 120000), intervalMs: 400 }
+      );
+      if (!reFinished) {
+        throw new Error("ChatGPT resumed generating during initial prompt wait and did not finish.");
+      }
+    }
+    const nextLen = getLastAssistantRawText().trim().length;
+    if (nextLen <= lastLen) break;
+    lastLen = nextLen;
+  }
+}
+
 async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsAfterCreate = 1500): Promise<void> {
   document.dispatchEvent(
     new KeyboardEvent("keydown", {
@@ -1103,6 +1168,9 @@ async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsA
 
   if (initialPrompt?.trim()) {
     const prompt = initialPrompt.trim();
+    // Initial master prompts are large; allow a longer reply wait than the default 60s.
+    const replyTimeoutMs = Math.max(timeoutMs, 180000);
+
     let promptSet = false;
     for (let attempt = 0; attempt < 3; attempt++) {
       promptSet = setPromptValue(prompt);
@@ -1117,16 +1185,16 @@ async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsA
     }
 
     const sendReady = await waitForSendButton({
-      timeoutMs: Math.min(timeoutMs, 20000),
+      timeoutMs: Math.min(replyTimeoutMs, 20000),
       minDelayMs: 800,
     });
     if (!sendReady) throw new Error("Send button did not become available for initial prompt.");
 
+    const assistantTurnsBeforeSend = countAssistantTurns();
     const sent = clickSendPrompt();
     if (!sent) throw new Error("Cannot find send button for initial prompt.");
 
-    await waitUntil(() => isStreaming(), { timeoutMs: Math.min(timeoutMs, 10000), intervalMs: 250 });
-    await waitUntil(() => !isStreaming(), { timeoutMs, intervalMs: 350 });
+    await waitForInitialPromptReply(assistantTurnsBeforeSend, replyTimeoutMs);
   }
 }
 

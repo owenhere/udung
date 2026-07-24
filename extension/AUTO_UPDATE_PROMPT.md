@@ -546,3 +546,4 @@ Before output, verify:
 ✓ All preferred skills distributed primarily in two most recent companies
 
 If ANY validation fails, REGENERATE before output.
+Unless I provide the required information, do not generate resume.

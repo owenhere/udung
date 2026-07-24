@@ -93,6 +93,26 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isTransientTabEditError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /tabs cannot be edited|user may be dragging a tab|dragging a tab/i.test(msg);
+}
+
+/** chrome.tabs.create can fail transiently while the user is dragging a tab — retry briefly. */
+async function createBidTab(url: string, attempts = 5): Promise<chrome.tabs.Tab> {
+  let lastError: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await chrome.tabs.create({ url, active: true });
+    } catch (err) {
+      lastError = err;
+      if (!isTransientTabEditError(err) || i === attempts - 1) throw err;
+      await sleep(400 + i * 350);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Could not open tab");
+}
+
 async function readTabUrl(tabId: number): Promise<string | null> {
   try {
     const tab = await chrome.tabs.get(tabId);
@@ -1285,7 +1305,7 @@ async function applySingleJob(
       : job.platform === "workable"
         ? workableApplyUrl(job.link)
         : job.link;
-  const tab = await chrome.tabs.create({ url: openUrl, active: true });
+  const tab = await createBidTab(openUrl);
   if (!tab.id) {
     return { status: "failed", error: "Could not open tab" };
   }

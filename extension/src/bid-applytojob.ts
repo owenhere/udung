@@ -626,16 +626,34 @@ export async function waitForApplytojobRecaptcha(timeoutMs = 180_000): Promise<b
 }
 
 export function isApplytojobApplicationSubmitted(): boolean {
+  const href = (typeof location !== "undefined" ? location.href : "").toLowerCase();
+  if (/thank|success|confirm|submitted|\/applied\b|application-received/i.test(href)) {
+    return true;
+  }
+
   const body = (document.body.innerText || "").replace(/\s+/g, " ");
-  if (/\b(thank you|thanks)\b[^.!?]{0,60}\b(apply|applying|application)\b/i.test(body)) {
+  if (/\b(thank you|thanks)\b[^.!?]{0,80}\b(apply|applying|application)\b/i.test(body)) {
     return true;
   }
   if (/\byour application has been (submitted|received|sent)\b/i.test(body)) return true;
   if (/\b(we have|we've) (received|got) your application\b/i.test(body)) return true;
   if (/\bapplication (complete|successful|confirmed|received)\b/i.test(body)) return true;
+  if (/\bthanks for (your )?interest\b/i.test(body) && /\bapplication\b/i.test(body)) return true;
 
   const root = applytojobFormRoot();
+  const firstNameGone = !document.querySelector("#resumator-firstname-value");
+  if (firstNameGone && /thank|submitted|received your application/i.test(body)) {
+    return true;
+  }
   if (root && !root.querySelector("#resumator-firstname-value") && /thank/i.test(body)) {
+    return true;
+  }
+  // Form replaced by success panel (JazzHR often removes #resumator-submit-resume).
+  if (
+    firstNameGone &&
+    !document.querySelector("#resumator-submit-resume") &&
+    /success|complete|submitted|received/i.test(body)
+  ) {
     return true;
   }
   return false;

@@ -530,6 +530,44 @@ function ripplingLocationSearchText(location: string): string {
   return trimmed.split(",")[0]?.trim() || trimmed;
 }
 
+function ripplingLocationSearchAttempts(location: string): string[] {
+  const trimmed = location.trim();
+  if (!trimmed) return [];
+  const city = ripplingLocationSearchText(trimmed);
+  const cityState = trimmed
+    .split(",")
+    .slice(0, 2)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .join(", ");
+  return Array.from(new Set([city, cityState, trimmed].filter(Boolean)));
+}
+
+function ripplingPlaceIdInput(block?: HTMLElement | null): HTMLInputElement | null {
+  const root = block ?? document;
+  return (
+    root.querySelector<HTMLInputElement>(
+      '[data-testid="input-externalPlaceId"], [data-testid="externalPlaceId"], input[name*="PlaceId" i], input[name*="place_id" i]'
+    ) ||
+    document.querySelector<HTMLInputElement>(
+      '[data-testid="input-externalPlaceId"], [data-testid="externalPlaceId"], input[name*="PlaceId" i], input[name*="place_id" i]'
+    )
+  );
+}
+
+function ripplingLocationLooksSelected(input: HTMLInputElement, desired?: string): boolean {
+  const value = (input.value || "").trim();
+  if (!value) return false;
+  if (value.length >= 3) {
+    if (!desired) return true;
+    const want = normalizeText(ripplingLocationSearchText(desired));
+    const got = normalizeText(value);
+    if (!want) return true;
+    return got.includes(want) || want.includes(got.split(",")[0] || got);
+  }
+  return false;
+}
+
 async function typeIntoRipplingListInput(input: HTMLInputElement, text: string): Promise<void> {
   input.focus({ preventScroll: true });
   input.click();
@@ -588,6 +626,52 @@ async function waitForRipplingListOptions(
   return ripplingListOptionElements(block);
 }
 
+async function selectRipplingListOption(
+  _block: HTMLElement,
+  input: HTMLInputElement,
+  options: HTMLElement[]
+): Promise<void> {
+  if (options.length > 0) {
+    options[0].scrollIntoView({ block: "nearest", behavior: "instant" });
+    options[0].click();
+    await sleep(250);
+  }
+  // Keyboard fallback — some Rippling location widgets ignore option clicks.
+  input.focus({ preventScroll: true });
+  input.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true, cancelable: true })
+  );
+  await sleep(80);
+  input.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true })
+  );
+  await sleep(200);
+}
+
+async function waitForRipplingLocationAccepted(
+  block: HTMLElement,
+  input: HTMLInputElement,
+  desired: string,
+  timeoutMs = 2500
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const placeId = ripplingPlaceIdInput(block);
+    if (placeId?.value?.trim() && ripplingLocationLooksSelected(input, desired)) return true;
+    if (ripplingLocationLooksSelected(input, desired) && input.getAttribute("aria-expanded") === "false") {
+      // Visible value stuck after selection even when placeId is slow/missing.
+      await sleep(200);
+      if (ripplingPlaceIdInput(block)?.value?.trim()) return true;
+      if (ripplingLocationLooksSelected(input, desired)) return true;
+    }
+    await sleep(100);
+  }
+  const placeId = ripplingPlaceIdInput(block);
+  if (placeId?.value?.trim() && ripplingLocationLooksSelected(input, desired)) return true;
+  // Accept city/state text selection when Rippling no longer writes externalPlaceId.
+  return ripplingLocationLooksSelected(input, desired);
+}
+
 async function fillRipplingAsyncListSelect(
   block: HTMLElement,
   answer: string,
@@ -600,40 +684,56 @@ async function fillRipplingAsyncListSelect(
   if (!input) return false;
 
   if (isLocation) {
-    const placeId = document.querySelector<HTMLInputElement>('[data-testid="input-externalPlaceId"]');
-    if (input.value?.trim() && placeId?.value?.trim()) return true;
+    const placeId = ripplingPlaceIdInput(block);
+    if (placeId?.value?.trim() && ripplingLocationLooksSelected(input, trimmed)) return true;
+    if (ripplingLocationLooksSelected(input, trimmed) && input.getAttribute("aria-expanded") === "false") {
+      return true;
+    }
+  } else if (input.value?.trim() && normalizeText(input.value) === normalizeText(trimmed)) {
+    return true;
   }
 
-  const searchText = isLocation ? ripplingLocationSearchText(trimmed) : trimmed;
+  const attempts = isLocation ? ripplingLocationSearchAttempts(trimmed) : [trimmed];
   input.scrollIntoView({ block: "center", behavior: "instant" });
   await sleep(100);
-  await typeIntoRipplingListInput(input, searchText);
-  await sleep(650);
 
-  let options = await waitForRipplingListOptions(block);
-  if (options.length === 0) {
-    input.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true })
-    );
-    await sleep(150);
-    options = await waitForRipplingListOptions(block, 3500);
-  }
+  for (const searchText of attempts) {
+    await typeIntoRipplingListInput(input, searchText);
+    await sleep(isLocation ? 850 : 650);
 
-  if (options.length === 0) {
+    let options = await waitForRipplingListOptions(block, isLocation ? 7000 : 5500);
+    if (options.length === 0) {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true })
+      );
+      await sleep(150);
+      options = await waitForRipplingListOptions(block, 3500);
+    }
+
+    if (options.length === 0) continue;
+
+    await selectRipplingListOption(block, input, options);
     input.blur();
-    return false;
+
+    if (isLocation) {
+      if (await waitForRipplingLocationAccepted(block, input, trimmed)) return true;
+      continue;
+    }
+    if (input.value?.trim()) return true;
   }
 
-  options[0].scrollIntoView({ block: "nearest", behavior: "instant" });
-  options[0].click();
-  await sleep(200);
+  // Last resort for location: commit typed city text (some boards are plain short-answer).
+  if (isLocation && input.value?.trim()) {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true })
+    );
+    await sleep(200);
+    input.blur();
+    if (await waitForRipplingLocationAccepted(block, input, trimmed, 1200)) return true;
+  }
+
   input.blur();
-
-  if (isLocation) {
-    const placeId = document.querySelector<HTMLInputElement>('[data-testid="input-externalPlaceId"]');
-    return !!input.value?.trim() && !!placeId?.value?.trim();
-  }
-  return !!input.value?.trim();
+  return false;
 }
 
 function stripPhoneCountryCode(phone: string): string {
@@ -707,12 +807,17 @@ function ripplingBlockAsyncListInput(block: HTMLElement): HTMLInputElement | nul
 
 function ripplingFieldIsLocation(block: HTMLElement, label: string): boolean {
   if (block.querySelector('[data-testid="location"]')) return true;
+  if (ripplingPlaceIdInput(block)) return true;
   if (ripplingIsNumberedQuestionLabel(label)) return false;
   const key = normalizeText(label);
   return (
     key === "location" ||
+    key.startsWith("location ") ||
+    key.includes("location city") ||
+    key.includes("city only") ||
     key.includes("your location") ||
-    key.includes("where are you located")
+    key.includes("where are you located") ||
+    key.includes("current location")
   );
 }
 
@@ -1943,15 +2048,18 @@ function isRipplingFieldFilled(field: BidFormField): boolean {
     if (!input?.value?.trim()) return false;
     const isLocation = !!field.ripplingLocation || ripplingFieldIsLocation(block, field.label);
     if (isLocation) {
-      const placeId = document.querySelector<HTMLInputElement>('[data-testid="input-externalPlaceId"]');
-      return !!placeId?.value?.trim();
+      const placeId = ripplingPlaceIdInput(block);
+      if (placeId?.value?.trim()) return true;
+      return ripplingLocationLooksSelected(input);
     }
     return true;
   }
   if (field.ripplingLocation) {
     const input = ripplingListSelectInput(block);
-    const placeId = document.querySelector<HTMLInputElement>('[data-testid="input-externalPlaceId"]');
-    return !!input?.value?.trim() && !!placeId?.value?.trim();
+    if (!input) return false;
+    const placeId = ripplingPlaceIdInput(block);
+    if (placeId?.value?.trim() && input.value?.trim()) return true;
+    return ripplingLocationLooksSelected(input);
   }
   if (isRipplingPhoneBlock(block)) {
     return !!ripplingPhoneNumberInput(block)?.value?.trim();

@@ -35,6 +35,33 @@ REQUIRED behavior:
 ✅ Always output the full, complete `profile` JSON directly, with every company and every bullet.
 ✅ If the content is large, still output the complete JSON — do NOT summarize, truncate, or refuse.
 
+🚨 EDIT SCOPE ≠ OUTPUT SCOPE (ABSOLUTE, HIGHEST PRIORITY — OVERRIDES ALL LATER "TWO MOST RECENT" RULES)
+
+These are TWO DIFFERENT rules. Never confuse them:
+
+1) EDIT SCOPE (what you may CHANGE):
+   - You may rewrite bullets ONLY inside the two most recent companies.
+   - Older companies are frozen / read-only.
+
+2) OUTPUT SCOPE (what you must RETURN):
+   - You MUST return the FULL `experience` array for EVERY company in the input.
+   - Older companies MUST still appear in the output, copied character-for-character from the Master Profile.
+   - Returning only the latest role, or only the latest + second-latest roles, is INVALID.
+
+STRICTLY FORBIDDEN (common failure mode):
+❌ Outputting experience with only 1–2 companies when the input has more
+❌ Omitting older companies because they were not updated
+❌ Treating "only update the two most recent companies" as "only output the two most recent companies"
+❌ Truncating experience to save length / avoid refusal
+
+REQUIRED:
+✅ If input has N companies → output MUST have exactly N companies in the same order
+✅ Latest two: selected bullets updated; all other bullets copied verbatim
+✅ All older companies: full objects copied verbatim (titles + every descriptionLines bullet)
+✅ If length is large, STILL output every company — never drop older roles
+
+If the draft contains fewer companies than the input, the output is INVALID — regenerate with all companies included before responding.
+
 ---
 # MUST NOT UPDATE
 profile.name, profile.location, profile.email, profile.phone
@@ -554,6 +581,11 @@ For all remaining companies:
 These companies are READ-ONLY.
 The output for all older companies must remain character-for-character identical to the source profile.
 If a JD keyword cannot be incorporated into the two most recent companies, it must be omitted rather than added to older companies.
+
+⚠️ FREEZE MEANS COPY, NOT OMIT:
+"Do not modify older companies" does NOT mean "leave older companies out of the JSON."
+You MUST still include every older company in `experience[]`, unchanged.
+Missing older companies = INVALID output.
 
 
 ### `experience.descriptionLines`
@@ -1944,6 +1976,12 @@ This section overrides everything above.
 
 ########################################################
 I plan to analyze job postings and update only the items for the two most recent companies. At this stage, I will decide which items to update and update only the necessary ones without changing the rest.
+
+CRITICAL CLARIFICATION:
+"Update only the two most recent companies" = CHANGE scope only.
+The final JSON MUST still contain the entire original experience array (all companies), with older companies copied unchanged.
+Never return a shortened experience list that contains only the roles you edited.
+
 ### COPY-FIRST EXPERIENCE RULE — HIGHEST PRIORITY
 
 Before tailoring, copy the full original experience array exactly.
@@ -1952,6 +1990,7 @@ Then perform only in-place replacement of selected bullets inside the two most r
 
 The model must never reconstruct the experience section from scratch.
 The model must never output only changed bullets.
+The model must never output only the latest / second-latest companies.
 The model must always return every company and every bullet.
 
 SECTION A — EXPERIENCE PRESERVATION RULES (ABSOLUTE PRIORITY)
@@ -2398,7 +2437,9 @@ Before output, verify:
 7. Every older company is copied exactly.
 8. No bullet was omitted.
 
-If any check fails, fix only the affected selected updated bullet or affected latest-two-company ordering. Never rewrite older companies.
+If company count is wrong or any company is missing: regenerate the FULL experience array (copy all companies, then re-apply only the latest-two selected bullet edits).
+If only a selected updated bullet is bad: fix that bullet only. Never rewrite older companies.
+Never "fix" a missing-company failure by returning only the latest two roles.
 
 FINAL EXPERIENCE OUTPUT EQUATION
 
@@ -2410,10 +2451,13 @@ Original full experience array
 
 Invalid output:
 - only updated bullets
+- only latest company
+- only latest + second-latest companies
 - missing older companies
 - missing unchanged bullets
 - changed older bullets
 - changed bullet counts
+- OUTPUT_COMPANY_COUNT < INPUT_COMPANY_COUNT
 
 ### 🚨 CERTIFICATION DATE ENFORCEMENT (CRITICAL)
 
@@ -2686,6 +2730,11 @@ These are:
 1.	Most recent company
 2.	Second most recent company
 No other experience entries may be modified.
+
+EXPERIENCE OUTPUT SCOPE (SEPARATE RULE — EQUAL PRIORITY)
+Modification scope does NOT reduce output scope.
+If input experience has N companies, output experience MUST have N companies.
+Older companies are immutable AND mandatory in the response.
 ________________________________________
 EARLIER EXPERIENCE IMMUTABILITY RULE
 For ALL experience entries older than the second-most-recent company:
@@ -2700,8 +2749,10 @@ No bullet may be:
 •	optimized
 •	corrected
 •	reformatted
+•	omitted from the output JSON
 Output these experience sections EXACTLY as they appear in the MASTER profile.
 Character-for-character preservation is required.
+They MUST appear in the final `experience` array — never drop them.
 ________________________________________
 BULLET COUNT LOCK (CRITICAL)
 For EVERY experience entry:
@@ -2741,11 +2792,17 @@ When returning updated experience:
 You MUST output the COMPLETE experience section.
 Do NOT output only changed bullets.
 Do NOT output only delta changes.
+Do NOT output only the latest company.
+Do NOT output only the latest + second-latest companies.
 Do NOT output summaries.
-For every company:
-Return ALL bullets.
-Updated bullets appear in their updated form.
-Unchanged bullets appear exactly as written in the MASTER profile.
+For every company in the input profile:
+Return that company object.
+Return ALL of its bullets.
+Updated bullets (latest two only) appear in their updated form.
+Unchanged bullets and all older companies appear exactly as written in the MASTER profile.
+Hard check before send:
+INPUT_COMPANY_COUNT === OUTPUT_COMPANY_COUNT
+If not equal → regenerate; do not respond with a partial experience array.
 ________________________________________
 BULLET REORDERING RULE
 If bullet reordering is requested:
@@ -2758,17 +2815,18 @@ Content remains identical.
 ________________________________________
 PRE-OUTPUT VALIDATION
 Before producing output:
-1.	Verify experience count matches input.
+1.	Verify experience company count matches input EXACTLY (most common failure: returning only 2 companies).
 2.	Verify education count matches input.
 3.	Verify chronology unchanged.
 4.	Verify bullet count for every company matches input.
 5.	Verify only the latest two companies contain modified bullets.
-6.	Verify all other companies are identical to the MASTER profile.
+6.	Verify all other companies are present AND identical to the MASTER profile.
 7.	Verify unchanged bullets in the latest two companies are copied verbatim.
-8.	Verify no bullet was accidentally dropped.
+8.	Verify no company and no bullet was accidentally dropped.
 If ANY validation fails:
-REGENERATE internally.
+REGENERATE internally with the full experience array.
 Do NOT output partial results.
+Do NOT output an experience array that contains only the roles you edited.
 
 ########################################################
 TECHNOLOGY TIMELINE VALIDATION

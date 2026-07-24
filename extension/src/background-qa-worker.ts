@@ -92,7 +92,7 @@ export async function runQaWorkerLoop(options: {
               action: "chatgptNewChat",
               initialPrompt,
               delayMsAfterCreate: 1500,
-              timeoutMs: 90000,
+              timeoutMs: 180000,
             }
           );
           if (!newChatRes.ok) {
