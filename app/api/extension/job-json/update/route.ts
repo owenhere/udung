@@ -5,6 +5,7 @@ import { promises as fs } from "fs";
 import {
   ensureExtensionStorageDirExists,
   listTopLevelJsonFiles,
+  mergeGeneratedExperienceWithOriginal,
   normalizeProfileExperienceFields,
   stableStringify,
   stripMarkdownCodeFences,
@@ -79,7 +80,7 @@ export async function POST(request: Request) {
     }
 
     // Normalize the profile structure
-    const normalizedProfile = normalizeProfileExperienceFields(generatedProfile);
+    let normalizedProfile = normalizeProfileExperienceFields(generatedProfile);
 
     const storageDir = await ensureExtensionStorageDirExists();
     const files = await listTopLevelJsonFiles(storageDir);
@@ -109,6 +110,10 @@ export async function POST(request: Request) {
         { status: 404 }
       );
     }
+
+    // GPT often returns only the two patched roles; restore missing older companies.
+    const originalProfile = isObject(bestData.profile) ? bestData.profile : null;
+    normalizedProfile = mergeGeneratedExperienceWithOriginal(normalizedProfile, originalProfile);
 
     const updated = {
       ...bestData,

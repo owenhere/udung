@@ -35,32 +35,30 @@ REQUIRED behavior:
 ✅ Always output the full, complete `profile` JSON directly, with every company and every bullet.
 ✅ If the content is large, still output the complete JSON — do NOT summarize, truncate, or refuse.
 
-🚨 EDIT SCOPE ≠ OUTPUT SCOPE (ABSOLUTE, HIGHEST PRIORITY — OVERRIDES ALL LATER "TWO MOST RECENT" RULES)
+🚨 EXPERIENCE ALGORITHM (SINGLE RULE — UPDATE ALL COMPANIES)
 
-These are TWO DIFFERENT rules. Never confuse them:
+There is ONE experience workflow:
 
-1) EDIT SCOPE (what you may CHANGE):
-   - You may rewrite bullets ONLY inside the two most recent companies.
-   - Older companies are frozen / read-only.
+Step 1 — CLONE (mandatory):
+Deep-copy the entire input `profile.experience` array.
+Keep every company object, in the same order, with every `descriptionLines` bullet.
 
-2) OUTPUT SCOPE (what you must RETURN):
-   - You MUST return the FULL `experience` array for EVERY company in the input.
-   - Older companies MUST still appear in the output, copied character-for-character from the Master Profile.
-   - Returning only the latest role, or only the latest + second-latest roles, is INVALID.
+Step 2 — UPDATE ALL COMPANIES:
+Inside that same cloned array, apply JD-aligned updates across **EVERY company**.
+Do not limit updates to the latest or second-latest role.
+Weight more changes toward recent roles, but older roles MUST also receive relevant JD updates.
 
-STRICTLY FORBIDDEN (common failure mode):
-❌ Outputting experience with only 1–2 companies when the input has more
-❌ Omitting older companies because they were not updated
-❌ Treating "only update the two most recent companies" as "only output the two most recent companies"
-❌ Truncating experience to save length / avoid refusal
+Step 3 — RETURN THE FULL ARRAY:
+Output the full cloned array from Step 1 (with Step 2 updates applied in place).
+`OUTPUT_COMPANY_COUNT` MUST equal `INPUT_COMPANY_COUNT`.
 
-REQUIRED:
-✅ If input has N companies → output MUST have exactly N companies in the same order
-✅ Latest two: selected bullets updated; all other bullets copied verbatim
-✅ All older companies: full objects copied verbatim (titles + every descriptionLines bullet)
-✅ If length is large, STILL output every company — never drop older roles
+Hard ban:
+❌ Updating only the latest 1–2 companies and leaving all older roles untouched
+❌ Building a new experience list that contains only 1–2 companies
+❌ Returning fewer companies than the input
+❌ Ignoring older companies during JD alignment
 
-If the draft contains fewer companies than the input, the output is INVALID — regenerate with all companies included before responding.
+Ignore any later leftover wording that says “two most recent only” / “freeze older companies” — that is obsolete. Update ALL companies.
 
 ---
 # MUST NOT UPDATE
@@ -319,8 +317,7 @@ NOT just listed.
 
 Preferred skills MUST:
 - NOT be clustered in one role
-Preferred skills should primarily be integrated into the two most recent companies.
-Do not distribute preferred skills into older companies unless explicitly requested.
+Preferred skills must be integrated across ALL companies (heavier in recent roles, still present in older roles where realistic).
 ---
 
 ### 🧪 VALIDATION CHECK (MANDATORY)
@@ -364,8 +361,8 @@ The model MUST analyze the `company` and `about` fields to infer likely business
 
 ## STEP 4 — INDUSTRY ENRICHMENT LAYER (MANDATORY)
 
-Industry enrichment is allowed ONLY within the two most recent companies being updated.
-Older companies are frozen.
+Industry enrichment is allowed across ALL companies being updated.
+Older companies are NOT frozen — update them for JD alignment too.
 ### This enrichment is REQUIRED when:
 - JD is sparse
 - domain is only lightly mentioned
@@ -447,8 +444,8 @@ That means:
 - senior candidates should show breadth beyond one product/vendor
 - long-tenure candidates should reflect multiple systems and environments
 - skills must represent accumulated platform exposure, not only latest job wording
-Apply experience enhancement only to the selected bullets within the two most recent companies.
-Do not enhance or rewrite older companies.
+Apply experience enhancement to selected bullets across ALL companies.
+Do not leave older companies unupdated when the JD requires coverage.
 ### CRITICAL REALISM RULE
 If the generated profile would make the candidate look like they spent 10+ years working only in one narrow vendor tool, the output is INVALID and MUST be regenerated.
 
@@ -566,26 +563,14 @@ If yes, output the title.
 - must not ignore lightly mentioned industry context
 - must not overfit to one vendor/tool family
 
-🚨 ABSOLUTE EXPERIENCE FREEZE RULE (HIGHEST PRIORITY)
-Only the two most recent companies may be modified.
-For all remaining companies:
-•	Do NOT rewrite bullets
-•	Do NOT reorder bullets
-•	Do NOT add bullets
-•	Do NOT delete bullets
-•	Do NOT inject JD keywords
-•	Do NOT modernize wording
-•	Do NOT enhance architecture descriptions
-•	Do NOT alter metrics
-•	Do NOT modify titles
-These companies are READ-ONLY.
-The output for all older companies must remain character-for-character identical to the source profile.
-If a JD keyword cannot be incorporated into the two most recent companies, it must be omitted rather than added to older companies.
-
-⚠️ FREEZE MEANS COPY, NOT OMIT:
-"Do not modify older companies" does NOT mean "leave older companies out of the JSON."
-You MUST still include every older company in `experience[]`, unchanged.
-Missing older companies = INVALID output.
+EXPERIENCE UPDATE SCOPE (ALL COMPANIES)
+Inside the cloned full experience array, rewrite selected bullets in EVERY company for JD alignment.
+For every company:
+• leave title / company / dates / location unchanged
+• update selected descriptionLines for JD fit
+• keep companies that need no change only when already strongly aligned
+Do not delete any company from the array.
+Distribute JD keywords across the full career timeline — not only the latest two roles.
 
 
 ### `experience.descriptionLines`
@@ -1975,28 +1960,25 @@ IGNORE the conflicting instruction.
 This section overrides everything above.
 
 ########################################################
-I plan to analyze job postings and update only the items for the two most recent companies. At this stage, I will decide which items to update and update only the necessary ones without changing the rest.
-
-CRITICAL CLARIFICATION:
-"Update only the two most recent companies" = CHANGE scope only.
-The final JSON MUST still contain the entire original experience array (all companies), with older companies copied unchanged.
-Never return a shortened experience list that contains only the roles you edited.
+Follow the EXPERIENCE ALGORITHM at the top of this prompt:
+clone full experience → update ALL companies in place → return the full array.
+Never replace that with a shorter experience list.
 
 ### COPY-FIRST EXPERIENCE RULE — HIGHEST PRIORITY
 
-Before tailoring, copy the full original experience array exactly.
+Before any JD updates, the experience array in your working draft MUST already be a full clone of the input experience array.
 
-Then perform only in-place replacement of selected bullets inside the two most recent companies.
+Then perform in-place replacement of selected bullets inside EVERY company of that clone.
 
 The model must never reconstruct the experience section from scratch.
 The model must never output only changed bullets.
 The model must never output only the latest / second-latest companies.
-The model must always return every company and every bullet.
+The model must always return every company and every bullet from the clone.
 
 SECTION A — EXPERIENCE PRESERVATION RULES (ABSOLUTE PRIORITY)
 ### BULLET INDEX LOCK
 
-For each of the two most recent companies:
+For each company:
 
 1. Number every original bullet internally.
 2. Select at most six bullet indices for rewriting.
@@ -2027,17 +2009,15 @@ STRICTLY PROHIBITED:
 ❌ Merging companies
 ❌ Changing chronology
 ________________________________________
-Selective Update Rule
-Only the two most recent companies are eligible for modification.
-All earlier companies are LOCKED.
+In-place Update Rule
+After the full experience clone exists, update selected bullets inside EVERY company of that clone.
 STRICTLY PROHIBITED:
-❌ Updating earlier roles
-❌ Rewriting earlier bullets
-❌ Enhancing earlier bullets
-❌ Reordering earlier bullets
+❌ Updating only the latest 1–2 roles
+❌ Leaving older roles with zero JD updates by default
+❌ Removing any role from experience[]
 ________________________________________
 Bullet Count Preservation
-Bullet count must remain unchanged.
+Bullet count must remain unchanged per company.
 Example:
 Company A
 16 bullets
@@ -2058,22 +2038,20 @@ Do NOT shorten.
 Do NOT expand.
 Original bullet text must remain identical.
 
-Only the two most recent companies are eligible for modification.
-All earlier companies are LOCKED.
+### ALL-COMPANY UPDATE RULE
 
-### OLDER COMPANY BINARY COPY RULE
+For every company in the cloned array:
+- Select bullets for JD-aligned rewrite
+- Keep identity fields (title, company, dates, location) unchanged
+- Keep unselected bullets verbatim
+- Do not remove the company from experience[]
 
-For every company older than the second most recent company:
-
-Output object = input object.
-
-Do not inspect, improve, modernize, rewrite, reorder, validate word count, or adjust bullets.
-
-Older companies are read-only.
 ________________________________________
 SECTION B — ALIGNMENT DISTRIBUTION MODEL
+(Applies to updates across the already-cloned full experience array.)
+
 Latest Role
-70–80% JD alignment
+~40–50% of the JD update budget
 Strongest ownership
 Strongest technical depth
 Strongest specialization
@@ -2087,18 +2065,18 @@ After those updated bullets, append every remaining original bullet exactly once
 No bullet may be dropped, merged, shortened, or rewritten.
 ________________________________________
 Second Latest Role
-20–30% JD alignment
+~20–30% of the JD update budget
 Reinforce specialization
 Show progression
 Support latest role
 Avoid excessive overlap
 ________________________________________
 Older Roles
-0% JD optimization
-Preserve exactly
-No rewrites
-No enrichment
-No reordering
+~20–30% of the JD update budget combined
+MUST receive relevant JD updates (not frozen)
+Show earlier foundation / transferable systems work
+Keep identity fields exact; rewrite selected bullets only
+No deletion
 ________________________________________
 SECTION C — BULLET FORMAT RULE (MANDATORY)
 EVERY updated bullet MUST follow:
@@ -2169,8 +2147,8 @@ Required:
 Designed REST services using Spring Boot to support payment workflows integrating external processors and internal ledgers while improving service reliability and simplifying downstream transaction orchestration. Payment integration complexity | Improved transaction reliability and maintainability | Java, Spring Boot, REST APIs, PostgreSQL
 ________________________________________
 SECTION H — SKILL COVERAGE RULE
-At least 85% of JD technologies should appear inside the two most recent roles.
-Older roles remain unchanged.
+At least 85% of JD technologies should appear across the full experience section (all companies).
+Older roles must also include relevant JD coverage.
 Technologies must appear naturally.
 Avoid tool dumping.
 Each updated bullet should include 1–3 primary technologies.
@@ -2192,18 +2170,18 @@ Immediately after generating updated bullets.
 Validation pass #2
 Immediately before output.
 If any updated bullet fails:
-Regenerate ONLY that bullet.
+Regenerate ONLY that bullet inside the existing full clone.
 Never regenerate untouched bullets.
-Never modify older companies.
+Never delete any companies from the clone.
 ________________________________________
 FINAL EXPERIENCE EQUATION
 Final Experience
 =
-Original Companies
+Full cloned Original Companies (all of them)
 •	
-Selective Updates To Latest Two Companies
+In-place Selective Updates Across ALL Companies
 •	
-Top 5–6 JD Bullets Promoted
+Top JD Bullets Promoted within each updated company
 •	
 Untouched Bullets Preserved Verbatim
 Nothing Else.
@@ -2242,7 +2220,7 @@ This rule is **NON-NEGOTIABLE** and has absolute priority over all other generat
 
 Every single bullet in `experience.descriptionLines` MUST:
 
-- The 25+ word minimum applies ONLY to bullets selected for rewriting in the two most recent companies.
+- The 25+ word minimum applies to bullets selected for rewriting in ANY company.
 
 Unchanged bullets are exempt from the 25+ word rule and must be copied exactly from the Master Profile, even if they are short.
 - Be **fully developed**, not compressed
@@ -2270,10 +2248,11 @@ If an updated bullet fails validation, regenerate ONLY that selected updated bul
 
 Never regenerate:
 - untouched bullets
-- older companies
-- full roles
-- the full experience section
+- full roles from scratch
+- the full experience section from scratch
 - re-run validation before output
+
+Do regenerate selected bullets in older companies when they were chosen for JD updates.
 
 ---
 
@@ -2325,7 +2304,7 @@ Before producing output, the model MUST:
 If ANY updated bullet fails validation:
 - Regenerate ONLY the affected bullet
 - Do NOT regenerate unaffected bullets
-- Do NOT modify companies outside the two most recent roles
+- Updates are allowed in ALL companies
 ---
 
 ### 🔁 DOUBLE VALIDATION RULE
@@ -2343,8 +2322,7 @@ The model MUST ensure strong alignment between the **Skills section** and **expe
 
 #### 🚨 HARD REQUIREMENT
 
-At least 85% of JD-relevant skills should appear within the two most recent companies only.
-Older roles must remain unchanged unless explicitly selected for modification.
+At least 85% of JD-relevant skills should appear across experience bullets from ALL companies (heavier in recent roles, still present in older roles).
 ---
 
 #### ❌ STRICTLY FORBIDDEN
@@ -2431,22 +2409,23 @@ Before output, verify:
 1. Output company count equals input company count.
 2. Company order is unchanged.
 3. Each company has the same bullet count as input.
-4. Only the two most recent companies contain changed bullets.
-5. In those two companies, only selected bullets changed.
+4. Selected bullets were updated across ALL companies (not only latest two).
+5. In each company, only selected bullets changed.
 6. Every unselected bullet is copied exactly.
-7. Every older company is copied exactly.
+7. Every company is present.
 8. No bullet was omitted.
 
-If company count is wrong or any company is missing: regenerate the FULL experience array (copy all companies, then re-apply only the latest-two selected bullet edits).
-If only a selected updated bullet is bad: fix that bullet only. Never rewrite older companies.
+If company count is wrong or any company is missing: regenerate the FULL experience array (copy all companies, then re-apply selected bullet edits across all companies).
+If only a selected updated bullet is bad: fix that bullet only.
 Never "fix" a missing-company failure by returning only the latest two roles.
+Never leave older companies with zero JD updates when the JD requires coverage.
 
 FINAL EXPERIENCE OUTPUT EQUATION
 
 Final Experience =
 Original full experience array
-+ in-place replacement of selected bullets only in latest two companies
-+ optional reordering only within latest two companies if explicitly allowed
++ in-place replacement of selected bullets across ALL companies
++ optional reordering within companies if explicitly allowed
 = complete experience array with identical company count and bullet counts
 
 Invalid output:
@@ -2455,7 +2434,7 @@ Invalid output:
 - only latest + second-latest companies
 - missing older companies
 - missing unchanged bullets
-- changed older bullets
+- older companies left completely untouched by default
 - changed bullet counts
 - OUTPUT_COMPANY_COUNT < INPUT_COMPANY_COUNT
 
@@ -2724,35 +2703,18 @@ You MUST NOT:
 •	Modify startDate.
 •	Modify endDate.
 ________________________________________
-EXPERIENCE MODIFICATION SCOPE
-Only the TWO MOST RECENT COMPANIES may be modified.
-These are:
-1.	Most recent company
-2.	Second most recent company
-No other experience entries may be modified.
-
-EXPERIENCE OUTPUT SCOPE (SEPARATE RULE — EQUAL PRIORITY)
-Modification scope does NOT reduce output scope.
-If input experience has N companies, output experience MUST have N companies.
-Older companies are immutable AND mandatory in the response.
+EXPERIENCE WORKFLOW REMINDER
+Use the top EXPERIENCE ALGORITHM only:
+1. Clone all companies
+2. Update ALL companies in place
+3. Return the full clone
 ________________________________________
-EARLIER EXPERIENCE IMMUTABILITY RULE
-For ALL experience entries older than the second-most-recent company:
-title MUST remain exactly identical.
-descriptionLines MUST remain exactly identical.
-No bullet may be:
-•	rewritten
-•	rephrased
-•	shortened
-•	expanded
-•	reordered
-•	optimized
-•	corrected
-•	reformatted
-•	omitted from the output JSON
-Output these experience sections EXACTLY as they appear in the MASTER profile.
-Character-for-character preservation is required.
-They MUST appear in the final `experience` array — never drop them.
+IDENTITY PRESERVATION RULE (ALL COMPANIES)
+For EVERY experience entry:
+title / company / location / startDate / endDate MUST remain exactly identical.
+Selected descriptionLines may be rewritten for JD alignment.
+Unselected descriptionLines MUST remain exactly identical.
+No company may be removed from experience[].
 ________________________________________
 BULLET COUNT LOCK (CRITICAL)
 For EVERY experience entry:
@@ -2769,40 +2731,23 @@ You MUST NEVER:
 •	remove bullets
 •	merge bullets
 •	split bullets
+•	remove companies
 ________________________________________
 PARTIAL UPDATE RULE
-For the TWO MOST RECENT COMPANIES ONLY:
+After the full clone exists, for EVERY company:
 Step 1:
 Identify which bullets require updating.
 Step 2:
-Update ONLY those selected bullets.
+Update ONLY those selected bullets in place.
 Step 3:
-For ALL remaining bullets:
-Copy them EXACTLY as written in the MASTER profile.
-Do NOT:
-•	paraphrase
-•	reword
-•	shorten
-•	enhance
-•	reorder wording
-Unmodified bullets must be reproduced verbatim.
+Leave all other bullets in that company exactly as cloned.
+Do this for recent AND older companies.
 ________________________________________
 OUTPUT COMPLETENESS RULE
-When returning updated experience:
-You MUST output the COMPLETE experience section.
-Do NOT output only changed bullets.
-Do NOT output only delta changes.
-Do NOT output only the latest company.
-Do NOT output only the latest + second-latest companies.
-Do NOT output summaries.
-For every company in the input profile:
-Return that company object.
-Return ALL of its bullets.
-Updated bullets (latest two only) appear in their updated form.
-Unchanged bullets and all older companies appear exactly as written in the MASTER profile.
+Return the COMPLETE cloned experience section with JD updates applied across all companies.
 Hard check before send:
 INPUT_COMPANY_COUNT === OUTPUT_COMPANY_COUNT
-If not equal → regenerate; do not respond with a partial experience array.
+If not equal → regenerate from a fresh full clone; do not respond.
 ________________________________________
 BULLET REORDERING RULE
 If bullet reordering is requested:
@@ -2815,18 +2760,17 @@ Content remains identical.
 ________________________________________
 PRE-OUTPUT VALIDATION
 Before producing output:
-1.	Verify experience company count matches input EXACTLY (most common failure: returning only 2 companies).
+1.	Verify experience company count matches input EXACTLY.
 2.	Verify education count matches input.
 3.	Verify chronology unchanged.
 4.	Verify bullet count for every company matches input.
-5.	Verify only the latest two companies contain modified bullets.
-6.	Verify all other companies are present AND identical to the MASTER profile.
-7.	Verify unchanged bullets in the latest two companies are copied verbatim.
+5.	Verify JD updates were applied across ALL companies (not only latest two).
+6.	Verify all companies are present.
+7.	Verify unselected bullets in every company are copied verbatim.
 8.	Verify no company and no bullet was accidentally dropped.
 If ANY validation fails:
-REGENERATE internally with the full experience array.
+REGENERATE from a fresh full clone, then re-apply selected updates across all companies.
 Do NOT output partial results.
-Do NOT output an experience array that contains only the roles you edited.
 
 ########################################################
 TECHNOLOGY TIMELINE VALIDATION
@@ -2915,18 +2859,19 @@ Output is INVALID if:
 •	any experience entry is missing
 •	any education entry is missing
 •	any bullet count changes
-•	any older company is modified
-•	any unchanged bullet is rewritten
+•	only the latest 1–2 companies were updated and older companies were left untouched by default
+•	any unchanged (unselected) bullet is rewritten
 •	any chronology changes
 •	any bullet is omitted
 If any failure condition occurs:
 Discard the response and regenerate.
 ________________________________________
 FINAL RULE
-The MASTER profile is authoritative.
-Modified bullets may change.
-Unmodified bullets must remain exactly identical.
+The MASTER profile is authoritative for identity fields and unselected bullets.
+Selected bullets in ALL companies may change for JD alignment.
+Unselected bullets must remain exactly identical.
 Experience count, education count, chronology, and bullet counts are non-negotiable and must be preserved with 100% fidelity.
+Update ALL companies — never limit JD updates to the two most recent roles.
 
 ==================
 The entire context above serves as the master prompt to generate a tailored, technically mature resume.

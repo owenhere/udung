@@ -156,3 +156,65 @@ export function normalizeProfileExperienceFields(profile: Record<string, unknown
 
   return normalized;
 }
+
+function experienceIdentityKey(entry: Record<string, unknown>): string {
+  const company = typeof entry.company === "string" ? entry.company.trim().toLowerCase() : "";
+  const title = typeof entry.title === "string" ? entry.title.trim().toLowerCase() : "";
+  const start = typeof entry.startDate === "string" ? entry.startDate.trim().toLowerCase() : "";
+  const end = typeof entry.endDate === "string" ? entry.endDate.trim().toLowerCase() : "";
+  return `${company}|${title}|${start}|${end}`;
+}
+
+function experienceCompanyTitleKey(entry: Record<string, unknown>): string {
+  const company = typeof entry.company === "string" ? entry.company.trim().toLowerCase() : "";
+  const title = typeof entry.title === "string" ? entry.title.trim().toLowerCase() : "";
+  return `${company}|${title}`;
+}
+
+/**
+ * If GPT returns only the latest 1–2 roles, restore missing older companies from the
+ * original profile while keeping generated updates for matched roles.
+ */
+export function mergeGeneratedExperienceWithOriginal(
+  generatedProfile: Record<string, unknown>,
+  originalProfile: Record<string, unknown> | null | undefined
+): Record<string, unknown> {
+  if (!originalProfile || !isObject(originalProfile)) return generatedProfile;
+
+  const originalExp = Array.isArray(originalProfile.experience)
+    ? originalProfile.experience.filter(isObject)
+    : Array.isArray(originalProfile.exp)
+      ? originalProfile.exp.filter(isObject)
+      : [];
+  if (originalExp.length === 0) return generatedProfile;
+
+  const generatedExp = Array.isArray(generatedProfile.experience)
+    ? generatedProfile.experience.filter(isObject)
+    : [];
+
+  // Full / supersized generated output — keep as-is.
+  if (generatedExp.length >= originalExp.length) return generatedProfile;
+
+  const unusedGenerated = generatedExp.map((entry, index) => ({ entry, index }));
+  const takeGeneratedMatch = (orig: Record<string, unknown>): Record<string, unknown> | null => {
+    const fullKey = experienceIdentityKey(orig);
+    let hit = unusedGenerated.findIndex(({ entry }) => experienceIdentityKey(entry) === fullKey);
+    if (hit < 0) {
+      const ctKey = experienceCompanyTitleKey(orig);
+      hit = unusedGenerated.findIndex(({ entry }) => experienceCompanyTitleKey(entry) === ctKey);
+    }
+    if (hit < 0) return null;
+    const [matched] = unusedGenerated.splice(hit, 1);
+    return matched?.entry ?? null;
+  };
+
+  const merged = originalExp.map((orig) => {
+    const fromGenerated = takeGeneratedMatch(orig);
+    return fromGenerated ? normalizeExperienceEntry({ ...fromGenerated }) : normalizeExperienceEntry({ ...orig });
+  });
+
+  return {
+    ...generatedProfile,
+    experience: merged,
+  };
+}

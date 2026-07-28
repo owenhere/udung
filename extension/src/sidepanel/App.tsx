@@ -48,6 +48,16 @@ interface AutoUpdateResponse {
   error?: string;
 }
 
+/** Parse UI delay ms; allows 0 (unlike `n || fallback`). */
+function parseDelayMs(value: string, fallback: number): number {
+  const n = Number.parseInt(String(value).trim(), 10);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export default function App() {
   const [baseUrl, setBaseUrlState] = useState("");
   const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
@@ -107,6 +117,8 @@ export default function App() {
   const [bulkSuccess, setBulkSuccess] = useState(0);
   const [bulkStatus, setBulkStatus] = useState("Idle");
   const [bulkJobCount, setBulkJobCount] = useState("10");
+  /** Seconds to wait after each JobRight job is saved before opening the next URL. */
+  const [bulkDelaySeconds, setBulkDelaySeconds] = useState("3");
 
   // Auto-update state
   const [autoUpdatePrompt, setAutoUpdatePrompt] = useState("");
@@ -782,17 +794,23 @@ export default function App() {
     const nextPath = autoNextPath.trim();
     const updatePath = autoUpdatePath.trim();
     const batchSize = Math.max(1, Number.parseInt(autoBatchSize, 10) || 10);
-    const delayBeforePoll = Math.max(0, Number.parseInt(autoDelayBeforePollMs, 10) || 2000);
-    const delayAfterDone = Math.max(0, Number.parseInt(autoDelayAfterDoneMs, 10) || 1200);
+    const delayBeforePoll = parseDelayMs(autoDelayBeforePollMs, 2000);
+    const delayAfterDone = parseDelayMs(autoDelayAfterDoneMs, 1200);
     let processedInCurrentChat = 0;
     const failedStoredAt = new Set<string>();
+
+    const waitBetweenJobs = async (reason: string) => {
+      if (delayAfterDone <= 0 || !autoRunningRef.current) return;
+      setAutoStatus(`Waiting ${delayAfterDone}ms before next (${reason})...`);
+      await sleepMs(delayAfterDone);
+    };
 
     try {
       let tab = await getChatGptTab();
       if (!tab?.id) {
         setAutoStatus("Opening chatgpt.com...");
         tab = await chrome.tabs.create({ url: "https://chatgpt.com/" });
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+        await sleepMs(3000);
       }
       if (!tab?.id) {
         throw new Error("Unable to open chatgpt.com tab.");
@@ -865,7 +883,8 @@ export default function App() {
             action: "chatgptSubmitPrompt",
             prompt: jsonText,
             delayMsBeforePoll: delayBeforePoll,
-            delayMsAfterDone: delayAfterDone,
+            // Short settle after ChatGPT finishes; inter-job pause uses delayAfterDone below.
+            delayMsAfterDone: 800,
             timeoutMs: 600000,
           })) as { ok: boolean; code?: string; error?: string };
 
@@ -875,7 +894,7 @@ export default function App() {
           setAutoLastCodePreview(codeText.slice(0, 300));
           if (!codeText) {
             setAutoStatus("No code returned, skipping update...");
-            await new Promise((resolve) => setTimeout(resolve, 500));
+            await waitBetweenJobs("empty reply");
             continue;
           }
 
@@ -897,11 +916,13 @@ export default function App() {
           processedInCurrentChat += 1;
           setAutoProcessed((value) => value + 1);
           setAutoStatus("Processed one JSON");
+          await waitBetweenJobs("job saved");
         } catch (itemErr) {
           const itemErrorMessage = itemErr instanceof Error ? itemErr.message : "Failed to process item.";
           if (currentStoredAt) failedStoredAt.add(currentStoredAt);
           setAutoLastError(itemErrorMessage);
           setAutoStatus("Skipped one failed JSON and continuing...");
+          await waitBetweenJobs("after error");
           continue;
         }
       }
@@ -944,17 +965,23 @@ export default function App() {
     const nextPath = autoUpdateNextPath.trim();
     const applyPath = autoUpdateApplyPath.trim();
     const batchSize = Math.max(1, Number.parseInt(autoUpdateBatchSize, 10) || 10);
-    const delayBeforePoll = Math.max(0, Number.parseInt(autoUpdateDelayBeforePollMs, 10) || 2000);
-    const delayAfterDone = Math.max(0, Number.parseInt(autoUpdateDelayAfterDoneMs, 10) || 1200);
+    const delayBeforePoll = parseDelayMs(autoUpdateDelayBeforePollMs, 2000);
+    const delayAfterDone = parseDelayMs(autoUpdateDelayAfterDoneMs, 1200);
     let processedInCurrentChat = 0;
     const failedStoredAt = new Set<string>();
+
+    const waitBetweenJobs = async (reason: string) => {
+      if (delayAfterDone <= 0 || !autoUpdateRunningRef.current) return;
+      setAutoUpdateStatus(`Waiting ${delayAfterDone}ms before next (${reason})...`);
+      await sleepMs(delayAfterDone);
+    };
 
     try {
       let tab = await getChatGptTab();
       if (!tab?.id) {
         setAutoUpdateStatus("Opening chatgpt.com...");
         tab = await chrome.tabs.create({ url: "https://chatgpt.com/" });
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+        await sleepMs(3000);
       }
       if (!tab?.id) {
         throw new Error("Unable to open chatgpt.com tab.");
@@ -1027,7 +1054,7 @@ export default function App() {
             action: "chatgptSubmitPrompt",
             prompt: jsonText,
             delayMsBeforePoll: delayBeforePoll,
-            delayMsAfterDone: delayAfterDone,
+            delayMsAfterDone: 800,
             timeoutMs: 600000,
           })) as { ok: boolean; code?: string; error?: string };
 
@@ -1037,7 +1064,7 @@ export default function App() {
           setAutoUpdateLastUpdatesPreview(updatesText.slice(0, 300));
           if (!updatesText) {
             setAutoUpdateStatus("No updates returned, skipping...");
-            await new Promise((resolve) => setTimeout(resolve, 500));
+            await waitBetweenJobs("empty reply");
             continue;
           }
 
@@ -1059,11 +1086,13 @@ export default function App() {
           processedInCurrentChat += 1;
           setAutoUpdateProcessed((value) => value + 1);
           setAutoUpdateStatus("Processed one JSON");
+          await waitBetweenJobs("job updated");
         } catch (itemErr) {
           const itemErrorMessage = itemErr instanceof Error ? itemErr.message : "Failed to process item.";
           if (currentStoredAt) failedStoredAt.add(currentStoredAt);
           setAutoUpdateLastError(itemErrorMessage);
           setAutoUpdateStatus("Skipped one failed JSON and continuing...");
+          await waitBetweenJobs("after error");
           continue;
         }
       }
@@ -1094,6 +1123,10 @@ export default function App() {
     }
     
     const jobCount = Math.max(1, Math.min(100, Number.parseInt(bulkJobCount, 10) || 10));
+    const delayBetweenJobsMs = Math.max(
+      0,
+      Math.min(60, Number.parseFloat(bulkDelaySeconds) || 3)
+    ) * 1000;
     
     setBulkRunning(true);
     setBulkPhase("starting");
@@ -1109,7 +1142,8 @@ export default function App() {
         maxJobs: jobCount,
         profileId,
         templateId: templateId || undefined,
-        baseUrl: baseUrl.trim() || "http://localhost:3000"
+        baseUrl: baseUrl.trim() || "http://localhost:3000",
+        delayBetweenJobsMs,
       });
       
       if (!response?.ok) {
@@ -1120,7 +1154,7 @@ export default function App() {
       setBulkRunning(false);
       setBulkStatus("Failed");
     }
-  }, [profileId, templateId, baseUrl, bulkJobCount]);
+  }, [profileId, templateId, baseUrl, bulkJobCount, bulkDelaySeconds]);
 
   const handleExtensionRoleChange = useCallback(async (role: ExtensionRole) => {
     setExtensionRoleState(role);
@@ -1562,7 +1596,7 @@ export default function App() {
           🚀 Bulk Job Extraction (JobRight)
         </summary>
         <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
-          Searches JobRight until your target number of non-duplicate jobs are saved. Skips LinkedIn jobs. Every job visited is marked &quot;Already Applied&quot; on JobRight so it won&apos;t appear in the next search.
+          Opens one JobRight job at a time, saves it as JSON, waits, then continues. Skips LinkedIn jobs. Every job visited is marked &quot;Already Applied&quot; so it won&apos;t appear in the next search.
         </p>
         <div style={{ marginBottom: "6px" }}>
           <label>Number of jobs to save (1-100)</label>
@@ -1576,6 +1610,23 @@ export default function App() {
             placeholder="10"
             style={{ width: "100%" }}
           />
+        </div>
+        <div style={{ marginBottom: "6px" }}>
+          <label>Delay between jobs (seconds)</label>
+          <input
+            type="number"
+            min="0"
+            max="60"
+            step="0.5"
+            value={bulkDelaySeconds}
+            onChange={(e) => setBulkDelaySeconds(e.target.value)}
+            disabled={bulkRunning}
+            placeholder="3"
+            style={{ width: "100%" }}
+          />
+          <p style={{ margin: "4px 0 0", fontSize: "10px", color: "#a1a1aa" }}>
+            After each job is extracted and saved, wait this long before opening the next URL.
+          </p>
         </div>
         <button
           type="button"
@@ -1987,13 +2038,16 @@ export default function App() {
           </div>
         </div>
         <div style={{ marginBottom: "6px" }}>
-          <label>Delay after complete (ms)</label>
+          <label>Delay between jobs (ms)</label>
           <input
             type="number"
             min={0}
             value={autoDelayAfterDoneMs}
             onChange={(e) => setAutoDelayAfterDoneMs(e.target.value)}
           />
+          <p style={{ margin: "4px 0 0", fontSize: "10px", color: "#a1a1aa" }}>
+            After each job is saved, wait this long before sending the next JSON to ChatGPT.
+          </p>
         </div>
         <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
           <button type="button" className="btn-secondary" onClick={openChatGptTab} style={{ flex: 1 }}>
@@ -2082,13 +2136,16 @@ export default function App() {
           </div>
         </div>
         <div style={{ marginBottom: "6px" }}>
-          <label>Delay after complete (ms)</label>
+          <label>Delay between jobs (ms)</label>
           <input
             type="number"
             min={0}
             value={autoUpdateDelayAfterDoneMs}
             onChange={(e) => setAutoUpdateDelayAfterDoneMs(e.target.value)}
           />
+          <p style={{ margin: "4px 0 0", fontSize: "10px", color: "#a1a1aa" }}>
+            After each profile update is applied, wait this long before the next JSON.
+          </p>
         </div>
         <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
           <button type="button" className="btn-secondary" onClick={openChatGptTab} style={{ flex: 1 }}>
