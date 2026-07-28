@@ -326,12 +326,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           throw new Error("Select a profile before bulk extraction");
         }
         const targetSaves = Math.max(1, Math.min(100, Number.parseInt(String(maxJobs), 10) || 10));
-        // Pause after each job is extracted/saved before opening the next URL (default 3s).
+        // Same place as the old fixed 1000ms pause — only the duration is configurable.
         const parsedDelay = Number(delayBetweenJobsMs);
-        const betweenJobsMs = Math.max(
-          0,
-          Math.min(60_000, Number.isFinite(parsedDelay) ? Math.round(parsedDelay) : 3000)
-        );
+        const betweenJobsMs = Number.isFinite(parsedDelay) && parsedDelay >= 0
+          ? Math.min(60_000, Math.round(parsedDelay))
+          : 1000;
         const MAX_PROCESSED_ATTEMPTS = 300;
         const MAX_COLLECT_CYCLES = 25;
         const COLLECT_BATCH_SIZE = 25;
@@ -541,20 +540,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
               "extracting",
               `Saved ${successCount}/${targetSaves} · processed ${processed} · ${skippedDuplicates} duplicates · ${skippedLinkedIn} LinkedIn skipped`
             );
-
-            // Delay before continuing to the next job URL (rate-limit / avoid hammering JobRight).
-            const hasMore =
-              successCount < targetSaves &&
-              processed < MAX_PROCESSED_ATTEMPTS &&
-              (urlQueue.length > 0 || collectCycles < MAX_COLLECT_CYCLES);
-            if (hasMore && betweenJobsMs > 0) {
-              const delaySec = Math.round(betweenJobsMs / 100) / 10;
-              sendProgress(
-                "waiting",
-                `Waiting ${delaySec}s before next job… (saved ${successCount}/${targetSaves})`
-              );
-              await new Promise((resolve) => setTimeout(resolve, betweenJobsMs));
-            }
+            await new Promise((resolve) => setTimeout(resolve, betweenJobsMs));
           }
         }
 

@@ -1596,7 +1596,7 @@ export default function App() {
           🚀 Bulk Job Extraction (JobRight)
         </summary>
         <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
-          Opens one JobRight job at a time, saves it as JSON, waits, then continues. Skips LinkedIn jobs. Every job visited is marked &quot;Already Applied&quot; so it won&apos;t appear in the next search.
+          Searches JobRight until your target number of non-duplicate jobs are saved. Skips LinkedIn jobs. Every job visited is marked &quot;Already Applied&quot; on JobRight so it won&apos;t appear in the next search.
         </p>
         <div style={{ marginBottom: "6px" }}>
           <label>Number of jobs to save (1-100)</label>
@@ -1624,9 +1624,6 @@ export default function App() {
             placeholder="3"
             style={{ width: "100%" }}
           />
-          <p style={{ margin: "4px 0 0", fontSize: "10px", color: "#a1a1aa" }}>
-            After each job is extracted and saved, wait this long before opening the next URL.
-          </p>
         </div>
         <button
           type="button"
