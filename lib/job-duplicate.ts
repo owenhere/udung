@@ -7,6 +7,9 @@ import { getExtensionStorageDir } from "@/lib/extension-job-json";
 
 const PROCESSED_JOB_BUCKETS = ["auto", "manually"] as const;
 
+/** Default: re-allow same company+email after this many months. Override via JOB_DUPLICATE_GRACE_MONTHS. */
+const DEFAULT_DUPLICATE_GRACE_MONTHS = 1;
+
 export function normalizeJobCompany(s: string): string {
   return (s || "").trim().toLowerCase();
 }
@@ -22,6 +25,26 @@ export function isLinkedInJobLink(url: string): boolean {
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Months before a prior application stops blocking save/import (env: JOB_DUPLICATE_GRACE_MONTHS). */
+export function getDuplicateGraceMonths(): number {
+  const raw = process.env.JOB_DUPLICATE_GRACE_MONTHS;
+  if (raw == null || raw.trim() === "") return DEFAULT_DUPLICATE_GRACE_MONTHS;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_DUPLICATE_GRACE_MONTHS;
+}
+
+/** Applications / processed JSON older than this date are not treated as duplicates. */
+export function getDuplicateGraceCutoffDate(now = new Date()): Date {
+  const months = getDuplicateGraceMonths();
+  const cutoff = new Date(now);
+  cutoff.setMonth(cutoff.getMonth() - months);
+  return cutoff;
+}
+
+function isRecentEnough(storedAt: Date, cutoff: Date): boolean {
+  return storedAt >= cutoff;
 }
 
 /** Read profile email from a stored job JSON payload. */
@@ -65,11 +88,28 @@ function isMatchingJobFile(
   return storedCompany === companyNorm && storedEmail === emailNorm && Boolean(emailNorm);
 }
 
+async function getJobFileStoredDate(
+  data: { _storedAt?: unknown },
+  filePath: string
+): Promise<Date | null> {
+  if (typeof data._storedAt === "string" && data._storedAt.trim()) {
+    const parsed = new Date(data._storedAt);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
+  try {
+    const stat = await fs.stat(filePath);
+    return stat.mtime;
+  } catch {
+    return null;
+  }
+}
+
 async function scanJsonDirForDuplicate(
   dir: string,
   companyNorm: string,
   emailNorm: string,
-  recursive: boolean
+  recursive: boolean,
+  graceCutoff: Date | null
 ): Promise<boolean> {
   let entries: { name: string; isDirectory: () => boolean; isFile: () => boolean }[];
   try {
@@ -87,8 +127,17 @@ async function scanJsonDirForDuplicate(
           company?: string;
           profile?: unknown;
           email?: unknown;
+          _storedAt?: unknown;
         };
-        if (isMatchingJobFile(data, companyNorm, emailNorm)) return true;
+        if (!isMatchingJobFile(data, companyNorm, emailNorm)) continue;
+
+        // Pending queue (job-json): always block. Processed dirs: ignore entries older than grace.
+        if (graceCutoff) {
+          const storedAt = await getJobFileStoredDate(data, entryPath);
+          if (!storedAt || !isRecentEnough(storedAt, graceCutoff)) continue;
+        }
+
+        return true;
       } catch {
         // skip unreadable files
       }
@@ -96,7 +145,13 @@ async function scanJsonDirForDuplicate(
     }
 
     if (recursive && entry.isDirectory()) {
-      const found = await scanJsonDirForDuplicate(entryPath, companyNorm, emailNorm, true);
+      const found = await scanJsonDirForDuplicate(
+        entryPath,
+        companyNorm,
+        emailNorm,
+        true,
+        graceCutoff
+      );
       if (found) return true;
     }
   }
@@ -125,17 +180,7 @@ async function findProfileIdsByEmail(emailNorm: string): Promise<ObjectId[]> {
   return docs.map((doc) => doc._id as ObjectId);
 }
 
-/** True if an application exists with the same company + email. */
-export async function isDuplicateJobInDb(
-  company: string,
-  email: string
-): Promise<boolean> {
-  const companyNorm = normalizeJobCompany(company);
-  const emailNorm = normalizeJobEmail(email);
-  if (!companyNorm || !emailNorm) return false;
-
-  const db = await getDb();
-  const profileIds = await findProfileIdsByEmail(emailNorm);
+function buildCompanyEmailDbFilter(companyNorm: string, emailNorm: string, profileIds: ObjectId[]) {
   const companyFilter = {
     "associatedJob.company": {
       $regex: new RegExp(`^${escapeRegex(companyNorm)}$`, "i"),
@@ -156,14 +201,36 @@ export async function isDuplicateJobInDb(
     orFilters.push({ associatedProfile: { $in: profileIds } });
   }
 
+  return { ...companyFilter, $or: orFilters };
+}
+
+/**
+ * True if a recent application exists with the same company + email.
+ * Entries older than JOB_DUPLICATE_GRACE_MONTHS (default 1) are ignored.
+ */
+export async function isDuplicateJobInDb(
+  company: string,
+  email: string
+): Promise<boolean> {
+  const companyNorm = normalizeJobCompany(company);
+  const emailNorm = normalizeJobEmail(email);
+  if (!companyNorm || !emailNorm) return false;
+
+  const db = await getDb();
+  const profileIds = await findProfileIdsByEmail(emailNorm);
+  const cutoff = getDuplicateGraceCutoffDate();
+
   const count = await db.collection(collections.applications).countDocuments({
-    ...companyFilter,
-    $or: orFilters,
+    ...buildCompanyEmailDbFilter(companyNorm, emailNorm, profileIds),
+    createdAt: { $gte: cutoff },
   });
   return count > 0;
 }
 
-/** True if a job JSON file exists with same company + email. */
+/**
+ * True if a job JSON file exists with same company + email.
+ * Pending job-json always blocks; processed auto/manually only if within grace window.
+ */
 export async function isDuplicateJobInFiles(
   company: string,
   email: string
@@ -172,14 +239,18 @@ export async function isDuplicateJobInFiles(
   const emailNorm = normalizeJobEmail(email);
   if (!companyNorm || !emailNorm) return false;
 
+  const graceCutoff = getDuplicateGraceCutoffDate();
   const storageDir = getExtensionStorageDir();
-  if (await scanJsonDirForDuplicate(storageDir, companyNorm, emailNorm, false)) {
+  // Active queue — no grace period.
+  if (await scanJsonDirForDuplicate(storageDir, companyNorm, emailNorm, false, null)) {
     return true;
   }
 
   for (const bucket of PROCESSED_JOB_BUCKETS) {
     const processedDir = getJobBucketRoot(bucket);
-    if (await scanJsonDirForDuplicate(processedDir, companyNorm, emailNorm, true)) {
+    if (
+      await scanJsonDirForDuplicate(processedDir, companyNorm, emailNorm, true, graceCutoff)
+    ) {
       return true;
     }
   }

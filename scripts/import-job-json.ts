@@ -23,6 +23,7 @@ import {
   getPdfBucketRoot,
   type JobBucket,
 } from "@/lib/bid-jobs";
+import { findDuplicateJob } from "@/lib/job-duplicate";
 import { getDb, collections } from "@/lib/db";
 import { compileResumeTemplate, buildResumeTemplateData } from "@/lib/handlebars";
 import type { ResumeData, ResumeTemplateData, AssociatedJob } from "@/types";
@@ -260,31 +261,19 @@ async function main() {
     }
 
     const email = typeof resume.info?.email === "string" ? resume.info.email.trim().toLowerCase() : "";
-    const existing = email
-      ? await appsColl.findOne({
-          "associatedJob.company": {
-            $regex: new RegExp(`^${company.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
-          },
-          $or: [
-            {
-              $expr: {
-                $eq: [
-                  { $toLower: { $trim: { input: { $ifNull: ["$resume.info.email", ""] } } } },
-                  email,
-                ],
-              },
-            },
-            { associatedProfile: profileOid },
-          ],
-        })
-      : await appsColl.findOne({
-          "associatedJob.company": {
-            $regex: new RegExp(`^${company.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
-          },
-          associatedProfile: profileOid,
-        });
-    if (existing) {
-      console.log("Skip (already in DB):", company, email || profileIdStr, "|", name);
+    const duplicateResult = await findDuplicateJob({
+      company,
+      email: email || undefined,
+      profileId: profileIdStr,
+    });
+    if (duplicateResult.duplicate) {
+      const where =
+        duplicateResult.inDb && duplicateResult.inFiles
+          ? "DB or saved JSON (within grace window)"
+          : duplicateResult.inDb
+            ? "DB (within grace window)"
+            : "saved job JSON";
+      console.log("Skip (duplicate):", company, email || profileIdStr, `(${where})`, "|", name);
       continue;
     }
 
