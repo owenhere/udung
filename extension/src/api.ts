@@ -45,6 +45,11 @@ async function getSessionCookie(): Promise<string> {
   return sessionCookie ? `${sessionCookie.name}=${sessionCookie.value}` : "";
 }
 
+/** Mindung NextAuth cookie string for the local JobRight runner to call store APIs. */
+export async function getMindungSessionCookieHeader(): Promise<string> {
+  return getSessionCookie();
+}
+
 export async function fetchWithAuth(
   path: string,
   options: RequestInit = {}

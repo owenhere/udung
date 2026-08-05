@@ -3,6 +3,7 @@
  * JobRight save uses the local Puppeteer runner (parallel BrowserContexts per profile).
  */
 
+import { getMindungSessionCookieHeader } from "./api";
 import { isBidBatchRunning, runBidBatch, stopBidBatch } from "./background-bid";
 import {
   getResumeStatus,
@@ -121,9 +122,16 @@ export function noteBidProgress(progress: Record<string, unknown>): void {
 export async function startJobRightRun(jobs: JrJob[]): Promise<void> {
   if (!jobs.length) throw new Error("Select at least one profile");
 
+  const mindungCookie = await getMindungSessionCookieHeader();
+  if (!mindungCookie) {
+    throw new Error(
+      "Not logged into Mindung in this browser. Open http://localhost:3000 and sign in, then Start again."
+    );
+  }
+
   await runnerFetch("/api/run/start", {
     method: "POST",
-    body: JSON.stringify({ jobs }),
+    body: JSON.stringify({ jobs, mindungCookie }),
   });
 
   jrRun = {

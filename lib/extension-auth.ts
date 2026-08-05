@@ -1,4 +1,5 @@
 import { getServerSession } from "next-auth";
+import { getToken } from "next-auth/jwt";
 import type { NextRequest } from "next/server";
 import { authOptions } from "@/lib/auth";
 import { getDb, collections } from "@/lib/db";
@@ -8,23 +9,56 @@ export type ExtensionAuthUser = {
   isAdmin: boolean;
 };
 
+async function userFromEmail(email: string): Promise<ExtensionAuthUser | null> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return null;
+  const db = await getDb();
+  const user = await db.collection(collections.users).findOne({ email: normalized });
+  if (!user || (user as { banned?: boolean }).banned) return null;
+  return {
+    email: normalized,
+    isAdmin: (user as { isAdmin?: boolean }).isAdmin === true,
+  };
+}
+
 /**
- * Prefer NextAuth session (extension / browser).
- * Fallback: local JobRight runner via X-Runner-Secret + X-Runner-User-Email.
+ * Prefer NextAuth session (browser or forwarded Cookie from JobRight runner).
+ * Fallback: X-Runner-Secret + X-Runner-User-Email.
  */
 export async function authorizeExtensionOrRunner(
   request: Request | NextRequest
 ): Promise<ExtensionAuthUser | null> {
   const session = await getServerSession(authOptions);
   if (session?.user?.email) {
-    return {
-      email: session.user.email,
-      isAdmin: (session.user as { isAdmin?: boolean }).isAdmin === true,
-    };
+    return userFromEmail(session.user.email);
+  }
+
+  // Server-to-server calls (jobright-runner) forward the extension's session Cookie.
+  const cookieHeader = request.headers.get("cookie") || "";
+  if (cookieHeader) {
+    const secret = process.env.NEXTAUTH_SECRET || process.env.AUTH_SECRET;
+    if (secret) {
+      try {
+        const token = await getToken({
+          req: { headers: { cookie: cookieHeader } } as never,
+          secret,
+        });
+        if (typeof token?.email === "string" && token.email.trim()) {
+          return userFromEmail(token.email);
+        }
+      } catch (err) {
+        console.warn("[auth] getToken from Cookie failed:", err);
+      }
+    }
   }
 
   const runnerSecret = process.env.JOBRIGHT_RUNNER_SECRET?.trim();
-  if (!runnerSecret) return null;
+  if (!runnerSecret) {
+    console.warn(
+      "[auth] JOBRIGHT_RUNNER_SECRET is not set in Next.js env — runner store calls will 401 without a session Cookie"
+    );
+    return null;
+  }
 
   const headerSecret = request.headers.get("x-runner-secret")?.trim();
   if (!headerSecret || headerSecret !== runnerSecret) return null;
@@ -32,12 +66,5 @@ export async function authorizeExtensionOrRunner(
   const email = request.headers.get("x-runner-user-email")?.trim().toLowerCase();
   if (!email) return null;
 
-  const db = await getDb();
-  const user = await db.collection(collections.users).findOne({ email });
-  if (!user || (user as { banned?: boolean }).banned) return null;
-
-  return {
-    email,
-    isAdmin: (user as { isAdmin?: boolean }).isAdmin === true,
-  };
+  return userFromEmail(email);
 }

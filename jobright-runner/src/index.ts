@@ -3,7 +3,11 @@ import path from "path";
 import { fileURLToPath } from "url";
 import puppeteer, { type Browser } from "puppeteer";
 import { assertConfig, config } from "./config.js";
-import { fetchProfiles } from "./mindung-api.js";
+import {
+  clearMindungSessionCookie,
+  fetchProfiles,
+  setMindungSessionCookie,
+} from "./mindung-api.js";
 import { deleteSession, listSessionMeta, normalizeProfileId } from "./sessions.js";
 import {
   cancelJobRightConnect,
@@ -181,6 +185,8 @@ app.post("/api/run/start", async (req, res) => {
   }
 
   const jobs = Array.isArray(req.body?.jobs) ? req.body.jobs : [];
+  const mindungCookie =
+    typeof req.body?.mindungCookie === "string" ? req.body.mindungCookie.trim() : "";
   type JobSpec = { profileId: string; profileName?: string; targetSaves?: number; delaySeconds?: number };
   const specs: JobSpec[] = jobs
     .map((j: JobSpec) => ({
@@ -194,6 +200,13 @@ app.post("/api/run/start", async (req, res) => {
   if (specs.length === 0) {
     res.status(400).json({ error: "Select at least one profile with a target count." });
     return;
+  }
+
+  // Prefer the extension's logged-in Mindung session for /api/extension/store.
+  if (mindungCookie) {
+    setMindungSessionCookie(mindungCookie);
+  } else {
+    clearMindungSessionCookie();
   }
 
   const runId = `run_${Date.now()}`;
@@ -244,6 +257,7 @@ app.post("/api/run/start", async (req, res) => {
     } catch (err) {
       console.error("Run failed:", err);
     } finally {
+      clearMindungSessionCookie();
       if (currentRun) {
         currentRun.running = false;
         for (const w of Object.values(currentRun.workers)) {

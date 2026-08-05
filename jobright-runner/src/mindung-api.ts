@@ -12,12 +12,27 @@ export type MindungProfile = {
   };
 };
 
+/** Optional NextAuth cookie from the extension (preferred over runner secret alone). */
+let activeMindungCookie = "";
+
+export function setMindungSessionCookie(cookie: string): void {
+  activeMindungCookie = (cookie || "").trim();
+}
+
+export function clearMindungSessionCookie(): void {
+  activeMindungCookie = "";
+}
+
 function runnerHeaders(): HeadersInit {
-  return {
+  const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "X-Runner-Secret": config.runnerSecret,
     "X-Runner-User-Email": config.mindungUserEmail,
   };
+  if (activeMindungCookie) {
+    headers.Cookie = activeMindungCookie;
+  }
+  return headers;
 }
 
 export async function fetchProfiles(): Promise<MindungProfile[]> {
@@ -83,7 +98,12 @@ export async function storeJob(params: {
     skipped: body.skipped === true,
     duplicate: body.duplicate === true || res.status === 409,
     reason: typeof body.reason === "string" ? body.reason : undefined,
-    error: typeof body.error === "string" ? body.error : undefined,
+    error:
+      typeof body.error === "string"
+        ? body.error
+        : res.status === 401
+          ? "Unauthorized (Mindung auth — restart Next.js after setting JOBRIGHT_RUNNER_SECRET, or stay logged in)"
+          : undefined,
     savedCount: typeof body.savedCount === "number" ? body.savedCount : undefined,
   };
 }
