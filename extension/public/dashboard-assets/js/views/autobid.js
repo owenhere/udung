@@ -40,7 +40,7 @@ export function mount(root) {
       <button type="button" class="danger" id="btnBidStop" disabled>Stop</button>
     </div>
     <div class="progress" id="bidProgress"></div>
-    <p class="hint">Keep ChatGPT frames open (Session B) when using GPT answers.</p>
+    <p class="hint">Keep this dashboard open — Session B is on the Resume page (parked in background on other tabs).</p>
   `;
 
   function render(run) {

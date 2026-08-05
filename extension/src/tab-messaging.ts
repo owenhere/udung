@@ -53,18 +53,34 @@ export function isConnectionError(err: unknown): boolean {
 }
 
 function framesPageUrl(): string {
+  return chrome.runtime.getURL("dashboard.html");
+}
+
+function legacyFramesPageUrl(): string {
   return chrome.runtime.getURL("chatgpt.html");
 }
 
 export function isChatGptFramesPageUrl(url: string): boolean {
-  const base = framesPageUrl();
-  return Boolean(url) && (url === base || url.startsWith(`${base}?`) || url.startsWith(`${base}#`));
+  if (!url) return false;
+  const dash = framesPageUrl();
+  const legacy = legacyFramesPageUrl();
+  return (
+    url === dash ||
+    url.startsWith(`${dash}?`) ||
+    url.startsWith(`${dash}#`) ||
+    url === legacy ||
+    url.startsWith(`${legacy}?`) ||
+    url.startsWith(`${legacy}#`)
+  );
 }
 
 export async function findChatGptFramesTabId(): Promise<number | null> {
-  const url = framesPageUrl();
-  const tabs = await chrome.tabs.query({ url: `${url}*` });
-  return tabs[0]?.id ?? null;
+  const dash = framesPageUrl();
+  const legacy = legacyFramesPageUrl();
+  const tabs = await chrome.tabs.query({ url: [`${dash}*`, `${legacy}*`] });
+  // Prefer dashboard if both exist
+  const preferred = tabs.find((t) => (t.url || "").startsWith(dash)) || tabs[0];
+  return preferred?.id ?? null;
 }
 
 /** @deprecated Prefer frames page; falls back to a plain chatgpt.com tab. */

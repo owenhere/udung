@@ -110,24 +110,36 @@ export function showFlash(type, msg) {
 }
 
 export function getChatGptFramesUrl() {
-  return chrome.runtime.getURL("chatgpt.html");
+  return `${chrome.runtime.getURL("dashboard.html")}#/resume`;
+}
+
+export function getChatGptFramesBaseUrl() {
+  return chrome.runtime.getURL("dashboard.html");
 }
 
 export async function openChatGptFrames() {
-  const url = getChatGptFramesUrl();
-  const existing = await chrome.tabs.query({ url: `${url}*` });
+  const base = getChatGptFramesBaseUrl();
+  const legacy = chrome.runtime.getURL("chatgpt.html");
+  const existing = await chrome.tabs.query({ url: [`${base}*`, `${legacy}*`] });
   if (existing[0]?.id != null) {
-    await chrome.tabs.update(existing[0].id, { active: true });
+    await chrome.tabs.update(existing[0].id, { active: true, url: getChatGptFramesUrl() });
     if (existing[0].windowId != null) {
       await chrome.windows.update(existing[0].windowId, { focused: true });
     }
     return existing[0];
   }
-  return chrome.tabs.create({ url, active: true });
+  return chrome.tabs.create({ url: getChatGptFramesUrl(), active: true });
 }
 
-export async function chatGptFramesTabOpen() {
-  const url = getChatGptFramesUrl();
-  const tabs = await chrome.tabs.query({ url: `${url}*` });
+/** Dashboard (or legacy chatgpt.html) tab that hosts Session A/B iframes. */
+export async function chatGptFramesReady() {
+  const base = getChatGptFramesBaseUrl();
+  const legacy = chrome.runtime.getURL("chatgpt.html");
+  const tabs = await chrome.tabs.query({ url: [`${base}*`, `${legacy}*`] });
   return tabs.length > 0;
+}
+
+/** @deprecated Use chatGptFramesReady */
+export async function chatGptFramesTabOpen() {
+  return chatGptFramesReady();
 }

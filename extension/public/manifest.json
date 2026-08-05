@@ -14,10 +14,7 @@
     "webNavigation",
     "declarativeNetRequest",
     "declarativeNetRequestWithHostAccess",
-    "debugger",
-    "offscreen",
-    "clipboardRead",
-    "clipboardWrite"
+    "debugger"
   ],
   "host_permissions": ["<all_urls>"],
   "declarative_net_request": {

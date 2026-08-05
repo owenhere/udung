@@ -13,8 +13,6 @@ const attachedTabs = new Set<number>();
 const iframeSessions = new Map<string, string>(); // `${tabId}:idx:N` -> sessionId
 const iframeSessionsBySlot = new Map<string, string>(); // `${tabId}:slot:resume|bidqa` -> sessionId
 
-let offscreenReady: Promise<void> | null = null;
-
 function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -276,42 +274,6 @@ async function resolveSessionForSlot(
   return null;
 }
 
-async function ensureOffscreenDocument(): Promise<void> {
-  if (offscreenReady) return offscreenReady;
-  offscreenReady = (async () => {
-    const existing = await chrome.runtime.getContexts({
-      contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
-    });
-    if (existing.length > 0) return;
-    await chrome.offscreen.createDocument({
-      url: "offscreen.html",
-      reasons: [chrome.offscreen.Reason.CLIPBOARD],
-      justification: "Copy prompt/JSON once, then paste into ChatGPT composer",
-    });
-  })().catch((err) => {
-    offscreenReady = null;
-    throw err;
-  });
-  return offscreenReady;
-}
-
-/** Write the full string to the system clipboard in one shot (offscreen page). */
-export async function writeClipboardText(
-  text: string
-): Promise<{ ok: boolean; error?: string }> {
-  try {
-    await ensureOffscreenDocument();
-    const res = (await chrome.runtime.sendMessage({
-      action: "offscreenWriteClipboard",
-      text,
-    })) as { ok?: boolean; error?: string } | undefined;
-    if (!res?.ok) return { ok: false, error: res?.error || "Clipboard write failed" };
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
-}
-
 async function dispatchCtrlKey(
   tabId: number,
   sessionId: string,
@@ -357,53 +319,6 @@ async function clearComposer(tabId: number, sessionId: string): Promise<void> {
   }
 }
 
-async function pasteOnceViaCtrlV(tabId: number, sessionId: string): Promise<void> {
-  await sendCommand(debuggee(tabId, sessionId), "Input.dispatchKeyEvent", {
-    type: "keyDown",
-    modifiers: 2,
-    key: "v",
-    code: "KeyV",
-    windowsVirtualKeyCode: 86,
-  });
-  await sendCommand(debuggee(tabId, sessionId), "Input.dispatchKeyEvent", {
-    type: "keyUp",
-    modifiers: 2,
-    key: "v",
-    code: "KeyV",
-    windowsVirtualKeyCode: 86,
-  });
-}
-
-async function pasteOnceViaClipboardEvent(
-  tabId: number,
-  sessionId: string,
-  text: string
-): Promise<boolean> {
-  // One-shot synthetic paste with the full payload (no chunking).
-  const result = await sendCommand(debuggee(tabId, sessionId), "Runtime.evaluate", {
-    expression: `(() => {
-      const el =
-        document.querySelector('form[data-type="unified-composer"] #prompt-textarea') ||
-        document.querySelector("#prompt-textarea") ||
-        document.querySelector('.ProseMirror[contenteditable="true"]');
-      if (!el) return { ok: false, reason: "no-composer" };
-      el.focus();
-      const text = ${JSON.stringify(text)};
-      const dt = new DataTransfer();
-      dt.setData("text/plain", text);
-      const ev = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
-      el.dispatchEvent(ev);
-      const len = (el.innerText || el.textContent || "").trim().length;
-      return { ok: len >= Math.min(40, text.trim().length), len };
-    })()`,
-    returnByValue: true,
-    awaitPromise: false,
-  });
-  const value = (result as { result?: { value?: { ok?: boolean; len?: number } } }).result
-    ?.value;
-  return Boolean(value?.ok);
-}
-
 async function readComposerLength(tabId: number, sessionId: string): Promise<number> {
   try {
     const result = await sendCommand(debuggee(tabId, sessionId), "Runtime.evaluate", {
@@ -422,8 +337,11 @@ async function readComposerLength(tabId: number, sessionId: string): Promise<num
 }
 
 /**
- * Copy the full text once, then paste once into the ChatGPT composer (no chunk typing).
- * Used for both the initial master prompt and job JSON.
+ * Insert the full prompt/JSON as plain text in one shot.
+ *
+ * Important: do NOT use clipboard Ctrl+V / ClipboardEvent paste for large payloads —
+ * ChatGPT treats large pastes as file uploads. The old working approach was
+ * Input.insertText / execCommand("insertText"), which stays as composer text.
  */
 export async function insertTextViaDebugger(
   tabId: number,
@@ -445,48 +363,46 @@ export async function insertTextViaDebugger(
   }
 
   await focusComposerInSession(tabId, targetSession);
-  await sleep(100);
+  await sleep(80);
   await clearComposer(tabId, targetSession);
+  await focusComposerInSession(tabId, targetSession);
+  await sleep(40);
 
   const need = Math.min(40, text.trim().length);
 
-  // 1) System clipboard copy (full text) + one Ctrl+V paste
-  const clip = await writeClipboardText(text);
-  if (clip.ok) {
-    await focusComposerInSession(tabId, targetSession);
-    await sleep(60);
-    await pasteOnceViaCtrlV(tabId, targetSession);
-    await sleep(250);
-    let len = await readComposerLength(tabId, targetSession);
-    if (len >= need) return { ok: true, chars: text.length };
-
-    // Retry paste once more after a short wait (ChatGPT sometimes ignores the first paste).
-    await focusComposerInSession(tabId, targetSession);
-    await pasteOnceViaCtrlV(tabId, targetSession);
-    await sleep(350);
-    len = await readComposerLength(tabId, targetSession);
-    if (len >= need) return { ok: true, chars: text.length };
-  }
-
-  // 2) One-shot in-page ClipboardEvent with the full payload
-  await clearComposer(tabId, targetSession);
-  if (await pasteOnceViaClipboardEvent(tabId, targetSession, text)) {
-    return { ok: true, chars: text.length };
-  }
-
-  // 3) Last resort: one Input.insertText call with the entire string (still not chunked)
-  await clearComposer(tabId, targetSession);
-  await focusComposerInSession(tabId, targetSession);
+  // 1) CDP Input.insertText — full string once (typed text, not a paste → no file upload)
   await sendCommand(debuggee(tabId, targetSession), "Input.insertText", { text });
   await sleep(200);
-  const len = await readComposerLength(tabId, targetSession);
+  let len = await readComposerLength(tabId, targetSession);
   if (len >= need) return { ok: true, chars: text.length };
 
+  // 2) execCommand("insertText") inside the page — also not a paste event
+  await clearComposer(tabId, targetSession);
+  await focusComposerInSession(tabId, targetSession);
+  const inserted = await sendCommand(debuggee(tabId, targetSession), "Runtime.evaluate", {
+    expression: `(() => {
+      const el =
+        document.querySelector('form[data-type="unified-composer"] #prompt-textarea') ||
+        document.querySelector("#prompt-textarea") ||
+        document.querySelector('.ProseMirror[contenteditable="true"]');
+      if (!el) return { ok: false, len: 0 };
+      el.focus();
+      const text = ${JSON.stringify(text)};
+      document.execCommand("selectAll", false);
+      const ok = document.execCommand("insertText", false, text);
+      const len = (el.innerText || el.textContent || "").trim().length;
+      return { ok: ok || len >= Math.min(40, text.trim().length), len };
+    })()`,
+    returnByValue: true,
+  });
+  const value = (inserted as { result?: { value?: { ok?: boolean; len?: number } } }).result
+    ?.value;
+  if (value?.ok) return { ok: true, chars: text.length };
+
+  len = await readComposerLength(tabId, targetSession);
   return {
     ok: false,
-    error: `Paste-at-once failed (composerLen=${len}, expected~${text.length}${
-      clip.ok ? "" : `; clipboard: ${clip.error || "failed"}`
-    })`,
+    error: `Text insert failed (composerLen=${len}, expected~${text.length})`,
     chars: len,
   };
 }

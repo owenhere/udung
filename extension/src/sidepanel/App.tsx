@@ -760,7 +760,7 @@ export default function App() {
   }, []);
 
   const getChatGptTab = useCallback(async (): Promise<chrome.tabs.Tab | null> => {
-    const framesUrl = chrome.runtime.getURL("chatgpt.html");
+    const framesUrl = chrome.runtime.getURL("dashboard.html") + "#/resume";
     const frameTabs = await chrome.tabs.query({ url: `${framesUrl}*` });
     if (frameTabs[0]) return frameTabs[0];
     const tabs = await chrome.tabs.query({});
@@ -2052,7 +2052,7 @@ export default function App() {
         </div>
         <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
           <button type="button" className="btn-secondary" onClick={openChatGptTab} style={{ flex: 1 }}>
-            Open ChatGPT frames
+            Open Resume dashboard
           </button>
           <button
             type="button"
@@ -2150,7 +2150,7 @@ export default function App() {
         </div>
         <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
           <button type="button" className="btn-secondary" onClick={openChatGptTab} style={{ flex: 1 }}>
-            Open ChatGPT frames
+            Open Resume dashboard
           </button>
           <button
             type="button"

@@ -17,7 +17,6 @@
         <a href="#/jobright" data-route="jobright">JobRight</a>
         <a href="#/resume" data-route="resume">Resume</a>
         <a href="#/autobid" data-route="autobid">Auto-bid</a>
-        <a href="#/chatgpt" data-route="chatgpt">ChatGPT</a>
         <a href="#/settings" data-route="settings">Settings</a>
       </nav>
       <div style="padding:12px 14px;margin-top:auto;border-top:1px solid var(--border);font-size:0.72rem;color:var(--muted);line-height:1.4">
@@ -31,10 +30,50 @@
           <span class="health" id="chatgptHealth">ChatGPT: …</span>
         </div>
       </header>
-      <div class="content">
+      <div class="content content--workspace">
         <p class="err" id="flash-error" hidden></p>
         <p class="ok-msg" id="flash-ok" hidden></p>
-        <main id="app"></main>
+        <div class="workspace">
+          <!-- Persistent ChatGPT iframes: stay mounted so workers keep working when you leave Resume. -->
+          <section class="chatgpt-host" id="chatgptHost" aria-label="ChatGPT sessions">
+            <div class="chatgpt-host-toolbar">
+              <div class="chatgpt-host-titles">
+                <span class="tag on" id="cgResumePill">Session A · loading</span>
+                <span class="tag on" id="cgBidqaPill">Session B · loading</span>
+              </div>
+              <div class="bar" style="margin:0">
+                <button type="button" id="btnReloadResumeFrame">Reload A</button>
+                <button type="button" id="btnReloadBidqaFrame">Reload B</button>
+                <button type="button" id="btnReloadBothFrames">Reload both</button>
+              </div>
+            </div>
+            <div class="chatgpt-split" id="chatgptSplit">
+              <div class="chatgpt-panel-wrap">
+                <div class="chatgpt-panel-bar">Auto script · Session A (resume)</div>
+                <iframe
+                  id="frameResume"
+                  name="chatgpt-resume"
+                  title="ChatGPT Resume"
+                  class="chatgpt-panel"
+                  src="https://chatgpt.com/?herex_slot=resume"
+                  allow="clipboard-read; clipboard-write"
+                ></iframe>
+              </div>
+              <div class="chatgpt-panel-wrap">
+                <div class="chatgpt-panel-bar">qa0 · Session B (bid / QA)</div>
+                <iframe
+                  id="frameBidqa"
+                  name="chatgpt-bidqa"
+                  title="ChatGPT Bid QA"
+                  class="chatgpt-panel"
+                  src="https://chatgpt.com/?herex_slot=bidqa"
+                  allow="clipboard-read; clipboard-write"
+                ></iframe>
+              </div>
+            </div>
+          </section>
+          <main id="app" class="workspace-app"></main>
+        </div>
       </div>
     </div>
   </div>

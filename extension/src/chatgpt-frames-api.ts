@@ -1,21 +1,68 @@
-/** Helpers to drive chatgpt.com iframes on the extension ChatGPT frames page. */
+/** Helpers to drive chatgpt.com iframes on the extension dashboard (or legacy chatgpt.html). */
 
 const CHATGPT_URL_RE = /^https:\/\/(chatgpt\.com|chat\.openai\.com)\//i;
 
 export type ChatGptFrameSlot = "resume" | "bidqa";
 
 export function getChatGptFramesPageUrl(): string {
+  return `${chrome.runtime.getURL("dashboard.html")}#/resume`;
+}
+
+function dashboardBaseUrl(): string {
+  return chrome.runtime.getURL("dashboard.html");
+}
+
+function legacyFramesUrl(): string {
   return chrome.runtime.getURL("chatgpt.html");
 }
 
+export function isChatGptFramesPageUrl(url: string): boolean {
+  if (!url) return false;
+  const dash = dashboardBaseUrl();
+  const legacy = legacyFramesUrl();
+  return (
+    url === dash ||
+    url.startsWith(`${dash}?`) ||
+    url.startsWith(`${dash}#`) ||
+    url === legacy ||
+    url.startsWith(`${legacy}?`) ||
+    url.startsWith(`${legacy}#`)
+  );
+}
+
 export async function openOrFocusChatGptFramesPage(): Promise<chrome.tabs.Tab> {
-  const url = getChatGptFramesPageUrl();
-  const existing = await chrome.tabs.query({ url: `${url}*` });
-  if (existing[0]?.id != null) {
-    await activateChatGptFramesTab(existing[0].id);
-    return existing[0];
+  const dash = dashboardBaseUrl();
+  const legacy = legacyFramesUrl();
+  const existing = await chrome.tabs.query({ url: [`${dash}*`, `${legacy}*`] });
+  const preferred =
+    existing.find((t) => (t.url || "").startsWith(dash)) || existing[0] || null;
+
+  if (preferred?.id != null) {
+    await activateChatGptFramesTab(preferred.id);
+    const url = preferred.url || "";
+    // Already on dashboard — nudge hash to Resume without tearing down iframes.
+    if (url.startsWith(dash)) {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: preferred.id },
+          func: () => {
+            if (location.hash !== "#/resume") location.hash = "#/resume";
+          },
+        });
+      } catch {
+        // ignore
+      }
+      return preferred;
+    }
+    // Legacy chatgpt.html → migrate to dashboard once.
+    try {
+      await chrome.tabs.update(preferred.id, { url: getChatGptFramesPageUrl() });
+    } catch {
+      // ignore
+    }
+    return preferred;
   }
-  return chrome.tabs.create({ url, active: true });
+  return chrome.tabs.create({ url: getChatGptFramesPageUrl(), active: true });
 }
 
 /**
@@ -94,20 +141,20 @@ export async function resolveChatGptFrameId(
   if (labeled.length > 0) {
     throw new Error(
       `ChatGPT Session ${slot === "resume" ? "A (resume)" : "B (bidqa)"} iframe is not loaded yet. ` +
-        `Open chatgpt.html, wait until that frame shows ready, then retry. ` +
+        `Open the herex dashboard → Resume, wait until Session A/B show ready, then retry. ` +
         `(Found slots: ${labeled.map((f) => f.slot).join(", ") || "none"})`
     );
   }
 
-  // Legacy untagged iframes (old chatgpt.html): refuse ambiguous mapping.
+  // Legacy untagged iframes: refuse ambiguous mapping.
   if (frames.length > 0) {
     throw new Error(
-      "ChatGPT frames page is outdated (missing herex_slot tags). Reload the herex extension and refresh chatgpt.html."
+      "ChatGPT frames are missing herex_slot tags. Reload the herex extension and open dashboard → Resume."
     );
   }
 
   throw new Error(
-    "No chatgpt.com iframes found. Open ChatGPT frames, wait until both show ready, and log in."
+    "No chatgpt.com iframes found. Open herex dashboard → Resume, wait until both sessions show ready, and log in."
   );
 }
 

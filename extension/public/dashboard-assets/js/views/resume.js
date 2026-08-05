@@ -2,65 +2,67 @@ import { mindungApi, bg, escapeHtml, showFlash } from "../api-client.js";
 import { createStatusPoll } from "../components/status-poll.js";
 import { simpleProgressCard } from "../components/progress-card.js";
 
+/** Resume settings panel (right). ChatGPT frames live in dashboard.html host (left). */
 export function mount(root) {
   let alive = true;
   /** @type {{ _id: string, name: string, prompt: string, default?: boolean }[]} */
   let prompts = [];
 
   root.innerHTML = `
-    <h1>Resume worker</h1>
-    <p class="sub">
-      Watches <code>data/job-json</code> · Generate or Update via ChatGPT Session A ·
-      then <code>import-one</code> into <code>data/auto/.../queue</code>.
-    </p>
-    <div class="grid2">
+    <div class="resume-settings">
+      <h1>Resume worker</h1>
+      <p class="sub">
+        Session A (left) · <code>data/job-json</code> → ChatGPT → <code>import-one</code>.
+      </p>
+
       <div class="field-block">
         <label class="field" for="resumeMode">Mode</label>
-        <select id="resumeMode">
+        <select id="resumeMode" style="width:100%">
           <option value="generate">Generate</option>
           <option value="update">Update</option>
         </select>
       </div>
-      <div class="grid3">
-        <div class="field-block">
-          <label class="field" for="newChatEvery">New chat every N</label>
-          <input type="number" id="newChatEvery" min="1" max="100" value="10" style="width:100%" />
-        </div>
-        <div class="field-block">
-          <label class="field" for="delayBeforePoll">Delay before poll (ms)</label>
-          <input type="number" id="delayBeforePoll" min="0" step="100" value="2000" style="width:100%" />
-        </div>
-        <div class="field-block">
-          <label class="field" for="delayBetweenJobs">Delay between jobs (ms)</label>
-          <input type="number" id="delayBetweenJobs" min="0" step="100" value="1200" style="width:100%" />
-        </div>
+
+      <div class="field-block">
+        <label class="field" for="newChatEvery">New chat every N jobs</label>
+        <input type="number" id="newChatEvery" min="1" max="100" value="10" style="width:100%" />
       </div>
-    </div>
-    <div class="field-block">
-      <label class="field" for="promptSelect">Admin prompt</label>
-      <div class="bar" style="margin-top:6px">
-        <select id="promptSelect" style="flex:1;min-width:0">
-          <option value="">Loading prompts…</option>
-        </select>
-        <button type="button" id="btnRefreshPrompts">Refresh</button>
+      <div class="field-block">
+        <label class="field" for="delayBeforePoll">Delay before poll (ms)</label>
+        <input type="number" id="delayBeforePoll" min="0" step="100" value="2000" style="width:100%" />
       </div>
-      <p class="hint" style="margin-top:6px">
-        From Admin → Prompt Management. Names with “generate” / “update” are auto-picked by mode.
+      <div class="field-block">
+        <label class="field" for="delayBetweenJobs">Delay between jobs (ms)</label>
+        <input type="number" id="delayBetweenJobs" min="0" step="100" value="1200" style="width:100%" />
+      </div>
+
+      <div class="field-block">
+        <label class="field" for="promptSelect">Admin prompt</label>
+        <div class="bar" style="margin-top:6px">
+          <select id="promptSelect" style="flex:1;min-width:0">
+            <option value="">Loading prompts…</option>
+          </select>
+          <button type="button" id="btnRefreshPrompts">↻</button>
+        </div>
+        <p class="hint" style="margin-top:6px">
+          Admin → Prompt Management. Names with “generate” / “update” auto-match mode.
+        </p>
+      </div>
+
+      <div class="field-block">
+        <label class="field" for="initialPrompt">Initial / master prompt</label>
+        <textarea id="initialPrompt" placeholder="Select an admin prompt…"></textarea>
+      </div>
+
+      <div class="bar">
+        <button type="button" class="primary" id="btnResumeStart">Start</button>
+        <button type="button" class="danger" id="btnResumeStop" disabled>Stop</button>
+      </div>
+      <div class="progress" id="resumeProgress"></div>
+      <p class="hint">
+        Log into ChatGPT in Session A on the left. Keep this dashboard tab open while the worker runs.
       </p>
     </div>
-    <div class="field-block">
-      <label class="field" for="initialPrompt">Initial / master prompt</label>
-      <textarea id="initialPrompt" placeholder="Select an admin prompt above…"></textarea>
-    </div>
-    <div class="bar">
-      <button type="button" class="primary" id="btnResumeStart">Start resume worker</button>
-      <button type="button" class="danger" id="btnResumeStop" disabled>Stop</button>
-    </div>
-    <div class="progress" id="resumeProgress"></div>
-    <p class="hint">
-      Open <strong>ChatGPT frames</strong> once and log in. Workers attach the Chrome debugger
-      (same pattern as Interviewly) so ChatGPT can stay in a background tab — no focus stealing.
-    </p>
   `;
 
   function pickIdForMode(mode) {
@@ -132,7 +134,6 @@ export function mount(root) {
     (data) => render(data.run)
   );
 
-  // Instant UI update when SW broadcasts stop/progress.
   const onRuntime = (msg) => {
     if (msg?.type === "RESUME_PROGRESS") {
       render({

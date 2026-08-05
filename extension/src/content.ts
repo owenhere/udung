@@ -681,44 +681,27 @@ function clearProseMirror(el: HTMLElement): void {
   document.execCommand("delete", false);
 }
 
-function pasteIntoProseMirror(el: HTMLElement, prompt: string): boolean {
-  try {
-    el.focus();
-    const dataTransfer = new DataTransfer();
-    dataTransfer.setData("text/plain", prompt);
-    dataTransfer.setData(
-      "text/html",
-      `<meta charset="utf-8"><pre>${prompt
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")}</pre>`
-    );
-    const pasteEvent = new ClipboardEvent("paste", {
-      bubbles: true,
-      cancelable: true,
-      clipboardData: dataTransfer,
-    });
-    el.dispatchEvent(pasteEvent);
-    return composerHasPromptText(promptVerifyLength(prompt));
-  } catch {
-    return false;
-  }
-}
-
 function setProseMirrorValue(el: HTMLElement, prompt: string): boolean {
   try {
     clearProseMirror(el);
-    // One paste of the full prompt — never chunk-type.
-    if (pasteIntoProseMirror(el, prompt)) {
+    // Prefer insertText (plain text). Clipboard paste of large content makes ChatGPT upload a file.
+    const inserted = document.execCommand("insertText", false, prompt);
+    if (inserted && composerHasPromptText(promptVerifyLength(prompt))) {
       return true;
     }
-    // Single insertText of the entire string (still one shot, not chunked).
-    clearProseMirror(el);
+    el.dispatchEvent(
+      new InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: prompt,
+      })
+    );
     document.execCommand("insertText", false, prompt);
     if (composerHasPromptText(promptVerifyLength(prompt))) {
       return true;
     }
-    console.warn("[Udung] setProseMirrorValue: paste-at-once failed", {
+    console.warn("[Udung] setProseMirrorValue: insertText failed", {
       promptLen: prompt.length,
       composerLen: getComposerPromptText().length,
     });

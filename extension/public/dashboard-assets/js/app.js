@@ -1,16 +1,19 @@
-import { mindungApi, bg, escapeHtml, showFlash, chatGptFramesTabOpen, getMindungBaseUrl } from "./api-client.js";
+import { mindungApi, bg, escapeHtml, showFlash, chatGptFramesReady, getMindungBaseUrl } from "./api-client.js";
 import { mount as mountJobRight } from "./views/jobright.js";
 import { mount as mountResume } from "./views/resume.js";
 import { mount as mountAutobid } from "./views/autobid.js";
-import { mount as mountChatgpt } from "./views/chatgpt.js";
 import { mount as mountSettings } from "./views/settings.js";
 
 const routes = {
   jobright: mountJobRight,
   resume: mountResume,
   autobid: mountAutobid,
-  chatgpt: mountChatgpt,
   settings: mountSettings,
+  // Legacy hash — ChatGPT now lives on Resume
+  chatgpt: () => {
+    location.hash = "#/resume";
+    return () => {};
+  },
 };
 
 let dispose = null;
@@ -22,14 +25,76 @@ function currentRoute() {
 }
 
 function setActiveNav(name) {
+  const navName = name === "chatgpt" ? "resume" : name;
   document.querySelectorAll(".nav a").forEach((a) => {
-    a.classList.toggle("active", a.getAttribute("data-route") === name);
+    a.classList.toggle("active", a.getAttribute("data-route") === navName);
   });
+}
+
+function syncChatGptHost(route) {
+  document.body.dataset.route = route;
+  const show = route === "resume";
+  document.body.classList.toggle("route-resume", show);
+  window.dispatchEvent(
+    new CustomEvent("chatgpt-status", { detail: { framesOpen: true, visible: show } })
+  );
+}
+
+function wireChatGptHost() {
+  const resume = document.getElementById("frameResume");
+  const bidqa = document.getElementById("frameBidqa");
+  const resumePill = document.getElementById("cgResumePill");
+  const bidqaPill = document.getElementById("cgBidqaPill");
+
+  function mark(pill, label, ready) {
+    if (!pill) return;
+    pill.textContent = `${label} · ${ready ? "ready" : "loading"}`;
+    pill.classList.toggle("on", !!ready);
+    pill.classList.toggle("off", !ready);
+  }
+
+  let resumeReady = false;
+  let bidReady = false;
+
+  resume?.addEventListener("load", () => {
+    resumeReady = true;
+    mark(resumePill, "Session A", true);
+  });
+  bidqa?.addEventListener("load", () => {
+    bidReady = true;
+    mark(bidqaPill, "Session B", true);
+  });
+
+  function reloadFrame(which) {
+    if (which === "resume" || which === "both") {
+      resumeReady = false;
+      mark(resumePill, "Session A", false);
+      if (resume) resume.src = `https://chatgpt.com/?herex_slot=resume&_=${Date.now()}`;
+    }
+    if (which === "bidqa" || which === "both") {
+      bidReady = false;
+      mark(bidqaPill, "Session B", false);
+      if (bidqa) bidqa.src = `https://chatgpt.com/?herex_slot=bidqa&_=${Date.now()}`;
+    }
+  }
+
+  document.getElementById("btnReloadResumeFrame")?.addEventListener("click", () => reloadFrame("resume"));
+  document.getElementById("btnReloadBidqaFrame")?.addEventListener("click", () => reloadFrame("bidqa"));
+  document.getElementById("btnReloadBothFrames")?.addEventListener("click", () => reloadFrame("both"));
+
+  // Auto-retry if a frame never loads
+  setTimeout(() => {
+    if (!resumeReady) reloadFrame("resume");
+  }, 20000);
+  setTimeout(() => {
+    if (!bidReady) reloadFrame("bidqa");
+  }, 20000);
 }
 
 function render() {
   const name = currentRoute();
   setActiveNav(name);
+  syncChatGptHost(name);
   if (dispose) {
     dispose();
     dispose = null;
@@ -62,13 +127,13 @@ async function loadHealth() {
 async function loadChatGptChip() {
   const el = document.getElementById("chatgptHealth");
   try {
-    const framesOpen = await chatGptFramesTabOpen();
-    if (framesOpen) {
+    const ready = await chatGptFramesReady();
+    if (ready) {
       el.className = "health ok";
-      el.textContent = "ChatGPT: frames open";
+      el.textContent = "ChatGPT: frames in dashboard";
     } else {
       el.className = "health";
-      el.textContent = "ChatGPT: open frames";
+      el.textContent = "ChatGPT: open dashboard";
     }
   } catch (e) {
     el.className = "health bad";
@@ -81,6 +146,7 @@ window.addEventListener("chatgpt-status", () => {
   loadChatGptChip();
 });
 
+wireChatGptHost();
 if (!location.hash) location.hash = "#/jobright";
 loadHealth();
 loadChatGptChip();
@@ -90,7 +156,6 @@ setInterval(() => {
   loadChatGptChip();
 }, 8000);
 
-// silence unused import warnings in some bundlers
 void escapeHtml;
 void bg;
 void showFlash;
