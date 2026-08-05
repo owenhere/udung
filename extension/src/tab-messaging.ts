@@ -90,9 +90,10 @@ export async function findChatGptTabId(): Promise<number | null> {
 async function sendToFrame(
   tabId: number,
   frameId: number,
-  message: Record<string, unknown>
+  message: Record<string, unknown>,
+  timeoutMs = 120000
 ): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
+  const sendPromise = new Promise<Record<string, unknown>>((resolve, reject) => {
     chrome.tabs.sendMessage(tabId, message, { frameId }, (response) => {
       const err = chrome.runtime.lastError;
       if (err) {
@@ -102,6 +103,23 @@ async function sendToFrame(
       resolve((response || {}) as Record<string, unknown>);
     });
   });
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new Error(
+          `ChatGPT frame did not respond within ${Math.round(timeoutMs / 1000)}s (action=${String(message.action || "?")}). Try Reload A and keep the Resume tab focused.`
+        )
+      );
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([sendPromise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -130,7 +148,13 @@ export async function sendTabMessage<T extends Record<string, unknown>>(
       const url = tab.url ?? "";
       if (isChatGptFramesPageUrl(url)) {
         const frameId = await resolveChatGptFrameId(tabId, slot);
-        return (await sendToFrame(tabId, frameId, message)) as T;
+        const actionTimeout =
+          typeof message.timeoutMs === "number" && message.timeoutMs > 0
+            ? message.timeoutMs + 60_000
+            : message.action === "chatgptSubmitPrompt"
+              ? 660_000
+              : 120_000;
+        return (await sendToFrame(tabId, frameId, message, actionTimeout)) as T;
       }
 
       return (await chrome.tabs.sendMessage(tabId, message)) as T;

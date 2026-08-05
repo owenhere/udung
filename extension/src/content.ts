@@ -697,24 +697,36 @@ function clearProseMirror(el: HTMLElement): void {
   document.execCommand("delete", false);
 }
 
-function setProseMirrorValue(el: HTMLElement, prompt: string): boolean {
+async function setProseMirrorValue(el: HTMLElement, prompt: string): Promise<boolean> {
   try {
     clearProseMirror(el);
-    // Local insertText in the page — fast. Avoid clipboard paste (file upload).
-    const ok = document.execCommand("insertText", false, prompt);
-    if (ok && composerHasPromptText(promptVerifyLength(prompt))) {
-      return true;
+    // Chunk large JSON — a single 30k+ execCommand freezes ProseMirror in iframes
+    // (composer stays empty, SW stuck on "Inserting…" for minutes).
+    const CHUNK = 1200;
+    const insertOnce = (text: string): boolean => {
+      const ok = document.execCommand("insertText", false, text);
+      if (ok) return true;
+      el.dispatchEvent(
+        new InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "insertText",
+          data: text.slice(0, 64),
+        })
+      );
+      return document.execCommand("insertText", false, text);
+    };
+
+    if (prompt.length <= CHUNK) {
+      insertOnce(prompt);
+    } else {
+      for (let i = 0; i < prompt.length; i += CHUNK) {
+        insertOnce(prompt.slice(i, i + CHUNK));
+        // Yield so ChatGPT can paint and the message channel stays alive.
+        await sleep(i > 0 && i % (CHUNK * 5) === 0 ? 40 : 0);
+      }
     }
-    // Some ProseMirror builds need a beforeinput first.
-    el.dispatchEvent(
-      new InputEvent("beforeinput", {
-        bubbles: true,
-        cancelable: true,
-        inputType: "insertText",
-        data: prompt.slice(0, 64),
-      })
-    );
-    document.execCommand("insertText", false, prompt);
+
     if (composerHasPromptText(promptVerifyLength(prompt))) {
       return true;
     }
@@ -1245,13 +1257,39 @@ async function submitPromptAndGetCode(
   delayMsAfterDone = 1200,
   preFilled = false
 ): Promise<string> {
-  const hasInput = await waitUntil(() => Boolean(getPromptInput()) && !isGenerating(), {
-    timeoutMs: Math.min(timeoutMs, 45000),
-    intervalMs: 250,
-  });
+  const emitProgress = (status: string) => {
+    chrome.runtime.sendMessage({ type: "RESUME_CHATGPT_PROGRESS", status }).catch(() => {});
+  };
+
+  emitProgress(`Preparing ChatGPT composer (${prompt.length} chars)…`);
+  // Mid-run ChatGPT often leaves a sticky "generating" UI after a long chat.
+  // Fail fast so the worker can open a new chat (same as Stop → Start) instead of hanging.
+  const readyTimeoutMs = Math.min(timeoutMs, 25000);
+  const readyStarted = Date.now();
+  let lastReadyEmit = 0;
+  const hasInput = await waitUntil(
+    () => {
+      const elapsed = Date.now() - readyStarted;
+      if (elapsed - lastReadyEmit >= 4000) {
+        lastReadyEmit = elapsed;
+        emitProgress(
+          isGenerating()
+            ? `Waiting for ChatGPT to finish previous reply… (${Math.round(elapsed / 1000)}s)`
+            : `Waiting for ChatGPT composer… (${Math.round(elapsed / 1000)}s)`
+        );
+      }
+      return Boolean(getPromptInput()) && !isGenerating();
+    },
+    {
+      timeoutMs: readyTimeoutMs,
+      intervalMs: 250,
+    }
+  );
   if (!hasInput) {
     throw new Error(
-      "Prompt input not found (or ChatGPT still generating). Open chatgpt.com with the composer visible, then reload the herex extension."
+      isGenerating()
+        ? "CHATGPT_STUCK: still generating from a previous turn (long chat). Worker will open a new chat and retry."
+        : "Prompt input not found. Open chatgpt.com with the composer visible, then reload the herex extension."
     );
   }
 
@@ -1267,6 +1305,11 @@ async function submitPromptAndGetCode(
       );
     }
   } else {
+    emitProgress(
+      prompt.length > 8000
+        ? `Inserting large JSON into ChatGPT (${prompt.length} chars, chunked)…`
+        : `Inserting into ChatGPT (${prompt.length} chars)…`
+    );
     let promptSet = false;
     for (let attempt = 0; attempt < 5; attempt++) {
       promptSet = await setPromptValue(prompt);
@@ -1319,6 +1362,7 @@ async function submitPromptAndGetCode(
   const sent = clickSendPrompt();
   if (!sent) throw new Error("Send button not available.");
 
+  emitProgress("Sent to ChatGPT — waiting for reply…");
   await sleep(Math.min(Math.max(delayMsBeforePoll, 0), 800));
 
   const started = await waitUntil(replyStarted, {
@@ -1329,6 +1373,7 @@ async function submitPromptAndGetCode(
     throw new Error("ChatGPT did not start generating a new reply after send.");
   }
 
+  emitProgress("ChatGPT is generating — waiting until finished…");
   const finished = await waitUntil(replyFinished, { timeoutMs, intervalMs: 400 });
   if (!finished) throw new Error("Timed out waiting for response to finish.");
 

@@ -208,8 +208,9 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
 
       try {
         throwIfStopped();
-        if (sinceNewChat === 0 || sinceNewChat >= options.newChatEvery) {
-          emit({ status: "New ChatGPT chat + initial prompt…" });
+
+        const openNewChat = async (reason: string) => {
+          emit({ status: reason });
           const newChat = await raceStop(
             sendTabMessage<{ ok?: boolean; error?: string }>(
               tabId,
@@ -225,30 +226,63 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
           throwIfStopped();
           if (!newChat.ok) throw new Error(newChat.error || "Failed to create new chat");
           sinceNewChat = 0;
+        };
+
+        if (sinceNewChat === 0 || sinceNewChat >= options.newChatEvery) {
+          await openNewChat("New ChatGPT chat + initial prompt…");
         }
 
         // Pretty JSON inserts reliably into ProseMirror (single-line stringify often fails).
         const jsonText = JSON.stringify(next.data, null, 2);
-        emit({ status: `Inserting job JSON (${jsonText.length} chars)…` });
-        const submit = await raceStop(
-          sendTabMessage<{
-            ok?: boolean;
-            code?: string;
-            raw?: string;
-            error?: string;
-          }>(
-            tabId,
-            {
-              action: "chatgptSubmitPrompt",
-              prompt: jsonText,
-              delayMsBeforePoll: options.delayMsBeforePoll,
-              delayMsAfterDone: 800,
-              timeoutMs: 600000,
-            },
-            { slot: "resume" }
-          )
-        );
+
+        const isStickyChatError = (message: string) =>
+          /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response/i.test(
+            message
+          );
+
+        const submitPrompt = async () => {
+          emit({
+            status: `ChatGPT: insert + wait for reply (${jsonText.length} chars)…`,
+          });
+          const onChatProgress = (msg: { type?: string; status?: string }) => {
+            if (msg?.type === "RESUME_CHATGPT_PROGRESS" && typeof msg.status === "string") {
+              emit({ status: msg.status });
+            }
+          };
+          chrome.runtime.onMessage.addListener(onChatProgress as never);
+          try {
+            return await raceStop(
+              sendTabMessage<{
+                ok?: boolean;
+                code?: string;
+                raw?: string;
+                error?: string;
+              }>(
+                tabId,
+                {
+                  action: "chatgptSubmitPrompt",
+                  prompt: jsonText,
+                  delayMsBeforePoll: options.delayMsBeforePoll,
+                  delayMsAfterDone: 800,
+                  timeoutMs: 600000,
+                },
+                { slot: "resume" }
+              )
+            );
+          } finally {
+            chrome.runtime.onMessage.removeListener(onChatProgress as never);
+          }
+        };
+
+        // Stop→Start works on the same large file because Start always opens a fresh chat.
+        // Mid-run sticky generating / frozen composer → same recovery automatically.
+        let submit = await submitPrompt();
         throwIfStopped();
+        if (!submit.ok && isStickyChatError(submit.error || "")) {
+          await openNewChat("ChatGPT stuck mid-chat — new chat + retry same job…");
+          submit = await submitPrompt();
+          throwIfStopped();
+        }
         if (!submit.ok) throw new Error(submit.error || "ChatGPT submit failed");
         const code = String(submit.code || submit.raw || "").trim();
         if (!code) throw new Error("ChatGPT returned empty code");
@@ -334,6 +368,14 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
           resumeProgress.processed += 1;
         }
         const message = err instanceof Error ? err.message : "Resume job failed";
+        // Next job should start in a fresh chat (same recovery as Stop → Start).
+        if (
+          /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response/i.test(
+            message
+          )
+        ) {
+          sinceNewChat = options.newChatEvery;
+        }
         emit({
           status: message,
           failed: resumeProgress?.failed,
