@@ -70,6 +70,10 @@ export async function PUT(
     if (body.useForJobSave !== undefined) {
       setDoc.useForJobSave = body.useForJobSave !== false;
     }
+    if (body.bidPromptConditions !== undefined) {
+      setDoc.bidPromptConditions =
+        typeof body.bidPromptConditions === "string" ? body.bidPromptConditions.trim() : "";
+    }
     const result = await db.collection(collections.profiles).updateOne(
       { _id: oid },
       { $set: setDoc }

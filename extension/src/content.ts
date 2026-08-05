@@ -1289,32 +1289,47 @@ async function submitPromptAndGetCode(
   });
   if (!sendReady) throw new Error("Send button not available after setting prompt.");
 
-  // Must wait for a *new* assistant turn — otherwise a prior reply is treated as this job's answer
-  // (common with low delayBeforePoll, which made resume update Fail while GPT still looked correct).
+  // Prefer a new assistant turn; also accept reply text growth when ChatGPT UI
+  // reuses nodes (common in dashboard iframes) so we don't hang forever.
   const turnsBeforeSend = countAssistantTurns();
   const baselineText = getLastAssistantRawText();
+  const baselineLen = baselineText.length;
+
+  const replyStarted = (): boolean => {
+    if (isGenerating()) return true;
+    if (countAssistantTurns() > turnsBeforeSend) return true;
+    const now = getLastAssistantRawText();
+    return now.length > baselineLen + 40 && now !== baselineText;
+  };
+
+  const replyFinished = (): boolean => {
+    if (isGenerating()) return false;
+    const text = getLastAssistantRawText();
+    if (!hasMeaningfulAssistantResponse(text)) return false;
+    const newTurn = countAssistantTurns() > turnsBeforeSend;
+    const grew = text.length > baselineLen + 20 && text !== baselineText;
+    if (!newTurn && !grew) return false;
+    // Prefer complete JSON when the reply looks like code.
+    if (text.includes("{") && !extractValidJsonString(normalizeAssistantCode(text))) {
+      return false;
+    }
+    return true;
+  };
 
   const sent = clickSendPrompt();
   if (!sent) throw new Error("Send button not available.");
 
   await sleep(Math.min(Math.max(delayMsBeforePoll, 0), 800));
 
-  const started = await waitUntil(
-    () => isGenerating() || countAssistantTurns() > turnsBeforeSend,
-    { timeoutMs: Math.min(timeoutMs, 45000), intervalMs: 250 }
-  );
+  const started = await waitUntil(replyStarted, {
+    timeoutMs: Math.min(timeoutMs, 45000),
+    intervalMs: 250,
+  });
   if (!started) {
     throw new Error("ChatGPT did not start generating a new reply after send.");
   }
 
-  const finished = await waitUntil(
-    () =>
-      !isGenerating() &&
-      countAssistantTurns() > turnsBeforeSend &&
-      hasMeaningfulAssistantResponse(getLastAssistantRawText()) &&
-      getLastAssistantRawText() !== baselineText,
-    { timeoutMs, intervalMs: 400 }
-  );
+  const finished = await waitUntil(replyFinished, { timeoutMs, intervalMs: 400 });
   if (!finished) throw new Error("Timed out waiting for response to finish.");
 
   const raw = await waitForAssistantResponse(

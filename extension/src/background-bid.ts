@@ -6,6 +6,7 @@ import {
   type BidJob,
   type BidPlatform,
 } from "./bid-api";
+import { fetchWithAuth } from "./api";
 import {
   buildBatchQuestionsJsonPrompt,
   createQaJob,
@@ -1274,6 +1275,48 @@ function bidStatusWithPdfLog(base: string, pdfLog?: string): string {
   return pdfLog ? `${base} — ${pdfLog}` : base;
 }
 
+/** Cache profile bid conditions for the current extension SW lifetime / batch. */
+const profileBidPromptCache = new Map<string, string>();
+
+async function fetchProfileBidPromptConditions(profileId: string): Promise<string> {
+  const id = profileId.trim();
+  if (!id) return "";
+  if (profileBidPromptCache.has(id)) return profileBidPromptCache.get(id) || "";
+  try {
+    const res = await fetchWithAuth(`/api/profiles/${encodeURIComponent(id)}`);
+    if (!res.ok) {
+      profileBidPromptCache.set(id, "");
+      return "";
+    }
+    const data = (await res.json()) as { bidPromptConditions?: unknown };
+    const text =
+      typeof data.bidPromptConditions === "string" ? data.bidPromptConditions.trim() : "";
+    profileBidPromptCache.set(id, text);
+    return text;
+  } catch {
+    profileBidPromptCache.set(id, "");
+    return "";
+  }
+}
+
+/**
+ * Per-profile conditions from admin take precedence; batch/global textarea is a fallback
+ * (and is appended if both are set and different).
+ */
+async function resolveBidPromptConditions(
+  job: BidJob,
+  batchConditions?: string
+): Promise<string> {
+  const fromProfile = job.profileId
+    ? await fetchProfileBidPromptConditions(job.profileId)
+    : "";
+  const fromBatch = (batchConditions || "").trim();
+  if (fromProfile && fromBatch && fromProfile !== fromBatch) {
+    return `${fromProfile}\n\n${fromBatch}`;
+  }
+  return fromProfile || fromBatch;
+}
+
 async function applySingleJob(
   job: BidJob,
   options: {
@@ -1515,11 +1558,12 @@ async function applySingleJob(
         ? "Waiting for ChatGPT answers (ensure worker is running)..."
         : "Filling custom answers..."
     );
+    const promptConditions = await resolveBidPromptConditions(job, options.promptConditions);
     const { answers, gptQuestionLabels, meta: resolveMeta } = await resolveBatchQuestionAnswers(
       job,
       scanRes.fields,
       options.useChatGpt,
-      options.promptConditions,
+      promptConditions,
       { greenhouseRemixEmbed, cardTemplates: scanRes.cardTemplates }
     );
 
@@ -1861,6 +1905,7 @@ export async function runSingleBidJob(options: {
   promptConditions?: string;
   onProgress?: (progress: BidBatchProgress) => void;
 }): Promise<BidBatchProgress> {
+  profileBidPromptCache.clear();
   const notify = (patch: Partial<BidBatchProgress> & { status?: string }) => {
     Object.assign(progress, patch);
     options.onProgress?.({ ...progress, results: [...progress.results] });
@@ -1951,6 +1996,7 @@ export async function runBidBatch(options: {
 
   bidRunning = true;
   bidAbort = false;
+  profileBidPromptCache.clear();
 
   const progress: BidBatchProgress = {
     running: true,

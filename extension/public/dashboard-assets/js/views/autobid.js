@@ -32,8 +32,12 @@ export function mount(root) {
       </div>
     </div>
     <div class="field-block">
-      <label class="field" for="promptConditions">Bid prompt conditions</label>
-      <textarea id="promptConditions" placeholder="e.g. Prefer remote; salary flexible…"></textarea>
+      <label class="field" for="promptConditions">Bid prompt conditions (batch override)</label>
+      <textarea id="promptConditions" placeholder="Optional — appended for all jobs. Prefer setting per-profile conditions in Admin → Profile."></textarea>
+      <p class="hint" style="margin-top:6px">
+        Each job uses that profile&apos;s <strong>Bid prompt conditions</strong> from admin.
+        This box is only an extra/global override.
+      </p>
     </div>
     <div class="bar">
       <button type="button" class="primary" id="btnBidStart">Start auto-bid</button>

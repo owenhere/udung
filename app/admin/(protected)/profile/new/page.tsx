@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { JsonEditor } from "@/components/JsonEditor";
+import { ProfileBidPromptConditions } from "@/components/ProfileBidPromptConditions";
 import { ProfileRolesMultiSelect } from "@/components/ProfileRolesMultiSelect";
 import { ProfileUseForJobSaveToggle } from "@/components/ProfileUseForJobSaveToggle";
 
@@ -32,6 +33,7 @@ export default function NewProfilePage() {
   );
   const [roles, setRoles] = useState<string[]>([]);
   const [useForJobSave, setUseForJobSave] = useState(true);
+  const [bidPromptConditions, setBidPromptConditions] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -53,7 +55,12 @@ export default function NewProfilePage() {
       const res = await fetch("/api/profiles/new", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...parsed, roles, useForJobSave }),
+        body: JSON.stringify({
+          ...parsed,
+          roles,
+          useForJobSave,
+          bidPromptConditions,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -96,6 +103,10 @@ export default function NewProfilePage() {
       <ProfileUseForJobSaveToggle
         checked={useForJobSave}
         onChange={setUseForJobSave}
+      />
+      <ProfileBidPromptConditions
+        value={bidPromptConditions}
+        onChange={setBidPromptConditions}
       />
       <ProfileRolesMultiSelect value={roles} onChange={setRoles} />
       <JsonEditor

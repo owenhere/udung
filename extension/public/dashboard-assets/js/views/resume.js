@@ -31,6 +31,7 @@ export function mount(root) {
       <div class="field-block">
         <label class="field" for="delayBeforePoll">Delay before poll (ms)</label>
         <input type="number" id="delayBeforePoll" min="0" step="100" value="2000" style="width:100%" />
+        <p class="hint" style="margin-top:4px">Use ≥2000ms. Very low values often scrape the previous reply.</p>
       </div>
       <div class="field-block">
         <label class="field" for="delayBetweenJobs">Delay between jobs (ms)</label>

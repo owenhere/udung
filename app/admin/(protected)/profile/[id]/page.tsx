@@ -4,6 +4,7 @@ import { Suspense, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { JsonEditor } from "@/components/JsonEditor";
+import { ProfileBidPromptConditions } from "@/components/ProfileBidPromptConditions";
 import { ProfileGmailConnect } from "@/components/ProfileGmailConnect";
 import { ProfileRolesMultiSelect } from "@/components/ProfileRolesMultiSelect";
 import { ProfileUseForJobSaveToggle } from "@/components/ProfileUseForJobSaveToggle";
@@ -13,6 +14,7 @@ interface ProfileDoc {
   profile: Record<string, unknown>;
   roles?: string[];
   useForJobSave?: boolean;
+  bidPromptConditions?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -27,6 +29,8 @@ export default function EditProfilePage() {
   const [originalRoles, setOriginalRoles] = useState<string[]>([]);
   const [useForJobSave, setUseForJobSave] = useState(true);
   const [originalUseForJobSave, setOriginalUseForJobSave] = useState(true);
+  const [bidPromptConditions, setBidPromptConditions] = useState("");
+  const [originalBidPromptConditions, setOriginalBidPromptConditions] = useState("");
   const [locked, setLocked] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -49,6 +53,10 @@ export default function EditProfilePage() {
         const loadedUse = data.useForJobSave !== false;
         setUseForJobSave(loadedUse);
         setOriginalUseForJobSave(loadedUse);
+        const loadedBid =
+          typeof data.bidPromptConditions === "string" ? data.bidPromptConditions : "";
+        setBidPromptConditions(loadedBid);
+        setOriginalBidPromptConditions(loadedBid);
         setLoading(false);
       })
       .catch(() => setLoading(false));
@@ -58,7 +66,9 @@ export default function EditProfilePage() {
     roles.length !== originalRoles.length ||
     roles.some((r) => !originalRoles.includes(r));
   const useChanged = useForJobSave !== originalUseForJobSave;
-  const hasChanges = editedJson !== originalJson || rolesChanged || useChanged;
+  const bidChanged = bidPromptConditions !== originalBidPromptConditions;
+  const hasChanges =
+    editedJson !== originalJson || rolesChanged || useChanged || bidChanged;
 
   const handleSave = async () => {
     if (!id || locked) return;
@@ -79,7 +89,12 @@ export default function EditProfilePage() {
       const res = await fetch(`/api/profiles/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...parsed, roles, useForJobSave }),
+        body: JSON.stringify({
+          ...parsed,
+          roles,
+          useForJobSave,
+          bidPromptConditions,
+        }),
       });
       if (!res.ok) {
         const data = await res.json();
@@ -90,6 +105,7 @@ export default function EditProfilePage() {
       setOriginalJson(editedJson);
       setOriginalRoles(roles);
       setOriginalUseForJobSave(useForJobSave);
+      setOriginalBidPromptConditions(bidPromptConditions);
       setSaving(false);
     } catch {
       setError("Save failed");
@@ -148,6 +164,11 @@ export default function EditProfilePage() {
       <ProfileUseForJobSaveToggle
         checked={useForJobSave}
         onChange={setUseForJobSave}
+        disabled={locked}
+      />
+      <ProfileBidPromptConditions
+        value={bidPromptConditions}
+        onChange={setBidPromptConditions}
         disabled={locked}
       />
       <ProfileRolesMultiSelect value={roles} onChange={setRoles} disabled={locked} />

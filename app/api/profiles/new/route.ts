@@ -19,6 +19,8 @@ export async function POST(request: Request) {
     const now = new Date();
     const roles = normalizeProfileRoles(body.roles);
     const useForJobSave = body.useForJobSave !== false;
+    const bidPromptConditions =
+      typeof body.bidPromptConditions === "string" ? body.bidPromptConditions.trim() : "";
     const doc = {
       profile: body.profile ?? {
         info: { name: "", title: "", location: "", email: "", phone: "", linkedin: "" },
@@ -30,6 +32,7 @@ export async function POST(request: Request) {
       },
       roles,
       useForJobSave,
+      bidPromptConditions,
       createdAt: now,
       updatedAt: now,
     };

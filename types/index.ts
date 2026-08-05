@@ -55,6 +55,11 @@ export interface Profile {
   roles: string[];
   /** When false, skip this profile during JobRight multi-save matching. */
   useForJobSave: boolean;
+  /**
+   * Extra instructions injected into ChatGPT bid/QA prompts for this profile.
+   * Used automatically when auto-bidding jobs whose job JSON has this profileId.
+   */
+  bidPromptConditions?: string;
   createdAt: Date;
   updatedAt: Date;
 }
