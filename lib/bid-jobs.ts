@@ -74,14 +74,17 @@ function resolveDir(envPath: string | undefined, fallback: string): string {
   return path.isAbsolute(dir) ? dir : path.join(process.cwd(), dir);
 }
 
-function getBucketBase(bucket: JobBucket): string {
+export function getBucketBase(bucket: JobBucket): string {
   if (bucket === "auto") {
     return resolveDir(process.env.BID_AUTO_BUCKET_DIR, BID_AUTO_BUCKET_DIR);
   }
   return resolveDir(process.env.BID_MANUAL_BUCKET_DIR, BID_MANUAL_BUCKET_DIR);
 }
 
-/** Job JSON root: data/{auto|manually}/job (or legacy data/job for auto). */
+/** Job JSON root: data/{auto|manually}/job (or legacy data/job for auto).
+ *  Note: manually jobs may also live under data/manually/{profileSlug}/job — use
+ *  getManualProfileJobRoot for the new layout.
+ */
 export function getJobBucketRoot(bucket: JobBucket): string {
   const legacy = LEGACY_JOB_DIR?.trim();
   if (bucket === "auto" && legacy === "data/job") {
@@ -99,9 +102,40 @@ export function getPdfBucketRoot(bucket: JobBucket): string {
   return path.join(getBucketBase(bucket), "pdf");
 }
 
-/** Imported apply links: data/{auto|manually}/links.json */
+/** Imported apply links: data/{auto|manually}/links.json (auto / legacy). */
 export function getBucketLinksPath(bucket: JobBucket): string {
   return path.join(getBucketBase(bucket), "links.json");
+}
+
+/** Safe folder slug for a profile: Name_shortId */
+export function profileFolderSlug(profileName: string, profileId: string): string {
+  const namePart = (profileName || "profile")
+    .replace(/[^a-zA-Z0-9-_]/g, "_")
+    .replace(/_+/g, "_")
+    .slice(0, 60)
+    .replace(/^_|_$/g, "") || "profile";
+  const idPart = (profileId || "").replace(/[^a-zA-Z0-9]/g, "").slice(-8) || "unknown";
+  return `${namePart}_${idPart}`;
+}
+
+/** data/manually/{profileSlug} */
+export function getManualProfileBase(profileSlug: string): string {
+  return path.join(getBucketBase("manually"), profileSlug);
+}
+
+/** data/manually/{profileSlug}/job */
+export function getManualProfileJobRoot(profileSlug: string): string {
+  return path.join(getManualProfileBase(profileSlug), "job");
+}
+
+/** data/manually/{profileSlug}/pdf */
+export function getManualProfilePdfRoot(profileSlug: string): string {
+  return path.join(getManualProfileBase(profileSlug), "pdf");
+}
+
+/** data/manually/{profileSlug}/list.json */
+export function getManualProfileListPath(profileSlug: string): string {
+  return path.join(getManualProfileBase(profileSlug), "list.json");
 }
 
 function getJobRoot(): string {
@@ -175,6 +209,15 @@ export async function runFolderExists(runFolder: string): Promise<boolean> {
 export async function resolveRunFolder(preferred?: string | null): Promise<string | null> {
   const trimmed = preferred?.trim();
   if (trimmed && (await runFolderExists(trimmed))) return trimmed;
+  // Prefer flat automation queue when it has jobs.
+  if (await runFolderExists("queue")) {
+    try {
+      const entries = await fs.readdir(path.join(getJobRoot(), "queue"));
+      if (entries.some((n) => n.endsWith(".json"))) return "queue";
+    } catch {
+      // fall through
+    }
+  }
   return getLatestRunFolder();
 }
 

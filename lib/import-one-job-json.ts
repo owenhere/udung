@@ -1,0 +1,291 @@
+/**
+ * Import a single job JSON file into applications + PDF, then move it out of job-json.
+ * Auto pipeline uses flat queue folders (data/auto/job|pdf/queue).
+ */
+import { promises as fs } from "fs";
+import path from "path";
+import { ObjectId } from "mongodb";
+import { normalizeProfileExperienceFields } from "@/lib/extension-job-json";
+import {
+  classifyJobBucket,
+  getBucketLinksPath,
+  getJobBucketRoot,
+  getManualProfileJobRoot,
+  getManualProfileListPath,
+  getManualProfilePdfRoot,
+  getPdfBucketRoot,
+  profileFolderSlug,
+  type JobBucket,
+} from "@/lib/bid-jobs";
+import { findDuplicateJob } from "@/lib/job-duplicate";
+import { getDb, collections } from "@/lib/db";
+import { compileResumeTemplate, buildResumeTemplateData } from "@/lib/handlebars";
+import type { ResumeData, ResumeTemplateData, AssociatedJob } from "@/types";
+
+const AUTO_QUEUE_FOLDER = "queue";
+
+type LinksData = Record<string, Record<string, string[]>>;
+
+export type ImportOneResult =
+  | {
+      ok: true;
+      company: string;
+      bucket: JobBucket;
+      appId: string;
+      pdfPath: string;
+      destJsonPath: string;
+    }
+  | {
+      ok: false;
+      skipped: true;
+      reason: string;
+      company?: string;
+    };
+
+function safeFilenamePart(s: string, maxLen = 60): string {
+  return (s || "unknown").replace(/[^a-zA-Z0-9-_]/g, "_").slice(0, maxLen) || "unknown";
+}
+
+function wrapInDocument(html: string): string {
+  const style =
+    "<style>html,body{margin:0!important;padding:0!important;background:#fff!important;-webkit-print-color-adjust:exact;print-color-adjust:exact;}</style>";
+  if (html.includes("</head>")) return html.replace("</head>", `${style}</head>`);
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${style}</head><body>${html}</body></html>`;
+}
+
+function experienceStartSortKey(startDate: string | undefined): number {
+  if (!startDate || typeof startDate !== "string") return 0;
+  const s = startDate.trim();
+  const mmYYYY = s.match(/^(\d{1,2})\/(\d{4})$/);
+  if (mmYYYY) return Number(mmYYYY[2]) * 100 + Number(mmYYYY[1]);
+  const yyyyMm = s.match(/^(\d{4})-(\d{1,2})$/);
+  if (yyyyMm) return Number(yyyyMm[1]) * 100 + Number(yyyyMm[2]);
+  const yyyy = s.match(/^(\d{4})$/);
+  if (yyyy) return Number(yyyy[1]) * 100;
+  return 0;
+}
+
+function profileToResumeData(profile: unknown): ResumeData | null {
+  if (!profile || typeof profile !== "object") return null;
+  const p = normalizeProfileExperienceFields(profile as Record<string, unknown>);
+  const info = p.info as Record<string, string> | undefined;
+  if (!info || typeof info !== "object") return null;
+  const experienceRaw = Array.isArray(p.experience) ? [...(p.experience as ResumeData["experience"])] : [];
+  experienceRaw.sort(
+    (a, b) => experienceStartSortKey(b?.startDate) - experienceStartSortKey(a?.startDate)
+  );
+  return {
+    info: {
+      name: String(info.name ?? ""),
+      title: String(info.title ?? ""),
+      location: String(info.location ?? ""),
+      email: String(info.email ?? ""),
+      phone: String(info.phone ?? ""),
+      linkedin: String(info.linkedin ?? ""),
+    },
+    summary: typeof p.summary === "string" ? p.summary : "",
+    skills: Array.isArray(p.skills) ? (p.skills as ResumeData["skills"]) : [],
+    education: Array.isArray(p.education) ? (p.education as ResumeData["education"]) : [],
+    experience: experienceRaw,
+    certifications: Array.isArray(p.certifications)
+      ? (p.certifications as ResumeData["certifications"])
+      : [],
+    projects: Array.isArray(p.projects) ? (p.projects as ResumeData["projects"]) : [],
+  };
+}
+
+async function generatePdf(
+  resume: ResumeData,
+  templateString: string,
+  templateData: ResumeTemplateData
+): Promise<Buffer> {
+  const data = buildResumeTemplateData(templateData);
+  const htmlContent = compileResumeTemplate(templateString, data);
+  const fullHtml = wrapInDocument(htmlContent);
+  const puppeteer = await import("puppeteer");
+  const browser = await puppeteer.default.launch({
+    headless: true,
+    args: ["--no-sandbox", "--disable-setuid-sandbox"],
+  });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(fullHtml, { waitUntil: "load" });
+    const pdfBuffer = await page.pdf({
+      format: "A4",
+      printBackground: true,
+      margin: { top: "12mm", right: "12mm", bottom: "12mm", left: "12mm" },
+    });
+    return Buffer.from(pdfBuffer);
+  } finally {
+    await browser.close();
+  }
+}
+
+async function appendLinksFile(
+  linksPath: string,
+  timestamp: string,
+  profileName: string,
+  link: string
+): Promise<void> {
+  if (!link) return;
+  let linksData: LinksData = {};
+  try {
+    const raw = await fs.readFile(linksPath, "utf8");
+    linksData = JSON.parse(raw) as LinksData;
+    if (typeof linksData !== "object" || linksData === null) linksData = {};
+  } catch {
+    // missing
+  }
+  if (!linksData[timestamp]) linksData[timestamp] = {};
+  if (!linksData[timestamp][profileName]) linksData[timestamp][profileName] = [];
+  if (!linksData[timestamp][profileName].includes(link)) {
+    linksData[timestamp][profileName].push(link);
+  }
+  await fs.mkdir(path.dirname(linksPath), { recursive: true });
+  await fs.writeFile(linksPath, JSON.stringify(linksData, null, 2), "utf8");
+}
+
+export async function importOneJobJson(
+  filePath: string,
+  options?: { useQueueFolder?: boolean }
+): Promise<ImportOneResult> {
+  const useQueue = options?.useQueueFolder !== false;
+  const absPath = path.resolve(filePath);
+  const name = path.basename(absPath);
+
+  let raw: string;
+  let job: Record<string, unknown>;
+  try {
+    raw = await fs.readFile(absPath, "utf8");
+    job = JSON.parse(raw) as Record<string, unknown>;
+  } catch (e) {
+    return { ok: false, skipped: true, reason: `invalid JSON: ${e}` };
+  }
+
+  const company = typeof job.company === "string" ? job.company.trim() : "";
+  const profileIdStr = job.profileId ? String(job.profileId).trim() : "";
+  if (!company || !profileIdStr || !ObjectId.isValid(profileIdStr)) {
+    return { ok: false, skipped: true, reason: "missing company or invalid profileId", company };
+  }
+
+  const resume = profileToResumeData(job.profile);
+  if (!resume) {
+    return { ok: false, skipped: true, reason: "missing or invalid profile", company };
+  }
+
+  const email =
+    typeof resume.info?.email === "string" ? resume.info.email.trim().toLowerCase() : "";
+  const duplicateResult = await findDuplicateJob({
+    company,
+    email: email || undefined,
+    profileId: profileIdStr,
+    excludeFilePaths: [absPath],
+  });
+  if (duplicateResult.duplicate) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: duplicateResult.inDb ? "duplicate in DB" : "duplicate in saved JSON",
+      company,
+    };
+  }
+
+  const db = await getDb();
+  const appsColl = db.collection(collections.applications);
+  const templatesColl = db.collection(collections.templates);
+
+  let defaultTemplateString: string | null = null;
+  const defaultTemplateDoc = await templatesColl.findOne({});
+  if (defaultTemplateDoc) {
+    const doc = defaultTemplateDoc as unknown as { template?: string };
+    if (doc.template) defaultTemplateString = doc.template;
+  }
+  if (!defaultTemplateString) {
+    return { ok: false, skipped: true, reason: "no resume template in DB", company };
+  }
+
+  const jobDoc: AssociatedJob = {
+    company,
+    aboutCompany: typeof job.about === "string" ? job.about.trim() : "",
+    title: typeof job.title === "string" ? job.title.trim() : "",
+    description:
+      typeof job.jd === "string"
+        ? job.jd
+        : typeof job.description === "string"
+          ? job.description
+          : "",
+    link: typeof job.link === "string" ? job.link.trim() : "",
+  };
+
+  const now = new Date();
+  const result = await appsColl.insertOne({
+    associatedProfile: new ObjectId(profileIdStr),
+    associatedJob: jobDoc,
+    resume,
+    coverLetter: "",
+    interestStatement: "",
+    status: "applied" as const,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const profileName = resume.info?.name ? String(resume.info.name) : "profile";
+  const profileSlug = profileFolderSlug(profileName, profileIdStr);
+  const timestampFromFile = name.replace(/^(\d+)_.*\.json$/, "$1");
+  const timestamp =
+    timestampFromFile && /^\d+$/.test(timestampFromFile)
+      ? timestampFromFile
+      : now.getTime().toString();
+  const jobLink = typeof job.link === "string" ? job.link.trim() : "";
+  const bucket = classifyJobBucket(jobLink);
+  const folderName = useQueue ? AUTO_QUEUE_FOLDER : `${now.toISOString().slice(0, 16).replace(/[:T]/g, "-")}`;
+
+  let pdfRunDir: string;
+  let processedJobDir: string;
+  let linksPath: string;
+
+  if (bucket === "auto") {
+    pdfRunDir = path.join(getPdfBucketRoot("auto"), folderName);
+    processedJobDir = path.join(getJobBucketRoot("auto"), folderName);
+    linksPath = getBucketLinksPath("auto");
+  } else {
+    pdfRunDir = path.join(getManualProfilePdfRoot(profileSlug), folderName);
+    processedJobDir = path.join(getManualProfileJobRoot(profileSlug), folderName);
+    linksPath = getManualProfileListPath(profileSlug);
+  }
+  await fs.mkdir(pdfRunDir, { recursive: true });
+  await fs.mkdir(processedJobDir, { recursive: true });
+
+  let templateString = defaultTemplateString;
+  const jobTemplateIdStr = job.templateId ? String(job.templateId).trim() : "";
+  if (jobTemplateIdStr && ObjectId.isValid(jobTemplateIdStr)) {
+    const jobTemplateDoc = await templatesColl.findOne({
+      _id: new ObjectId(jobTemplateIdStr),
+    });
+    if (jobTemplateDoc) {
+      const doc = jobTemplateDoc as unknown as { template?: string };
+      if (doc.template) templateString = doc.template;
+    }
+  }
+
+  const pdfFilename = `${safeFilenamePart(profileName)}-${timestamp}-${safeFilenamePart(company)}.pdf`;
+  const jsonDestName = `${safeFilenamePart(profileName)}-${timestamp}-${safeFilenamePart(company)}.json`;
+  const pdfPath = path.join(pdfRunDir, pdfFilename);
+  const destJsonPath = path.join(processedJobDir, jsonDestName);
+
+  const pdfBuffer = await generatePdf(resume, templateString, resume);
+  await fs.writeFile(pdfPath, pdfBuffer);
+  await fs.rename(absPath, destJsonPath);
+  await appendLinksFile(linksPath, folderName, profileName, jobLink);
+
+  return {
+    ok: true,
+    company,
+    bucket,
+    appId: result.insertedId.toString(),
+    pdfPath,
+    destJsonPath,
+  };
+}
+
+export { AUTO_QUEUE_FOLDER };

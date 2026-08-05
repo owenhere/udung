@@ -14,8 +14,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Resume Generator",
-  description: "Generate tailored resumes and cover letters",
+  title: "herex",
+  description: "herex — JobRight, resume, and auto-bid workflow",
 };
 
 export default function RootLayout({

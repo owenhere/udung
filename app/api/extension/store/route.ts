@@ -1,13 +1,17 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
-import { getDb } from "@/lib/db";
-import { collections } from "@/lib/db";
+import { getDb, collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
 import { promises as fs } from "fs";
 import path from "path";
 import { findDuplicateJob, isLinkedInJobLink } from "@/lib/job-duplicate";
 import { getExtensionStorageDir } from "@/lib/extension-job-json";
+import {
+  detectJobRoles,
+  profilesMatchingJobRoles,
+  type DetectedJobRole,
+} from "@/lib/job-role";
+import { authorizeExtensionOrRunner } from "@/lib/extension-auth";
+
 const GOOGLE_SHEET_ID = process.env.GOOGLE_SHEET_ID;
 /** Path to service account JSON file (e.g. ./keys/sheet-service-account.json) */
 const GOOGLE_APPLICATION_CREDENTIALS = process.env.GOOGLE_APPLICATION_CREDENTIALS;
@@ -22,6 +26,16 @@ function safeFilename(company: string): string {
 
 async function ensureDir(dir: string): Promise<void> {
   await fs.mkdir(dir, { recursive: true });
+}
+
+function emailFromProfileJson(profileJson: unknown): string {
+  if (!profileJson || typeof profileJson !== "object" || Array.isArray(profileJson)) {
+    return "";
+  }
+  const info = (profileJson as { info?: unknown }).info;
+  if (!info || typeof info !== "object" || Array.isArray(info)) return "";
+  const email = (info as { email?: unknown }).email;
+  return typeof email === "string" ? email.trim().toLowerCase() : "";
 }
 
 async function loadServiceAccountFromFile(
@@ -78,10 +92,75 @@ async function appendToGoogleSheet(
   });
 }
 
+async function writeJobJsonFile(params: {
+  payload: Record<string, unknown>;
+  profileId: string;
+  profileJson: unknown;
+  userEmail: string;
+  detectedRoles: DetectedJobRole[];
+  skipGoogleSheet: boolean;
+}): Promise<{ file: string; sheet?: string }> {
+  const storageDir = getStorageDir();
+  await ensureDir(storageDir);
+
+  const company =
+    typeof params.payload.company === "string" ? params.payload.company.trim() : "";
+  const timestamp = Date.now();
+  const slug = safeFilename(company);
+  const profileSuffix = params.profileId.slice(-6);
+  const filename = `${timestamp}_${slug}_${profileSuffix}.json`;
+  const filePath = path.join(storageDir, filename);
+  const storedAt = new Date().toISOString();
+
+  const toWrite: Record<string, unknown> = {
+    ...params.payload,
+    profileId: params.profileId,
+    profile: params.profileJson,
+    detectedRoles: params.detectedRoles,
+    _storedAt: storedAt,
+    _userId: params.userEmail,
+    _profileStatus: "pending_generation",
+    _updatedForJD: false,
+  };
+  delete toWrite.skipGoogleSheet;
+  delete toWrite.matchProfiles;
+
+  await fs.writeFile(filePath, JSON.stringify(toWrite, null, 2), "utf8");
+
+  const results: { file: string; sheet?: string } = { file: filePath };
+  if (
+    !params.skipGoogleSheet &&
+    GOOGLE_SHEET_ID?.trim() &&
+    GOOGLE_APPLICATION_CREDENTIALS?.trim()
+  ) {
+    try {
+      await appendToGoogleSheet(toWrite, storedAt);
+      results.sheet = "appended";
+    } catch (e) {
+      console.warn("Google Sheet append failed:", e);
+    }
+  }
+  return results;
+}
+
+async function loadAccessibleProfiles(userEmail: string, isAdmin: boolean) {
+  const db = await getDb();
+  let filter: { _id?: { $in: ObjectId[] } } = {};
+  if (!isAdmin) {
+    const user = await db.collection(collections.users).findOne({
+      email: userEmail,
+    });
+    const ids = ((user?.accessibleProfiles || []) as ObjectId[]) ?? [];
+    if (!ids.length) return [];
+    filter._id = { $in: ids };
+  }
+  return db.collection(collections.profiles).find(filter).toArray();
+}
+
 export async function POST(request: Request) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    const auth = await authorizeExtensionOrRunner(request);
+    if (!auth) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
@@ -92,9 +171,17 @@ export async function POST(request: Request) {
 
     const payload = body as Record<string, unknown>;
     const skipGoogleSheet = payload.skipGoogleSheet === true;
+    const matchProfiles = payload.matchProfiles === true;
     const company = typeof payload.company === "string" ? payload.company.trim() : "";
     const profileId = typeof payload.profileId === "string" ? payload.profileId.trim() : "";
     const link = typeof payload.link === "string" ? payload.link.trim() : "";
+    const title = typeof payload.title === "string" ? payload.title.trim() : "";
+    const jd =
+      typeof payload.jd === "string"
+        ? payload.jd.trim()
+        : typeof payload.description === "string"
+          ? payload.description.trim()
+          : "";
 
     if (!company) {
       return NextResponse.json({ error: "Company is required" }, { status: 400 });
@@ -105,7 +192,275 @@ export async function POST(request: Request) {
         { status: 422 }
       );
     }
-    if (!profileId || !ObjectId.isValid(profileId)) {
+
+    const isAdmin = auth.isAdmin;
+    const userEmail = auth.email;
+
+    // ── Selected-profile role match (JobRight bulk with profile picker) ────
+    if (matchProfiles && profileId) {
+      if (!ObjectId.isValid(profileId)) {
+        return NextResponse.json(
+          { error: "A valid profile must be selected before storing a job." },
+          { status: 400 }
+        );
+      }
+
+      const detectedRoles = detectJobRoles({ title, jd });
+      if (detectedRoles.length === 0) {
+        return NextResponse.json(
+          {
+            skipped: true,
+            reason: "unclassified_role",
+            detectedRoles: [],
+            error: "Could not detect a job role from title/JD; skipped.",
+          },
+          { status: 422 }
+        );
+      }
+
+      const db = await getDb();
+      const profileDoc = await db
+        .collection(collections.profiles)
+        .findOne({ _id: new ObjectId(profileId) });
+      if (!profileDoc) {
+        return NextResponse.json(
+          {
+            error:
+              "Selected profile could not be loaded. Please reselect a valid profile and try again.",
+          },
+          { status: 400 }
+        );
+      }
+
+      const profileForMatch = {
+        _id: profileDoc._id as ObjectId,
+        roles: (profileDoc as { roles?: unknown }).roles,
+        useForJobSave: (profileDoc as { useForJobSave?: unknown }).useForJobSave,
+        profile: (profileDoc as { profile?: unknown }).profile,
+      };
+
+      const matched = profilesMatchingJobRoles([profileForMatch], detectedRoles);
+      if (matched.length === 0) {
+        return NextResponse.json(
+          {
+            skipped: true,
+            reason: "no_matching_profiles",
+            detectedRoles,
+            profileId,
+            error: `Job role(s) [${detectedRoles.join(", ")}] do not match the selected profile.`,
+          },
+          { status: 422 }
+        );
+      }
+
+      const profileJson = profileForMatch.profile;
+      if (!profileJson) {
+        return NextResponse.json(
+          {
+            error:
+              "Selected profile could not be loaded. Please reselect a valid profile and try again.",
+          },
+          { status: 400 }
+        );
+      }
+
+      const profileEmail = emailFromProfileJson(profileJson);
+      if (!profileEmail) {
+        return NextResponse.json(
+          {
+            skipped: true,
+            reason: "no_savable_profiles",
+            detectedRoles,
+            error:
+              "Selected profile has no email. Add an email to the profile before storing a job.",
+          },
+          { status: 422 }
+        );
+      }
+
+      let duplicateResult;
+      try {
+        duplicateResult = await findDuplicateJob({ company, email: profileEmail });
+      } catch (err) {
+        console.error("Duplicate check failed:", err);
+        return NextResponse.json(
+          {
+            error:
+              "Could not verify whether this job already exists. Please try again.",
+          },
+          { status: 503 }
+        );
+      }
+
+      if (duplicateResult.duplicate) {
+        return NextResponse.json(
+          {
+            ok: false,
+            duplicate: true,
+            detectedRoles,
+            profileId,
+            email: profileEmail,
+            inDb: duplicateResult.inDb,
+            inFiles: duplicateResult.inFiles,
+            error: `A job for "${company}" with email ${profileEmail} already exists within the grace window.`,
+          },
+          { status: 409 }
+        );
+      }
+
+      const written = await writeJobJsonFile({
+        payload,
+        profileId,
+        profileJson,
+        userEmail,
+        detectedRoles,
+        skipGoogleSheet,
+      });
+
+      return NextResponse.json({
+        ok: true,
+        matchProfiles: true,
+        profileId,
+        detectedRoles,
+        file: written.file,
+        saved: [{ profileId, file: written.file, email: profileEmail }],
+        savedCount: 1,
+      });
+    }
+
+    // ── Multi-profile match mode (no profileId) ───────────────────────────
+    if (matchProfiles || !profileId) {
+      const detectedRoles = detectJobRoles({ title, jd });
+      if (detectedRoles.length === 0) {
+        return NextResponse.json(
+          {
+            skipped: true,
+            reason: "unclassified_role",
+            detectedRoles: [],
+            error: "Could not detect a job role from title/JD; skipped.",
+          },
+          { status: 422 }
+        );
+      }
+
+      const allProfiles = await loadAccessibleProfiles(userEmail, isAdmin);
+      const matched = profilesMatchingJobRoles(
+        allProfiles.map((p) => ({
+          _id: p._id as ObjectId,
+          roles: (p as { roles?: unknown }).roles,
+          useForJobSave: (p as { useForJobSave?: unknown }).useForJobSave,
+          profile: (p as { profile?: unknown }).profile,
+        })),
+        detectedRoles
+      );
+
+      if (matched.length === 0) {
+        return NextResponse.json(
+          {
+            skipped: true,
+            reason: "no_matching_profiles",
+            detectedRoles,
+            error: `No profiles tagged for role(s): ${detectedRoles.join(", ")}.`,
+          },
+          { status: 422 }
+        );
+      }
+
+      const saved: { profileId: string; file: string; email: string }[] = [];
+      const skippedDuplicates: {
+        profileId: string;
+        email: string;
+        inDb: boolean;
+        inFiles: boolean;
+      }[] = [];
+      const skippedNoEmail: string[] = [];
+
+      for (const match of matched) {
+        const pid = match._id.toString();
+        const profileJson = match.profile;
+        const profileEmail = emailFromProfileJson(profileJson);
+        if (!profileEmail) {
+          skippedNoEmail.push(pid);
+          continue;
+        }
+
+        let duplicateResult;
+        try {
+          duplicateResult = await findDuplicateJob({ company, email: profileEmail });
+        } catch (err) {
+          console.error("Duplicate check failed:", err);
+          return NextResponse.json(
+            {
+              error:
+                "Could not verify whether this job already exists. Please try again.",
+            },
+            { status: 503 }
+          );
+        }
+
+        if (duplicateResult.duplicate) {
+          skippedDuplicates.push({
+            profileId: pid,
+            email: profileEmail,
+            inDb: duplicateResult.inDb,
+            inFiles: duplicateResult.inFiles,
+          });
+          continue;
+        }
+
+        const written = await writeJobJsonFile({
+          payload,
+          profileId: pid,
+          profileJson,
+          userEmail,
+          detectedRoles,
+          skipGoogleSheet,
+        });
+        saved.push({ profileId: pid, file: written.file, email: profileEmail });
+      }
+
+      if (saved.length === 0 && skippedDuplicates.length > 0) {
+        return NextResponse.json(
+          {
+            ok: false,
+            duplicate: true,
+            detectedRoles,
+            saved: [],
+            skippedDuplicates,
+            skippedNoEmail,
+            error: `All matching profiles already have "${company}" within the grace window.`,
+          },
+          { status: 409 }
+        );
+      }
+
+      if (saved.length === 0) {
+        return NextResponse.json(
+          {
+            skipped: true,
+            reason: "no_savable_profiles",
+            detectedRoles,
+            skippedDuplicates,
+            skippedNoEmail,
+            error: "Matching profiles found but none could be saved (missing email?).",
+          },
+          { status: 422 }
+        );
+      }
+
+      return NextResponse.json({
+        ok: true,
+        matchProfiles: true,
+        detectedRoles,
+        saved,
+        skippedDuplicates,
+        skippedNoEmail,
+        savedCount: saved.length,
+      });
+    }
+
+    // ── Legacy single-profile mode ────────────────────────────────────────
+    if (!ObjectId.isValid(profileId)) {
       return NextResponse.json(
         { error: "A valid profile must be selected before storing a job." },
         { status: 400 }
@@ -118,22 +473,20 @@ export async function POST(request: Request) {
       profileJson = inlineProfile;
     }
 
-    if (profileId && ObjectId.isValid(profileId)) {
-      try {
-        const db = await getDb();
-        const profileDoc = await db
-          .collection(collections.profiles)
-          .findOne({ _id: new ObjectId(profileId) });
-        if (profileDoc) {
-          const doc = profileDoc as unknown as { profile?: unknown };
-          if (doc.profile) profileJson = doc.profile;
-        }
-      } catch {
-        // leave profileJson null
+    try {
+      const db = await getDb();
+      const profileDoc = await db
+        .collection(collections.profiles)
+        .findOne({ _id: new ObjectId(profileId) });
+      if (profileDoc) {
+        const doc = profileDoc as unknown as { profile?: unknown };
+        if (doc.profile) profileJson = doc.profile;
       }
+    } catch {
+      // leave profileJson null
     }
 
-    if (profileId && !profileJson) {
+    if (!profileJson) {
       return NextResponse.json(
         {
           error:
@@ -143,19 +496,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const storageDir = getStorageDir();
-    await ensureDir(storageDir);
-
-    const profileEmail = (() => {
-      if (!profileJson || typeof profileJson !== "object" || Array.isArray(profileJson)) {
-        return "";
-      }
-      const info = (profileJson as { info?: unknown }).info;
-      if (!info || typeof info !== "object" || Array.isArray(info)) return "";
-      const email = (info as { email?: unknown }).email;
-      return typeof email === "string" ? email.trim().toLowerCase() : "";
-    })();
-
+    const profileEmail = emailFromProfileJson(profileJson);
     if (!profileEmail) {
       return NextResponse.json(
         {
@@ -178,11 +519,12 @@ export async function POST(request: Request) {
     }
 
     if (duplicateResult.duplicate) {
-      const where = duplicateResult.inDb && duplicateResult.inFiles
-        ? "the database and saved job JSON files"
-        : duplicateResult.inDb
-        ? "the database"
-        : "saved job JSON files";
+      const where =
+        duplicateResult.inDb && duplicateResult.inFiles
+          ? "the database and saved job JSON files"
+          : duplicateResult.inDb
+            ? "the database"
+            : "saved job JSON files";
       return NextResponse.json(
         {
           error: `A job for "${company}" with email ${profileEmail} already exists in ${where}.`,
@@ -195,53 +537,21 @@ export async function POST(request: Request) {
       );
     }
 
-    const timestamp = Date.now();
-    const slug = safeFilename(company);
-    const filename = `${timestamp}_${slug}.json`;
-    const filePath = path.join(storageDir, filename);
-    const storedAt = new Date().toISOString();
-    
-    // Always queue new items for generation so "Start auto" picks them up consistently.
-    const initialStatus = "pending_generation";
-    
-    const toWrite: Record<string, unknown> = {
-      ...payload,
-      profile: profileJson,
-      _storedAt: storedAt,
-      _userId: session.user.email,
-      _profileStatus: initialStatus,
-      _updatedForJD: false,
-    };
-    delete toWrite.skipGoogleSheet;
-    await fs.writeFile(filePath, JSON.stringify(toWrite, null, 2), "utf8");
-
-    const results: { file?: string; sheet?: string } = {
-      file: filePath,
-    };
-    if (
-      !skipGoogleSheet &&
-      GOOGLE_SHEET_ID?.trim() &&
-      GOOGLE_APPLICATION_CREDENTIALS?.trim()
-    ) {
-      try {
-        await appendToGoogleSheet(toWrite, storedAt);
-        results.sheet = "appended";
-      } catch (e) {
-        return NextResponse.json(
-          {
-            error: "Stored to file but Google Sheet failed",
-            file: filePath,
-            sheetError: e instanceof Error ? e.message : "Unknown error",
-          },
-          { status: 500 }
-        );
-      }
-    }
+    const detectedRoles = detectJobRoles({ title, jd });
+    const written = await writeJobJsonFile({
+      payload,
+      profileId,
+      profileJson,
+      userEmail,
+      detectedRoles,
+      skipGoogleSheet,
+    });
 
     return NextResponse.json({
       ok: true,
-      file: filePath,
-      ...results,
+      file: written.file,
+      sheet: written.sheet,
+      detectedRoles,
     });
   } catch (e) {
     console.error("Extension store failed:", e);

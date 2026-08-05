@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
+import { normalizeProfileRoles } from "@/lib/job-role";
 
 export async function GET(
   _request: Request,
@@ -59,9 +60,19 @@ export async function PUT(
     const body = await request.json();
     const db = await getDb();
     const now = new Date();
+    const setDoc: Record<string, unknown> = {
+      profile: body.profile,
+      updatedAt: now,
+    };
+    if (body.roles !== undefined) {
+      setDoc.roles = normalizeProfileRoles(body.roles);
+    }
+    if (body.useForJobSave !== undefined) {
+      setDoc.useForJobSave = body.useForJobSave !== false;
+    }
     const result = await db.collection(collections.profiles).updateOne(
       { _id: oid },
-      { $set: { profile: body.profile, updatedAt: now } }
+      { $set: setDoc }
     );
     if (result.matchedCount === 0) {
       return NextResponse.json({ error: "Profile not found" }, { status: 404 });

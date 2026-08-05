@@ -749,8 +749,8 @@ export default function App() {
   };
 
   const sendMessageToTab = useCallback(async (tabId: number, message: unknown) => {
-    const response = await chrome.tabs.sendMessage(tabId, message);
-    return response as Record<string, unknown>;
+    const { sendTabMessage } = await import("../tab-messaging");
+    return sendTabMessage(tabId, message as Record<string, unknown>, { slot: "resume" });
   }, []);
 
   const buildNextPathWithExclusions = useCallback((basePath: string, excludedStoredAt: Set<string>) => {
@@ -760,6 +760,9 @@ export default function App() {
   }, []);
 
   const getChatGptTab = useCallback(async (): Promise<chrome.tabs.Tab | null> => {
+    const framesUrl = chrome.runtime.getURL("chatgpt.html");
+    const frameTabs = await chrome.tabs.query({ url: `${framesUrl}*` });
+    if (frameTabs[0]) return frameTabs[0];
     const tabs = await chrome.tabs.query({});
     const match = tabs.find((t) => {
       const url = t.url ?? "";
@@ -769,7 +772,8 @@ export default function App() {
   }, []);
 
   const openChatGptTab = useCallback(async () => {
-    const tab = await chrome.tabs.create({ url: "https://chatgpt.com/" });
+    const { openOrFocusChatGptFramesPage } = await import("../chatgpt-frames-api");
+    const tab = await openOrFocusChatGptFramesPage();
     if (tab.id != null) setAutoChatTabId(tab.id);
   }, []);
 
@@ -789,7 +793,7 @@ export default function App() {
     autoRunningRef.current = true;
     setAutoRunning(true);
     setAutoLastError("");
-    setAutoStatus("Finding chatgpt.com tab...");
+    setAutoStatus("Opening ChatGPT frames...");
 
     const nextPath = autoNextPath.trim();
     const updatePath = autoUpdatePath.trim();
@@ -806,35 +810,28 @@ export default function App() {
     };
 
     try {
+      const { ensureChatGptTabReady } = await import("../tab-messaging");
       let tab = await getChatGptTab();
       if (!tab?.id) {
-        setAutoStatus("Opening chatgpt.com...");
-        tab = await chrome.tabs.create({ url: "https://chatgpt.com/" });
-        await sleepMs(3000);
+        setAutoStatus("Opening ChatGPT frames page...");
+        await openChatGptTab();
+        tab = await getChatGptTab();
+        await sleepMs(2500);
       }
       if (!tab?.id) {
-        throw new Error("Unable to open chatgpt.com tab.");
+        throw new Error("Unable to open ChatGPT frames page.");
       }
 
       setAutoChatTabId(tab.id);
-      setAutoStatus("Checking content script...");
-      let ping: { ok: boolean; isChatGpt?: boolean; error?: string };
-      try {
-        ping = (await sendMessageToTab(tab.id, {
-          action: "chatgptPing",
-        })) as { ok: boolean; isChatGpt?: boolean; error?: string };
-      } catch {
-        setAutoStatus("Injecting content script...");
-        await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          files: ["content.js"],
-        });
-        ping = (await sendMessageToTab(tab.id, {
-          action: "chatgptPing",
-        })) as { ok: boolean; isChatGpt?: boolean; error?: string };
-      }
+      setAutoStatus("Waiting for Session A frame...");
+      await ensureChatGptTabReady(tab.id, "resume");
+      const ping = (await sendMessageToTab(tab.id, {
+        action: "chatgptPing",
+      })) as { ok: boolean; isChatGpt?: boolean; error?: string };
       if (!ping?.ok || !ping.isChatGpt) {
-        throw new Error(ping?.error || "Content script is not available on chatgpt.com tab.");
+        throw new Error(
+          ping?.error || "Session A frame not ready. Log into ChatGPT in the frames page."
+        );
       }
 
       while (true) {
@@ -942,6 +939,7 @@ export default function App() {
     autoUpdatePath,
     buildNextPathWithExclusions,
     getChatGptTab,
+    openChatGptTab,
     sendMessageToTab,
   ]);
 
@@ -960,7 +958,7 @@ export default function App() {
     autoUpdateRunningRef.current = true;
     setAutoUpdateRunning(true);
     setAutoUpdateLastError("");
-    setAutoUpdateStatus("Finding chatgpt.com tab...");
+    setAutoUpdateStatus("Opening ChatGPT frames...");
 
     const nextPath = autoUpdateNextPath.trim();
     const applyPath = autoUpdateApplyPath.trim();
@@ -977,35 +975,28 @@ export default function App() {
     };
 
     try {
+      const { ensureChatGptTabReady } = await import("../tab-messaging");
       let tab = await getChatGptTab();
       if (!tab?.id) {
-        setAutoUpdateStatus("Opening chatgpt.com...");
-        tab = await chrome.tabs.create({ url: "https://chatgpt.com/" });
-        await sleepMs(3000);
+        setAutoUpdateStatus("Opening ChatGPT frames page...");
+        await openChatGptTab();
+        tab = await getChatGptTab();
+        await sleepMs(2500);
       }
       if (!tab?.id) {
-        throw new Error("Unable to open chatgpt.com tab.");
+        throw new Error("Unable to open ChatGPT frames page.");
       }
 
       setAutoUpdateChatTabId(tab.id);
-      setAutoUpdateStatus("Checking content script...");
-      let ping: { ok: boolean; isChatGpt?: boolean; error?: string };
-      try {
-        ping = (await sendMessageToTab(tab.id, {
-          action: "chatgptPing",
-        })) as { ok: boolean; isChatGpt?: boolean; error?: string };
-      } catch {
-        setAutoUpdateStatus("Injecting content script...");
-        await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          files: ["content.js"],
-        });
-        ping = (await sendMessageToTab(tab.id, {
-          action: "chatgptPing",
-        })) as { ok: boolean; isChatGpt?: boolean; error?: string };
-      }
+      setAutoUpdateStatus("Waiting for Session A frame...");
+      await ensureChatGptTabReady(tab.id, "resume");
+      const ping = (await sendMessageToTab(tab.id, {
+        action: "chatgptPing",
+      })) as { ok: boolean; isChatGpt?: boolean; error?: string };
       if (!ping?.ok || !ping.isChatGpt) {
-        throw new Error(ping?.error || "Content script is not available on chatgpt.com tab.");
+        throw new Error(
+          ping?.error || "Session A frame not ready. Log into ChatGPT in the frames page."
+        );
       }
 
       while (true) {
@@ -1112,16 +1103,15 @@ export default function App() {
     autoUpdateApplyPath,
     buildNextPathWithExclusions,
     getChatGptTab,
+    openChatGptTab,
     sendMessageToTab,
   ]);
 
   const handleBulkExtraction = useCallback(async () => {
     if (!profileId) {
-      window.alert("Please select a profile before saving jobs.");
-      setError("Please select a profile first");
+      setError("Select a profile before bulk save.");
       return;
     }
-    
     const jobCount = Math.max(1, Math.min(100, Number.parseInt(bulkJobCount, 10) || 10));
     const delayBetweenJobsMs = Math.max(
       0,
@@ -1130,7 +1120,7 @@ export default function App() {
     
     setBulkRunning(true);
     setBulkPhase("starting");
-    setBulkStatus("Starting bulk save...");
+    setBulkStatus("Starting bulk save (role must match selected profile)...");
     setBulkTotal(jobCount);
     setBulkProcessed(0);
     setBulkSuccess(0);
@@ -1433,7 +1423,7 @@ export default function App() {
   if (!baseUrl || !loggedIn) {
     return (
       <div>
-        <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>Resume Generate</h2>
+        <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>herex</h2>
         <label>App URL</label>
         <input
           type="url"
@@ -1464,8 +1454,19 @@ export default function App() {
 
   return (
     <div>
-      <h2 style={{ margin: "0 0 6px", fontSize: "13px" }}>Resume Generate</h2>
+      <h2 style={{ margin: "0 0 6px", fontSize: "13px" }}>herex</h2>
       <p style={{ margin: "0 0 8px", fontSize: "11px", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+        <button
+          type="button"
+          className="link-style"
+          onClick={() => {
+            const url = chrome.runtime.getURL("dashboard.html");
+            chrome.tabs.create({ url });
+          }}
+        >
+          Open herex dashboard
+        </button>
+        <span style={{ color: "#71717a" }}>·</span>
         <button type="button" className="link-style" onClick={clearForm}>
           Clear form
         </button>
@@ -1596,7 +1597,10 @@ export default function App() {
           🚀 Bulk Job Extraction (JobRight)
         </summary>
         <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
-          Searches JobRight until your target number of non-duplicate jobs are saved. Skips LinkedIn jobs. Every job visited is marked &quot;Already Applied&quot; on JobRight so it won&apos;t appear in the next search.
+          Uses the profile selected above. Detects each job&apos;s role; saves JSON only when
+          it matches that profile. Keeps searching until the target number of jobs are
+          actually saved. Skips LinkedIn / mismatches / duplicates. Marks &quot;Already
+          Applied&quot; after each visit.
         </p>
         <div style={{ marginBottom: "6px" }}>
           <label>Number of jobs to save (1-100)</label>
@@ -1629,7 +1633,7 @@ export default function App() {
           type="button"
           className="btn-primary"
           onClick={handleBulkExtraction}
-          disabled={bulkRunning}
+          disabled={bulkRunning || !profileId}
           style={{ width: "100%", marginBottom: "6px" }}
         >
           {bulkRunning ? "Saving..." : `Save ${bulkJobCount || "10"} Jobs`}
@@ -1731,7 +1735,7 @@ export default function App() {
         </p>
         {extensionRole === "chatgpt_worker" && (
           <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#b45309" }}>
-            GPT browser: open chatgpt.com, log in, refresh the page once after reloading the extension, then Start ChatGPT worker.
+            GPT browser: open <strong>ChatGPT frames</strong> from the side panel, log in inside Session B, then Start ChatGPT worker.
           </p>
         )}
         <div style={{ marginBottom: "6px" }}>
@@ -1950,7 +1954,7 @@ export default function App() {
         </div>
         {!loggedIn && (
           <p style={{ margin: "0 0 6px", fontSize: "11px", color: "#b91c1c" }}>
-            Log in to Udung (Base URL) to enable apply buttons.
+            Log in to herex (Base URL) to enable apply buttons.
           </p>
         )}
         {loggedIn && bidPreviewJobs.length === 0 && (
@@ -2048,7 +2052,7 @@ export default function App() {
         </div>
         <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
           <button type="button" className="btn-secondary" onClick={openChatGptTab} style={{ flex: 1 }}>
-            Open chatgpt.com
+            Open ChatGPT frames
           </button>
           <button
             type="button"
@@ -2146,7 +2150,7 @@ export default function App() {
         </div>
         <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
           <button type="button" className="btn-secondary" onClick={openChatGptTab} style={{ flex: 1 }}>
-            Open chatgpt.com
+            Open ChatGPT frames
           </button>
           <button
             type="button"

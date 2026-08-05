@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>herex</title>
+  <link rel="stylesheet" href="./dashboard-assets/css/dashboard.css" />
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        herex
+        <span>JobRight · Resume · Auto-bid</span>
+      </div>
+      <nav class="nav">
+        <a href="#/jobright" data-route="jobright">JobRight</a>
+        <a href="#/resume" data-route="resume">Resume</a>
+        <a href="#/autobid" data-route="autobid">Auto-bid</a>
+        <a href="#/chatgpt" data-route="chatgpt">ChatGPT</a>
+        <a href="#/settings" data-route="settings">Settings</a>
+      </nav>
+      <div style="padding:12px 14px;margin-top:auto;border-top:1px solid var(--border);font-size:0.72rem;color:var(--muted);line-height:1.4">
+        Stand-alone extension. Talks to Mindung + your Chrome tabs. No jobright-runner.
+      </div>
+    </aside>
+    <div class="main">
+      <header class="topbar">
+        <div class="chips">
+          <span class="health" id="health">Checking…</span>
+          <span class="health" id="chatgptHealth">ChatGPT: …</span>
+        </div>
+      </header>
+      <div class="content">
+        <p class="err" id="flash-error" hidden></p>
+        <p class="ok-msg" id="flash-ok" hidden></p>
+        <main id="app"></main>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="./dashboard-assets/js/app.js"></script>
+</body>
+</html>

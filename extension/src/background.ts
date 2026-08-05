@@ -2,17 +2,54 @@ import { runQaWorkerLoop, stopQaWorker, isQaWorkerRunning } from "./background-q
 import { isBidBatchRunning, runBidBatch, runSingleBidJob, stopBidBatch } from "./background-bid";
 import { fetchGreenhouseVerificationCode } from "./bid-api";
 import { clickRecaptchaAnchorCheckbox } from "./tab-messaging";
+import {
+  getBidDashboardStatus,
+  getJobRightStatus,
+  getResumeStatus,
+  noteBidProgress,
+  runResumeWorker,
+  startDashboardBid,
+  startJobRightRun,
+  stopDashboardBid,
+  stopJobRightRun,
+  stopResumeWorker,
+  isResumeWorkerRunning,
+} from "./dashboard-workers";
 
 function openSidePanel(windowId: number) {
   chrome.sidePanel.open({ windowId }).catch(() => {});
 }
 
+function openWorkflowDashboard() {
+  const url = chrome.runtime.getURL("dashboard.html");
+  chrome.tabs.query({ url: `${url}*` }, (tabs) => {
+    if (tabs[0]?.id != null) {
+      chrome.tabs.update(tabs[0].id, { active: true });
+      if (tabs[0].windowId != null) {
+        chrome.windows.update(tabs[0].windowId, { focused: true });
+      }
+      return;
+    }
+    chrome.tabs.create({ url, active: true });
+  });
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.sidePanel.setOptions({ enabled: true, path: "sidepanel.html" }).catch(() => {});
-  chrome.contextMenus.create({
-    id: "openSidePanel",
-    title: "Open Resume Generate",
-    contexts: ["all"],
+  chrome.sidePanel
+    .setPanelBehavior({ openPanelOnActionClick: false })
+    .catch(() => {});
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "openSidePanel",
+      title: "Open herex side panel",
+      contexts: ["all"],
+    });
+    chrome.contextMenus.create({
+      id: "openWorkflowDashboard",
+      title: "Open herex dashboard",
+      contexts: ["all"],
+    });
   });
 });
 
@@ -20,17 +57,19 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === "openSidePanel" && tab?.windowId != null) {
     openSidePanel(tab.windowId);
   }
-});
-
-chrome.action.onClicked.addListener((tab) => {
-  if (tab?.windowId != null) {
-    openSidePanel(tab.windowId);
-  } else {
-    chrome.windows.getCurrent((win) => {
-      if (win?.id != null) openSidePanel(win.id);
-    });
+  if (info.menuItemId === "openWorkflowDashboard") {
+    openWorkflowDashboard();
   }
 });
+
+chrome.action.onClicked.addListener(() => {
+  openWorkflowDashboard();
+});
+
+chrome.sidePanel
+  .setPanelBehavior({ openPanelOnActionClick: false })
+  .catch(() => {});
+chrome.sidePanel.setOptions({ enabled: true, path: "sidepanel.html" }).catch(() => {});
 
 function getVisibleSelectionText(): string {
   const sel = window.getSelection();
@@ -165,6 +204,111 @@ function isLinkedInJob(applicationUrl: string, jobPageUrl: string): boolean {
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg.action === "keepChatGptFramesActive") {
+    void (async () => {
+      try {
+        const { findChatGptFramesTabId } = await import("./tab-messaging");
+        const { pulseChatGptDebugger, ensureChatGptDebuggerForSlot } = await import(
+          "./chatgpt-debugger"
+        );
+        let tabId = await findChatGptFramesTabId();
+        if (tabId == null && _sender.tab?.id != null) {
+          tabId = _sender.tab.id;
+        }
+        if (tabId != null) {
+          await ensureChatGptDebuggerForSlot(tabId, "resume");
+          await pulseChatGptDebugger(tabId);
+        }
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.type === "BID_PROGRESS" && msg.progress) {
+    noteBidProgress(msg.progress as Record<string, unknown>);
+  }
+
+  if (msg.action === "jobRightStatus") {
+    sendResponse({ ok: true, ...getJobRightStatus() });
+    return false;
+  }
+  if (msg.action === "startJobRightRun") {
+    const jobs = Array.isArray(msg.jobs) ? msg.jobs : [];
+    startJobRightRun(jobs).catch(() => {});
+    sendResponse({ ok: true, started: true });
+    return false;
+  }
+  if (msg.action === "stopJobRightRun") {
+    stopJobRightRun();
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.action === "resumeStatus") {
+    sendResponse({ ok: true, ...getResumeStatus() });
+    return false;
+  }
+  if (msg.action === "startResumeWorker") {
+    if (isResumeWorkerRunning()) {
+      sendResponse({ ok: false, error: "Resume worker already running" });
+      return false;
+    }
+    const mode = msg.mode === "update" ? "update" : "generate";
+    const initialPrompt = typeof msg.initialPrompt === "string" ? msg.initialPrompt.trim() : "";
+    if (!initialPrompt) {
+      sendResponse({ ok: false, error: "initialPrompt required" });
+      return false;
+    }
+    runResumeWorker({
+      mode,
+      initialPrompt,
+      newChatEvery: Math.max(1, Number(msg.newChatEvery) || 10),
+      delayMsBeforePoll: Math.max(0, Number(msg.delayMsBeforePoll) || 2000),
+      delayMsBetweenJobs: Math.max(0, Number(msg.delayMsBetweenJobs) || 1200),
+    }).catch(() => {});
+    sendResponse({ ok: true, started: true });
+    return false;
+  }
+  if (msg.action === "stopResumeWorker") {
+    stopResumeWorker();
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.action === "bidDashboardStatus") {
+    sendResponse({ ok: true, ...getBidDashboardStatus() });
+    return false;
+  }
+  if (msg.action === "startDashboardBid") {
+    startDashboardBid({
+      runFolder: typeof msg.runFolder === "string" ? msg.runFolder : "queue",
+      limit: Number(msg.limit) || 5,
+      autoSubmit: msg.autoSubmit === true,
+      useChatGpt: msg.useChatGpt !== false,
+      promptConditions:
+        typeof msg.promptConditions === "string" ? msg.promptConditions : undefined,
+    }).catch(() => {});
+    sendResponse({ ok: true, started: true });
+    return false;
+  }
+  if (msg.action === "stopDashboardBid") {
+    stopDashboardBid();
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.action === "ensureDriveBridge") {
+    // No-op: runner bridge removed; extension is stand-alone.
+    sendResponse({ ok: true });
+    return false;
+  }
+
   if (msg.action === "startChatGptWorker") {
     if (isQaWorkerRunning()) {
       sendResponse({ ok: false, error: "ChatGPT worker already running" });
@@ -321,9 +465,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.action === "startBulkJobExtraction") {
     (async () => {
       try {
-        const { maxJobs = 10, profileId, templateId, baseUrl, delayBetweenJobsMs } = msg;
-        if (!profileId || typeof profileId !== "string") {
-          throw new Error("Select a profile before bulk extraction");
+        const { maxJobs = 10, templateId, baseUrl, delayBetweenJobsMs, profileId } = msg;
+        const selectedProfileId =
+          typeof profileId === "string" ? profileId.trim() : "";
+        if (!selectedProfileId) {
+          sendResponse({ ok: false, error: "Select a profile before bulk save." });
+          return;
         }
         const targetSaves = Math.max(1, Math.min(100, Number.parseInt(String(maxJobs), 10) || 10));
         // Same place as the old fixed 1000ms pause — only the duration is configurable.
@@ -359,13 +506,23 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           });
         }
 
-        const results: { success: boolean; company?: string; title?: string; error?: string; duplicate?: boolean; linkedin?: boolean }[] = [];
+        const results: {
+          success: boolean;
+          company?: string;
+          title?: string;
+          error?: string;
+          duplicate?: boolean;
+          linkedin?: boolean;
+          skippedNoMatch?: boolean;
+          savedCount?: number;
+        }[] = [];
         const attemptedUrls = new Set<string>();
         const urlQueue: string[] = [];
         let processed = 0;
         let successCount = 0;
         let skippedDuplicates = 0;
         let skippedLinkedIn = 0;
+        let skippedNoMatch = 0;
         let collectCycles = 0;
         let extractTabId: number | null = null;
         let stopReason = "no_more_jobs";
@@ -380,11 +537,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             success: successCount,
             skipped: skippedDuplicates,
             skippedLinkedIn,
+            skippedNoMatch,
             status,
           }).catch(() => {});
         };
 
-        sendProgress("starting", `Saving until ${targetSaves} jobs are stored...`);
+        sendProgress(
+          "starting",
+          `Saving until ${targetSaves} jobs are stored for the selected profile (role must match)...`
+        );
 
         const collectMoreJobUrls = async (): Promise<boolean> => {
           collectCycles++;
@@ -429,6 +590,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         };
 
         while (successCount < targetSaves && processed < MAX_PROCESSED_ATTEMPTS) {
+          if ((globalThis as { __udungBulkStop?: boolean }).__udungBulkStop) {
+            stopReason = "stopped";
+            break;
+          }
           if (urlQueue.length === 0) {
             const foundMore = await collectMoreJobUrls();
             if (!foundMore) break;
@@ -489,35 +654,60 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
                   link: applicationUrl,
                   salary: jobData.salary?.trim() || "",
                   about: "",
-                  profileId,
+                  profileId: selectedProfileId,
+                  matchProfiles: true,
                   templateId: templateId || undefined,
                   skipGoogleSheet: true,
                 }),
               });
 
-              if (response.ok) {
-                results.push({ success: true, company: jobData.company, title: jobData.title });
-                successCount++;
+              let responseData: {
+                ok?: boolean;
+                savedCount?: number;
+                saved?: unknown[];
+                duplicate?: boolean;
+                skipped?: boolean;
+                reason?: string;
+                error?: string;
+                detectedRoles?: string[];
+              } = {};
+              try {
+                responseData = await response.json();
+              } catch {
+                // ignore
+              }
+
+              if (response.ok && responseData.ok) {
+                // Target count = real JSON files saved (one per matched job for selected profile).
+                results.push({
+                  success: true,
+                  company: jobData.company,
+                  title: jobData.title,
+                  savedCount: 1,
+                });
+                successCount += 1;
               } else {
-                let errorMsg = "Store failed";
-                let isDuplicate = false;
-                try {
-                  const errorData = await response.json();
-                  if (errorData.error) {
-                    errorMsg = errorData.error;
-                    isDuplicate = response.status === 409 || errorData.duplicate === true;
-                    if (isDuplicate) {
-                      skippedDuplicates++;
-                    }
-                  }
-                } catch {
-                  // Ignore JSON parse errors
+                const errorMsg = responseData.error || "Store failed";
+                const isDuplicate =
+                  response.status === 409 || responseData.duplicate === true;
+                const isNoMatch =
+                  responseData.skipped === true &&
+                  (responseData.reason === "no_matching_profiles" ||
+                    responseData.reason === "unclassified_role" ||
+                    responseData.reason === "no_savable_profiles");
+
+                if (isDuplicate) {
+                  skippedDuplicates++;
+                } else if (isNoMatch) {
+                  skippedNoMatch++;
                 }
+
                 results.push({
                   success: false,
                   company: jobData.company,
                   error: errorMsg,
                   duplicate: isDuplicate,
+                  skippedNoMatch: isNoMatch,
                 });
               }
             } else {
@@ -538,7 +728,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             processed++;
             sendProgress(
               "extracting",
-              `Saved ${successCount}/${targetSaves} · processed ${processed} · ${skippedDuplicates} duplicates · ${skippedLinkedIn} LinkedIn skipped`
+              `Saved ${successCount}/${targetSaves} · processed ${processed} · ${skippedDuplicates} duplicates · ${skippedNoMatch} no-match · ${skippedLinkedIn} LinkedIn`
             );
             await new Promise((resolve) => setTimeout(resolve, betweenJobsMs));
           }
@@ -556,9 +746,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
         const completeStatus =
           stopReason === "target_reached"
-            ? `Complete! Saved ${successCount}/${targetSaves} after processing ${processed} jobs (${skippedDuplicates} duplicates, ${skippedLinkedIn} LinkedIn skipped).`
+            ? `Complete! Saved ${successCount}/${targetSaves} after processing ${processed} jobs (${skippedDuplicates} duplicates, ${skippedNoMatch} no-match, ${skippedLinkedIn} LinkedIn skipped).`
             : stopReason === "no_more_jobs"
-            ? `No more new jobs found. Saved ${successCount}/${targetSaves} after processing ${processed} jobs (${skippedDuplicates} duplicates, ${skippedLinkedIn} LinkedIn skipped).`
+            ? `No more new jobs found. Saved ${successCount}/${targetSaves} after processing ${processed} jobs (${skippedDuplicates} duplicates, ${skippedNoMatch} no-match, ${skippedLinkedIn} LinkedIn skipped).`
             : stopReason === "attempt_limit"
             ? `Stopped at safety limit (${MAX_PROCESSED_ATTEMPTS} processed). Saved ${successCount}/${targetSaves}.`
             : `Stopped. Saved ${successCount}/${targetSaves} after processing ${processed} jobs.`;
@@ -572,6 +762,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           success: successCount,
           skipped: skippedDuplicates,
           skippedLinkedIn,
+          skippedNoMatch,
           status: completeStatus,
         }).catch(() => {});
 

@@ -1,0 +1,151 @@
+:root {
+  --bg: #0f1419;
+  --panel: #161b22;
+  --border: #30363d;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --ok: #3fb950;
+  --accent: #2f81f7;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 1fr 320px;
+  height: 100%;
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-right: 1px solid var(--border);
+}
+
+.header {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+.header h1 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.header p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.frames {
+  flex: 1;
+  display: grid;
+  grid-template-rows: 1fr 1fr;
+  min-height: 0;
+}
+
+.frame {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-bottom: 1px solid var(--border);
+}
+.frame:last-child { border-bottom: none; }
+
+.frame-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #e8eaed;
+  color: #202124;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.pill {
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #dadce0;
+}
+.pill.ready {
+  background: #e6f4ea;
+  color: #137333;
+}
+
+.frame iframe {
+  flex: 1;
+  width: 100%;
+  border: 0;
+  background: #fff;
+  min-height: 0;
+}
+
+.side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  background: var(--panel);
+  overflow: auto;
+}
+
+.side h2 {
+  margin: 0 0 6px;
+  font-size: 0.9rem;
+}
+.side p, .side li {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+.side ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+button {
+  border: 1px solid var(--border);
+  background: #21262d;
+  color: var(--text);
+  border-radius: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.status {
+  font-size: 0.78rem;
+  color: var(--ok);
+}
+
+@media (max-width: 960px) {
+  .layout { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+  .main { border-right: none; border-bottom: 1px solid var(--border); }
+}

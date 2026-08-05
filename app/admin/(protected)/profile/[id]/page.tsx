@@ -5,10 +5,14 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { JsonEditor } from "@/components/JsonEditor";
 import { ProfileGmailConnect } from "@/components/ProfileGmailConnect";
+import { ProfileRolesMultiSelect } from "@/components/ProfileRolesMultiSelect";
+import { ProfileUseForJobSaveToggle } from "@/components/ProfileUseForJobSaveToggle";
 
 interface ProfileDoc {
   _id: string;
   profile: Record<string, unknown>;
+  roles?: string[];
+  useForJobSave?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -19,6 +23,10 @@ export default function EditProfilePage() {
   const [profile, setProfile] = useState<ProfileDoc | null>(null);
   const [editedJson, setEditedJson] = useState("");
   const [originalJson, setOriginalJson] = useState("");
+  const [roles, setRoles] = useState<string[]>([]);
+  const [originalRoles, setOriginalRoles] = useState<string[]>([]);
+  const [useForJobSave, setUseForJobSave] = useState(true);
+  const [originalUseForJobSave, setOriginalUseForJobSave] = useState(true);
   const [locked, setLocked] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -33,12 +41,24 @@ export default function EditProfilePage() {
         const str = JSON.stringify({ profile: data.profile }, null, 2);
         setEditedJson(str);
         setOriginalJson(str);
+        const loadedRoles = Array.isArray(data.roles)
+          ? data.roles.filter((r: unknown): r is string => typeof r === "string")
+          : [];
+        setRoles(loadedRoles);
+        setOriginalRoles(loadedRoles);
+        const loadedUse = data.useForJobSave !== false;
+        setUseForJobSave(loadedUse);
+        setOriginalUseForJobSave(loadedUse);
         setLoading(false);
       })
       .catch(() => setLoading(false));
   }, [id]);
 
-  const hasChanges = editedJson !== originalJson;
+  const rolesChanged =
+    roles.length !== originalRoles.length ||
+    roles.some((r) => !originalRoles.includes(r));
+  const useChanged = useForJobSave !== originalUseForJobSave;
+  const hasChanges = editedJson !== originalJson || rolesChanged || useChanged;
 
   const handleSave = async () => {
     if (!id || locked) return;
@@ -46,7 +66,7 @@ export default function EditProfilePage() {
     let parsed: { profile?: unknown };
     try {
       parsed = JSON.parse(editedJson);
-    } catch (e) {
+    } catch {
       setError("Invalid JSON");
       return;
     }
@@ -59,7 +79,7 @@ export default function EditProfilePage() {
       const res = await fetch(`/api/profiles/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(parsed),
+        body: JSON.stringify({ ...parsed, roles, useForJobSave }),
       });
       if (!res.ok) {
         const data = await res.json();
@@ -68,6 +88,8 @@ export default function EditProfilePage() {
         return;
       }
       setOriginalJson(editedJson);
+      setOriginalRoles(roles);
+      setOriginalUseForJobSave(useForJobSave);
       setSaving(false);
     } catch {
       setError("Save failed");
@@ -123,6 +145,12 @@ export default function EditProfilePage() {
       <Suspense fallback={<p className="mb-4 text-sm text-zinc-500">Loading Gmail…</p>}>
         <ProfileGmailConnect profileId={id} profileName={profileName} />
       </Suspense>
+      <ProfileUseForJobSaveToggle
+        checked={useForJobSave}
+        onChange={setUseForJobSave}
+        disabled={locked}
+      />
+      <ProfileRolesMultiSelect value={roles} onChange={setRoles} disabled={locked} />
       <JsonEditor
         value={editedJson}
         onChange={setEditedJson}

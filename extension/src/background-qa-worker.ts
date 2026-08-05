@@ -46,8 +46,11 @@ export async function runQaWorkerLoop(options: {
   });
 
   try {
-    chatGptTabId = await ensureChatGptTabReady();
-    sendWorkerProgress({ phase: "running", status: "Worker running — polling server for questions..." });
+    chatGptTabId = await ensureChatGptTabReady(undefined, "bidqa");
+    sendWorkerProgress({
+      phase: "running",
+      status: "Worker running — Session B frame · polling for questions...",
+    });
 
     while (qaWorkerRunning) {
       let next;
@@ -83,7 +86,7 @@ export async function runQaWorkerLoop(options: {
       });
 
       try {
-        chatGptTabId = await ensureChatGptTabReady(chatGptTabId ?? undefined);
+        chatGptTabId = await ensureChatGptTabReady(chatGptTabId ?? undefined, "bidqa");
 
         if (processedInCurrentChat === 0 || processedInCurrentChat >= batchSize) {
           const newChatRes = await sendTabMessage<{ ok?: boolean; error?: string }>(
@@ -93,13 +96,14 @@ export async function runQaWorkerLoop(options: {
               initialPrompt,
               delayMsAfterCreate: 1500,
               timeoutMs: 180000,
-            }
+            },
+            { slot: "bidqa" }
           );
           if (!newChatRes.ok) {
             throw new Error(String(newChatRes.error || "Failed to create new chat"));
           }
           processedInCurrentChat = 0;
-          chatGptTabId = await ensureChatGptTabReady(chatGptTabId);
+          chatGptTabId = await ensureChatGptTabReady(chatGptTabId, "bidqa");
         }
 
         const submitRes = await sendTabMessage<{
@@ -107,13 +111,17 @@ export async function runQaWorkerLoop(options: {
           code?: string;
           raw?: string;
           error?: string;
-        }>(chatGptTabId, {
-          action: "chatgptSubmitPrompt",
-          prompt: job.prompt,
-          delayMsBeforePoll: delayBeforePoll,
-          delayMsAfterDone: delayAfterDone,
-          timeoutMs: 600000,
-        });
+        }>(
+          chatGptTabId,
+          {
+            action: "chatgptSubmitPrompt",
+            prompt: job.prompt,
+            delayMsBeforePoll: delayBeforePoll,
+            delayMsAfterDone: delayAfterDone,
+            timeoutMs: 600000,
+          },
+          { slot: "bidqa" }
+        );
 
         if (!submitRes.ok) {
           throw new Error(String(submitRes.error || "Failed to submit prompt"));

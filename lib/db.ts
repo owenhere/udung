@@ -34,6 +34,7 @@ export async function getDb() {
 
 export const collections = {
   profiles: "profiles",
+  profileRoles: "profile_roles",
   prompts: "prompts",
   templates: "templates",
   users: "users",

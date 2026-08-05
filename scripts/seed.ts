@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { MongoClient, ObjectId } from "mongodb";
 import bcrypt from "bcryptjs";
+import { DEFAULT_PROFILE_ROLES } from "@/lib/job-role";
 
 const MONGODB_URI = process.env.MONGODB_URI;
 if (!MONGODB_URI) {
@@ -174,6 +175,8 @@ async function seed() {
             },
           ],
         },
+        roles: [],
+        useForJobSave: true,
         createdAt: now,
         updatedAt: now,
       };
@@ -220,6 +223,40 @@ async function seed() {
     } else {
       console.log("Prompts already exist.");
     }
+
+    const profileRolesCol = db.collection("profile_roles");
+    const existingRoleNames = new Set(
+      (await profileRolesCol.find({}).project({ name: 1 }).toArray()).map(
+        (d) => String((d as { name?: string }).name || "")
+      )
+    );
+    const rolesToInsert = DEFAULT_PROFILE_ROLES.filter(
+      (name) => !existingRoleNames.has(name)
+    );
+    if (rolesToInsert.length > 0) {
+      const now = new Date();
+      await profileRolesCol.insertMany(
+        rolesToInsert.map((name) => ({
+          name,
+          sortOrder: DEFAULT_PROFILE_ROLES.indexOf(name),
+          createdAt: now,
+        }))
+      );
+      console.log(`Seeded ${rolesToInsert.length} profile role(s).`);
+    } else {
+      console.log("Profile roles already exist.");
+    }
+
+    // Ensure all profiles have a roles array field.
+    await profilesCol.updateMany(
+      { roles: { $exists: false } },
+      { $set: { roles: [] } }
+    );
+    // Default: use for job save unless explicitly set.
+    await profilesCol.updateMany(
+      { useForJobSave: { $exists: false } },
+      { $set: { useForJobSave: true } }
+    );
 
     const superUser = await usersCol.findOne({ email: "admin@example.com" });
     if (superUser && (superUser.accessibleProfiles?.length ?? 0) === 0) {

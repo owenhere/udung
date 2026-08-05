@@ -1,0 +1,792 @@
+{
+  "totalApplications": 9653,
+  "profileCount": 9,
+  "emptyTitleCount": 1144,
+  "earliest": "2026-03-19T16:25:24.498Z",
+  "latest": "2026-08-04T14:03:07.453Z",
+  "roleTotals": {
+    "ai": 3210,
+    "data": 1778,
+    "other": 1666,
+    "software_engineer": 1556,
+    "ml": 873,
+    "ai_ml": 412,
+    "backend": 139,
+    "frontend": 19
+  },
+  "titleSamples": {
+    "ml": [
+      "Senior Machine Learning Scientist - Applied Research (USA Remote)",
+      "Senior Machine Learning Engineer",
+      "Machine Learning Engineer II/III (Applied Research & Model Development)",
+      "Sr. Software Engineer - Machine Learning",
+      "Machine Learning Engineer",
+      "Senior Staff Machine Learning Engineer",
+      "Data Scientist, Machine Learning",
+      "Machine Learning Engineer - Senior Consultant",
+      "Machine Learning Engineer - Remote",
+      "Manager, Data Science (ML Focus) - Remote in the US"
+    ],
+    "ai": [
+      "AI Engineer",
+      "AI & Automation Engineer",
+      "Senior AI Application Engineer, Enterprise AI",
+      "Data Scientist- AI Engineer",
+      "AI Staff Software Engineer",
+      "#944 - AI Engineer",
+      "Senior AI Solution Engineer",
+      "AI Engineering Manager",
+      "AI Fraud and Risk Automation Analyst (Remote)",
+      "AI Forward Deployed Engineer"
+    ],
+    "data": [
+      "Senior Data Scientist - BEES Fintech",
+      "Senior Data Scientist",
+      "Developer - Data Scientist/Developer",
+      "Lead Data Scientist - Safety Alignment",
+      "Senior Staff Data Scientist",
+      "Lead Data Scientist (Remote/Virtual)",
+      "Senior Data Scientist, SSP",
+      "Principal Data Scientist",
+      "Data Scientist",
+      "Software Engineer, Data Infrastructure & Acquisition - Houston, USA"
+    ],
+    "ai_ml": [
+      "Principal Machine Learning Engineer - Profitable AI Programmatic Advertising Platform",
+      "AI/ML Engineer",
+      "ML/AI Engineer",
+      "Staff Data Scientist, AI/ML",
+      "AI/ML Engineer Sr. Staff",
+      "Senior Machine Learning Engineer - Agentic AI",
+      "AI/ML & Data Engineering Lead",
+      "AI Principal Machine Learning Engineer (10026)",
+      "AI Machine Learning Engineer",
+      "Senior Software Engineer - Machine Learning & AI (ADAS)"
+    ],
+    "software_engineer": [
+      "Computer Vision Engineer",
+      "Senior Software Engineer",
+      "Senior Developer",
+      "Software Engineer",
+      "Senior MLOps Platform Engineer {S}",
+      "Research Engineer - Robot Learning",
+      "Senior C++ Robotics Engineer",
+      "Legal Knowledge Engineer",
+      "Senior Software Developer, API",
+      "Software Engineer | Remote"
+    ],
+    "other": [
+      "Data Science Manager",
+      "Join us - Evergreen Opportunities",
+      "Text and Speech Analyst",
+      "Principal Applied Scientist - Remote USA (*eligible states)",
+      "Software Engineering Manager",
+      "SolutionAI Intelligence Lead",
+      "Agentic-Workflow MLE",
+      "Applied Research Scientist",
+      "Analytics Manager",
+      "VP, Data Strategy & Architecture"
+    ],
+    "backend": [
+      "Senior Back End Engineer (N)",
+      "Senior Software Engineer, Backend",
+      "Fullstack Or Backend Developer İstanbul - Remote Full-Time",
+      "Senior Backend Engineer - .NET/C#",
+      "Backend Engineer, Crypto",
+      "Senior Backend Engineer",
+      "Senior Back-End Engineer, WordPress",
+      "Software Engineer II (Backend), Payments",
+      "Golang Backend Developer (Java/Python) - R01564312",
+      "Backend Software Engineer"
+    ],
+    "frontend": [
+      "Frontend Engineer",
+      "Senior Frontend Engineer (Slush Wallet)",
+      "Frontend Software Engineer, Firefox",
+      "Senior Software Engineer II – Frontend (Web Frameworks)",
+      "Senior Associate Frontend Developer",
+      "Front End Engineer",
+      "Frontend Engineer - Web (React / Next.Js)",
+      "3038 - React Front-End Developer – Modernization Project",
+      "React Front-End Developer – Modernization Project",
+      "Front End Technical Lead with Angular"
+    ]
+  },
+  "profiles": [
+    {
+      "profileId": "69bbf1b879bcafe0ebb39c96",
+      "name": "Kristopher Mark Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "total": 2698,
+      "byRole": {
+        "ai": 1101,
+        "software_engineer": 560,
+        "data": 402,
+        "ml": 253,
+        "other": 184,
+        "ai_ml": 127,
+        "backend": 70,
+        "frontend": 1
+      }
+    },
+    {
+      "profileId": "6a2d8f436650e133195fba52",
+      "name": "Jonathan Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "",
+      "total": 2106,
+      "byRole": {
+        "ai": 871,
+        "data": 505,
+        "software_engineer": 274,
+        "ml": 198,
+        "other": 149,
+        "ai_ml": 96,
+        "backend": 13
+      }
+    },
+    {
+      "profileId": "6a32b1e1c098712190a33420",
+      "name": "Kristopher Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "",
+      "total": 1413,
+      "byRole": {
+        "ai": 569,
+        "data": 344,
+        "ml": 193,
+        "software_engineer": 140,
+        "other": 82,
+        "ai_ml": 79,
+        "backend": 5,
+        "frontend": 1
+      }
+    },
+    {
+      "profileId": "6a578887bfe48b26ddf4e584",
+      "name": "Jonathan Richard Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "total": 1166,
+      "byRole": {
+        "software_engineer": 379,
+        "ai": 271,
+        "data": 260,
+        "other": 158,
+        "ml": 48,
+        "backend": 25,
+        "ai_ml": 22,
+        "frontend": 3
+      }
+    },
+    {
+      "profileId": "unknown",
+      "name": "Unknown",
+      "email": "",
+      "profileTitle": "",
+      "total": 1046,
+      "byRole": {
+        "other": 1046
+      }
+    },
+    {
+      "profileId": "69f2658d1cc283a3ea752a9f",
+      "name": "German Miranda",
+      "email": "mirandagm627@gmail.com",
+      "profileTitle": "",
+      "total": 618,
+      "byRole": {
+        "data": 249,
+        "ai": 191,
+        "ml": 90,
+        "other": 35,
+        "ai_ml": 35,
+        "software_engineer": 17,
+        "backend": 1
+      }
+    },
+    {
+      "profileId": "6a0a0c932c967e03b08e89f2",
+      "name": "Cory Melendez",
+      "email": "coryworking96@gmail.com",
+      "profileTitle": "Senior Software Engineer",
+      "total": 442,
+      "byRole": {
+        "ai": 201,
+        "ml": 91,
+        "software_engineer": 65,
+        "ai_ml": 53,
+        "data": 17,
+        "other": 9,
+        "backend": 5,
+        "frontend": 1
+      }
+    },
+    {
+      "profileId": "69debd9cd1c72a8b0f7fc55e",
+      "name": "Donald Atkinson",
+      "email": "donaldatkinson108@gmail.com",
+      "profileTitle": "",
+      "total": 163,
+      "byRole": {
+        "software_engineer": 121,
+        "backend": 20,
+        "frontend": 12,
+        "ai": 6,
+        "other": 3,
+        "data": 1
+      }
+    },
+    {
+      "profileId": "6a564a8fd9b6c3492a5f4b92",
+      "name": "Kevin Metso",
+      "email": "kevinmetso77@gmail.com",
+      "profileTitle": "Senior Full-Stack Software Engineer",
+      "total": 1,
+      "byRole": {
+        "frontend": 1
+      }
+    }
+  ],
+  "byEmail": [
+    {
+      "email": "krisworking71@gmail.com",
+      "names": [
+        "Kristopher Mark Simonsen",
+        "Kristopher Simonsen"
+      ],
+      "total": 4111,
+      "byRole": {
+        "ai": 1670,
+        "data": 746,
+        "software_engineer": 700,
+        "ml": 446,
+        "other": 266,
+        "ai_ml": 206,
+        "backend": 75,
+        "frontend": 2
+      }
+    },
+    {
+      "email": "jonathanwork829@gmail.com",
+      "names": [
+        "Jonathan Lwowski",
+        "Jonathan Richard Lwowski"
+      ],
+      "total": 3272,
+      "byRole": {
+        "ai": 1142,
+        "data": 765,
+        "software_engineer": 653,
+        "other": 307,
+        "ml": 246,
+        "ai_ml": 118,
+        "backend": 38,
+        "frontend": 3
+      }
+    },
+    {
+      "email": "(none)",
+      "names": [
+        "Unknown"
+      ],
+      "total": 1046,
+      "byRole": {
+        "other": 1046
+      }
+    },
+    {
+      "email": "mirandagm627@gmail.com",
+      "names": [
+        "German Miranda"
+      ],
+      "total": 618,
+      "byRole": {
+        "data": 249,
+        "ai": 191,
+        "ml": 90,
+        "other": 35,
+        "ai_ml": 35,
+        "software_engineer": 17,
+        "backend": 1
+      }
+    },
+    {
+      "email": "coryworking96@gmail.com",
+      "names": [
+        "Cory Melendez"
+      ],
+      "total": 442,
+      "byRole": {
+        "ai": 201,
+        "ml": 91,
+        "software_engineer": 65,
+        "ai_ml": 53,
+        "data": 17,
+        "other": 9,
+        "backend": 5,
+        "frontend": 1
+      }
+    },
+    {
+      "email": "donaldatkinson108@gmail.com",
+      "names": [
+        "Donald Atkinson"
+      ],
+      "total": 163,
+      "byRole": {
+        "software_engineer": 121,
+        "backend": 20,
+        "frontend": 12,
+        "ai": 6,
+        "other": 3,
+        "data": 1
+      }
+    },
+    {
+      "email": "kevinmetso77@gmail.com",
+      "names": [
+        "Kevin Metso"
+      ],
+      "total": 1,
+      "byRole": {
+        "frontend": 1
+      }
+    }
+  ],
+  "matrix": [
+    {
+      "profileId": "69bbf1b879bcafe0ebb39c96",
+      "name": "Kristopher Mark Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "ai",
+      "count": 1101
+    },
+    {
+      "profileId": "unknown",
+      "name": "Unknown",
+      "email": "",
+      "profileTitle": "",
+      "role": "other",
+      "count": 1046
+    },
+    {
+      "profileId": "6a2d8f436650e133195fba52",
+      "name": "Jonathan Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "",
+      "role": "ai",
+      "count": 871
+    },
+    {
+      "profileId": "6a32b1e1c098712190a33420",
+      "name": "Kristopher Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "",
+      "role": "ai",
+      "count": 569
+    },
+    {
+      "profileId": "69bbf1b879bcafe0ebb39c96",
+      "name": "Kristopher Mark Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "software_engineer",
+      "count": 560
+    },
+    {
+      "profileId": "6a2d8f436650e133195fba52",
+      "name": "Jonathan Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "",
+      "role": "data",
+      "count": 505
+    },
+    {
+      "profileId": "69bbf1b879bcafe0ebb39c96",
+      "name": "Kristopher Mark Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "data",
+      "count": 402
+    },
+    {
+      "profileId": "6a578887bfe48b26ddf4e584",
+      "name": "Jonathan Richard Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "software_engineer",
+      "count": 379
+    },
+    {
+      "profileId": "6a32b1e1c098712190a33420",
+      "name": "Kristopher Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "",
+      "role": "data",
+      "count": 344
+    },
+    {
+      "profileId": "6a2d8f436650e133195fba52",
+      "name": "Jonathan Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "",
+      "role": "software_engineer",
+      "count": 274
+    },
+    {
+      "profileId": "6a578887bfe48b26ddf4e584",
+      "name": "Jonathan Richard Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "ai",
+      "count": 271
+    },
+    {
+      "profileId": "6a578887bfe48b26ddf4e584",
+      "name": "Jonathan Richard Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "data",
+      "count": 260
+    },
+    {
+      "profileId": "69bbf1b879bcafe0ebb39c96",
+      "name": "Kristopher Mark Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "ml",
+      "count": 253
+    },
+    {
+      "profileId": "69f2658d1cc283a3ea752a9f",
+      "name": "German Miranda",
+      "email": "mirandagm627@gmail.com",
+      "profileTitle": "",
+      "role": "data",
+      "count": 249
+    },
+    {
+      "profileId": "6a0a0c932c967e03b08e89f2",
+      "name": "Cory Melendez",
+      "email": "coryworking96@gmail.com",
+      "profileTitle": "Senior Software Engineer",
+      "role": "ai",
+      "count": 201
+    },
+    {
+      "profileId": "6a2d8f436650e133195fba52",
+      "name": "Jonathan Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "",
+      "role": "ml",
+      "count": 198
+    },
+    {
+      "profileId": "6a32b1e1c098712190a33420",
+      "name": "Kristopher Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "",
+      "role": "ml",
+      "count": 193
+    },
+    {
+      "profileId": "69f2658d1cc283a3ea752a9f",
+      "name": "German Miranda",
+      "email": "mirandagm627@gmail.com",
+      "profileTitle": "",
+      "role": "ai",
+      "count": 191
+    },
+    {
+      "profileId": "69bbf1b879bcafe0ebb39c96",
+      "name": "Kristopher Mark Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "other",
+      "count": 184
+    },
+    {
+      "profileId": "6a578887bfe48b26ddf4e584",
+      "name": "Jonathan Richard Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "other",
+      "count": 158
+    },
+    {
+      "profileId": "6a2d8f436650e133195fba52",
+      "name": "Jonathan Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "",
+      "role": "other",
+      "count": 149
+    },
+    {
+      "profileId": "6a32b1e1c098712190a33420",
+      "name": "Kristopher Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "",
+      "role": "software_engineer",
+      "count": 140
+    },
+    {
+      "profileId": "69bbf1b879bcafe0ebb39c96",
+      "name": "Kristopher Mark Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "ai_ml",
+      "count": 127
+    },
+    {
+      "profileId": "69debd9cd1c72a8b0f7fc55e",
+      "name": "Donald Atkinson",
+      "email": "donaldatkinson108@gmail.com",
+      "profileTitle": "",
+      "role": "software_engineer",
+      "count": 121
+    },
+    {
+      "profileId": "6a2d8f436650e133195fba52",
+      "name": "Jonathan Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "",
+      "role": "ai_ml",
+      "count": 96
+    },
+    {
+      "profileId": "6a0a0c932c967e03b08e89f2",
+      "name": "Cory Melendez",
+      "email": "coryworking96@gmail.com",
+      "profileTitle": "Senior Software Engineer",
+      "role": "ml",
+      "count": 91
+    },
+    {
+      "profileId": "69f2658d1cc283a3ea752a9f",
+      "name": "German Miranda",
+      "email": "mirandagm627@gmail.com",
+      "profileTitle": "",
+      "role": "ml",
+      "count": 90
+    },
+    {
+      "profileId": "6a32b1e1c098712190a33420",
+      "name": "Kristopher Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "",
+      "role": "other",
+      "count": 82
+    },
+    {
+      "profileId": "6a32b1e1c098712190a33420",
+      "name": "Kristopher Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "",
+      "role": "ai_ml",
+      "count": 79
+    },
+    {
+      "profileId": "69bbf1b879bcafe0ebb39c96",
+      "name": "Kristopher Mark Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "backend",
+      "count": 70
+    },
+    {
+      "profileId": "6a0a0c932c967e03b08e89f2",
+      "name": "Cory Melendez",
+      "email": "coryworking96@gmail.com",
+      "profileTitle": "Senior Software Engineer",
+      "role": "software_engineer",
+      "count": 65
+    },
+    {
+      "profileId": "6a0a0c932c967e03b08e89f2",
+      "name": "Cory Melendez",
+      "email": "coryworking96@gmail.com",
+      "profileTitle": "Senior Software Engineer",
+      "role": "ai_ml",
+      "count": 53
+    },
+    {
+      "profileId": "6a578887bfe48b26ddf4e584",
+      "name": "Jonathan Richard Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "ml",
+      "count": 48
+    },
+    {
+      "profileId": "69f2658d1cc283a3ea752a9f",
+      "name": "German Miranda",
+      "email": "mirandagm627@gmail.com",
+      "profileTitle": "",
+      "role": "other",
+      "count": 35
+    },
+    {
+      "profileId": "69f2658d1cc283a3ea752a9f",
+      "name": "German Miranda",
+      "email": "mirandagm627@gmail.com",
+      "profileTitle": "",
+      "role": "ai_ml",
+      "count": 35
+    },
+    {
+      "profileId": "6a578887bfe48b26ddf4e584",
+      "name": "Jonathan Richard Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "backend",
+      "count": 25
+    },
+    {
+      "profileId": "6a578887bfe48b26ddf4e584",
+      "name": "Jonathan Richard Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "ai_ml",
+      "count": 22
+    },
+    {
+      "profileId": "69debd9cd1c72a8b0f7fc55e",
+      "name": "Donald Atkinson",
+      "email": "donaldatkinson108@gmail.com",
+      "profileTitle": "",
+      "role": "backend",
+      "count": 20
+    },
+    {
+      "profileId": "6a0a0c932c967e03b08e89f2",
+      "name": "Cory Melendez",
+      "email": "coryworking96@gmail.com",
+      "profileTitle": "Senior Software Engineer",
+      "role": "data",
+      "count": 17
+    },
+    {
+      "profileId": "69f2658d1cc283a3ea752a9f",
+      "name": "German Miranda",
+      "email": "mirandagm627@gmail.com",
+      "profileTitle": "",
+      "role": "software_engineer",
+      "count": 17
+    },
+    {
+      "profileId": "6a2d8f436650e133195fba52",
+      "name": "Jonathan Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "",
+      "role": "backend",
+      "count": 13
+    },
+    {
+      "profileId": "69debd9cd1c72a8b0f7fc55e",
+      "name": "Donald Atkinson",
+      "email": "donaldatkinson108@gmail.com",
+      "profileTitle": "",
+      "role": "frontend",
+      "count": 12
+    },
+    {
+      "profileId": "6a0a0c932c967e03b08e89f2",
+      "name": "Cory Melendez",
+      "email": "coryworking96@gmail.com",
+      "profileTitle": "Senior Software Engineer",
+      "role": "other",
+      "count": 9
+    },
+    {
+      "profileId": "69debd9cd1c72a8b0f7fc55e",
+      "name": "Donald Atkinson",
+      "email": "donaldatkinson108@gmail.com",
+      "profileTitle": "",
+      "role": "ai",
+      "count": 6
+    },
+    {
+      "profileId": "6a0a0c932c967e03b08e89f2",
+      "name": "Cory Melendez",
+      "email": "coryworking96@gmail.com",
+      "profileTitle": "Senior Software Engineer",
+      "role": "backend",
+      "count": 5
+    },
+    {
+      "profileId": "6a32b1e1c098712190a33420",
+      "name": "Kristopher Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "",
+      "role": "backend",
+      "count": 5
+    },
+    {
+      "profileId": "69debd9cd1c72a8b0f7fc55e",
+      "name": "Donald Atkinson",
+      "email": "donaldatkinson108@gmail.com",
+      "profileTitle": "",
+      "role": "other",
+      "count": 3
+    },
+    {
+      "profileId": "6a578887bfe48b26ddf4e584",
+      "name": "Jonathan Richard Lwowski",
+      "email": "jonathanwork829@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "frontend",
+      "count": 3
+    },
+    {
+      "profileId": "6a0a0c932c967e03b08e89f2",
+      "name": "Cory Melendez",
+      "email": "coryworking96@gmail.com",
+      "profileTitle": "Senior Software Engineer",
+      "role": "frontend",
+      "count": 1
+    },
+    {
+      "profileId": "69debd9cd1c72a8b0f7fc55e",
+      "name": "Donald Atkinson",
+      "email": "donaldatkinson108@gmail.com",
+      "profileTitle": "",
+      "role": "data",
+      "count": 1
+    },
+    {
+      "profileId": "69f2658d1cc283a3ea752a9f",
+      "name": "German Miranda",
+      "email": "mirandagm627@gmail.com",
+      "profileTitle": "",
+      "role": "backend",
+      "count": 1
+    },
+    {
+      "profileId": "6a564a8fd9b6c3492a5f4b92",
+      "name": "Kevin Metso",
+      "email": "kevinmetso77@gmail.com",
+      "profileTitle": "Senior Full-Stack Software Engineer",
+      "role": "frontend",
+      "count": 1
+    },
+    {
+      "profileId": "69bbf1b879bcafe0ebb39c96",
+      "name": "Kristopher Mark Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "Lead AI/ML Engineer",
+      "role": "frontend",
+      "count": 1
+    },
+    {
+      "profileId": "6a32b1e1c098712190a33420",
+      "name": "Kristopher Simonsen",
+      "email": "krisworking71@gmail.com",
+      "profileTitle": "",
+      "role": "frontend",
+      "count": 1
+    }
+  ]
+}

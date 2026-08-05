@@ -1,6 +1,4 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { promises as fs } from "fs";
 import {
   ensureExtensionStorageDirExists,
@@ -10,6 +8,7 @@ import {
   stableStringify,
   stripMarkdownCodeFences,
 } from "@/lib/extension-job-json";
+import { authorizeExtensionOrRunner } from "@/lib/extension-auth";
 
 type UpdateBody = {
   json?: string;
@@ -55,8 +54,8 @@ function findMatchScore(
 
 export async function POST(request: Request) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    const auth = await authorizeExtensionOrRunner(request);
+    if (!auth) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
 

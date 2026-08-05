@@ -1,3 +1,13 @@
+/** Tab helpers for ChatGPT — prefer extension chatgpt.html iframes (Interviewly-style). */
+
+import {
+  openOrFocusChatGptFramesPage,
+  resolveChatGptFrameId,
+  waitForChatGptSlotFrame,
+  type ChatGptFrameSlot,
+} from "./chatgpt-frames-api";
+import { ensureChatGptDebuggerForSlot, pulseChatGptDebugger } from "./chatgpt-debugger";
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -17,7 +27,7 @@ export async function waitForTabComplete(tabId: number, timeoutMs = 30000): Prom
 
 export async function injectContentScript(tabId: number): Promise<void> {
   await chrome.scripting.executeScript({
-    target: { tabId },
+    target: { tabId, allFrames: true },
     files: ["content.js"],
   });
   await sleep(600);
@@ -35,35 +45,26 @@ export function isConnectionError(err: unknown): boolean {
   );
 }
 
-/** Send a message to a tab, re-injecting content.js if the receiver is missing. */
-export async function sendTabMessage<T extends Record<string, unknown>>(
-  tabId: number,
-  message: Record<string, unknown>,
-  options?: { retries?: number; injectOnFail?: boolean }
-): Promise<T> {
-  const retries = options?.retries ?? 4;
-  const injectOnFail = options?.injectOnFail !== false;
-  let lastError: Error | null = null;
-
-  for (let attempt = 0; attempt < retries; attempt++) {
-    try {
-      return (await chrome.tabs.sendMessage(tabId, message)) as T;
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
-      if (!injectOnFail || !isConnectionError(err)) break;
-      try {
-        await injectContentScript(tabId);
-        await sleep(400 + attempt * 400);
-      } catch {
-        break;
-      }
-    }
-  }
-
-  throw lastError ?? new Error("Could not reach tab content script");
+function framesPageUrl(): string {
+  return chrome.runtime.getURL("chatgpt.html");
 }
 
+export function isChatGptFramesPageUrl(url: string): boolean {
+  const base = framesPageUrl();
+  return Boolean(url) && (url === base || url.startsWith(`${base}?`) || url.startsWith(`${base}#`));
+}
+
+export async function findChatGptFramesTabId(): Promise<number | null> {
+  const url = framesPageUrl();
+  const tabs = await chrome.tabs.query({ url: `${url}*` });
+  return tabs[0]?.id ?? null;
+}
+
+/** @deprecated Prefer frames page; falls back to a plain chatgpt.com tab. */
 export async function findChatGptTabId(): Promise<number | null> {
+  const framesId = await findChatGptFramesTabId();
+  if (framesId != null) return framesId;
+
   const tabs = await chrome.tabs.query({});
   const match = tabs.find((t) => {
     const url = t.url ?? "";
@@ -72,14 +73,101 @@ export async function findChatGptTabId(): Promise<number | null> {
   return match?.id ?? null;
 }
 
-export async function ensureChatGptTabReady(existingTabId?: number): Promise<number> {
-  let tabId = existingTabId ?? (await findChatGptTabId()) ?? undefined;
+async function sendToFrame(
+  tabId: number,
+  frameId: number,
+  message: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    chrome.tabs.sendMessage(tabId, message, { frameId }, (response) => {
+      const err = chrome.runtime.lastError;
+      if (err) {
+        reject(new Error(err.message));
+        return;
+      }
+      resolve((response || {}) as Record<string, unknown>);
+    });
+  });
+}
+
+/** Send a message to a chatgpt.com iframe (or top-level tab if no frames). */
+export async function sendTabMessage<T extends Record<string, unknown>>(
+  tabId: number,
+  message: Record<string, unknown>,
+  options?: { retries?: number; injectOnFail?: boolean; slot?: ChatGptFrameSlot }
+): Promise<T> {
+  const retries = options?.retries ?? 4;
+  const injectOnFail = options?.injectOnFail !== false;
+  const slot = options?.slot ?? "resume";
+  let lastError: Error | null = null;
+
+  const action = String(message.action || "");
+  const needsDebugger =
+    action === "chatgptNewChat" ||
+    action === "chatgptSubmitPrompt" ||
+    action === "chatgptPing";
+
+  for (let attempt = 0; attempt < retries; attempt++) {
+    try {
+      let tab: chrome.tabs.Tab;
+      try {
+        tab = await chrome.tabs.get(tabId);
+      } catch {
+        throw new Error("Tab was closed");
+      }
+
+      const url = tab.url ?? "";
+      if (isChatGptFramesPageUrl(url)) {
+        // Friend/Interviewly pattern: debugger keeps ChatGPT alive in a background tab.
+        if (needsDebugger) {
+          await ensureChatGptDebuggerForSlot(tabId, slot);
+          if (attempt > 0) await pulseChatGptDebugger(tabId);
+        }
+        // Wait for the *correct* session iframe (never fall back to the other slot).
+        await waitForChatGptSlotFrame(tabId, slot, attempt === 0 ? 45000 : 15000);
+        const frameId = await resolveChatGptFrameId(tabId, slot);
+        return (await sendToFrame(tabId, frameId, message)) as T;
+      }
+
+      // Legacy: top-level chatgpt.com tab — still attach debugger for background reliability.
+      if (needsDebugger) {
+        await ensureChatGptDebuggerForSlot(tabId, slot);
+      }
+      return (await chrome.tabs.sendMessage(tabId, message)) as T;
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      const msg = lastError.message;
+      const retryable =
+        isConnectionError(err) ||
+        /not loaded yet|outdated|No chatgpt\.com iframes|Timed out waiting for ChatGPT Session/i.test(
+          msg
+        );
+      if (!injectOnFail || !retryable) {
+        if (!retryable) break;
+      }
+      try {
+        await injectContentScript(tabId);
+        await sleep(500 + attempt * 400);
+      } catch {
+        break;
+      }
+    }
+  }
+
+  throw lastError ?? new Error("Could not reach ChatGPT content script");
+}
+
+export async function ensureChatGptTabReady(
+  existingTabId?: number,
+  slot: ChatGptFrameSlot = "resume"
+): Promise<number> {
+  let tabId = existingTabId;
 
   if (tabId != null) {
     try {
       const tab = await chrome.tabs.get(tabId);
       const url = tab.url ?? "";
-      if (!/^https:\/\/(chatgpt\.com|chat\.openai\.com)\//i.test(url)) {
+      if (!isChatGptFramesPageUrl(url) && !/^https:\/\/(chatgpt\.com|chat\.openai\.com)\//i.test(url)) {
         tabId = undefined;
       }
     } catch {
@@ -88,23 +176,25 @@ export async function ensureChatGptTabReady(existingTabId?: number): Promise<num
   }
 
   if (tabId == null) {
-    const tab = await chrome.tabs.create({ url: "https://chatgpt.com/", active: true });
-    if (!tab.id) throw new Error("Unable to open chatgpt.com tab");
+    const tab = await openOrFocusChatGptFramesPage();
+    if (!tab.id) throw new Error("Unable to open ChatGPT frames page");
     tabId = tab.id;
     await waitForTabComplete(tabId, 45000);
-    await sleep(2000);
   }
+
+  // Wait specifically for this session's iframe (Session A vs B), not "any" chatgpt frame.
+  await waitForChatGptSlotFrame(tabId, slot, 60000);
 
   const ping = await sendTabMessage<{ ok?: boolean; isChatGpt?: boolean; error?: string }>(
     tabId,
     { action: "chatgptPing" },
-    { retries: 5 }
+    { retries: 6, slot }
   );
 
   if (!ping?.ok || !ping.isChatGpt) {
     throw new Error(
       ping?.error ||
-        "ChatGPT page not ready. Open https://chatgpt.com/, log in, refresh the page, then start the worker again."
+        "ChatGPT frame not ready. Open ChatGPT frames, log in inside a frame, wait until ready, then retry."
     );
   }
 

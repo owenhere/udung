@@ -4,6 +4,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { JsonEditor } from "@/components/JsonEditor";
+import { ProfileRolesMultiSelect } from "@/components/ProfileRolesMultiSelect";
+import { ProfileUseForJobSaveToggle } from "@/components/ProfileUseForJobSaveToggle";
 
 const DEFAULT_PROFILE = {
   profile: {
@@ -28,6 +30,8 @@ export default function NewProfilePage() {
   const [editedJson, setEditedJson] = useState(
     () => JSON.stringify(DEFAULT_PROFILE, null, 2)
   );
+  const [roles, setRoles] = useState<string[]>([]);
+  const [useForJobSave, setUseForJobSave] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -36,7 +40,7 @@ export default function NewProfilePage() {
     let parsed: { profile?: unknown };
     try {
       parsed = JSON.parse(editedJson);
-    } catch (e) {
+    } catch {
       setError("Invalid JSON");
       return;
     }
@@ -49,7 +53,7 @@ export default function NewProfilePage() {
       const res = await fetch("/api/profiles/new", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(parsed),
+        body: JSON.stringify({ ...parsed, roles, useForJobSave }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -89,6 +93,11 @@ export default function NewProfilePage() {
         </button>
       </div>
       {error && <p className="mb-2 text-sm text-red-600 dark:text-red-400">{error}</p>}
+      <ProfileUseForJobSaveToggle
+        checked={useForJobSave}
+        onChange={setUseForJobSave}
+      />
+      <ProfileRolesMultiSelect value={roles} onChange={setRoles} />
       <JsonEditor
         value={editedJson}
         onChange={setEditedJson}

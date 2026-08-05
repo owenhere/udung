@@ -635,8 +635,14 @@ async function waitUntil(
   { timeoutMs = 60000, intervalMs = 250 }: { timeoutMs?: number; intervalMs?: number } = {}
 ): Promise<boolean> {
   const start = Date.now();
+  let lastKeepAlive = 0;
   while (Date.now() - start < timeoutMs) {
     if (condition()) return true;
+    // Background chatgpt.html tabs get throttled without debugger; ask SW to pulse CDP lifecycle.
+    if (isChatGptPage() && Date.now() - lastKeepAlive > 3000) {
+      lastKeepAlive = Date.now();
+      chrome.runtime.sendMessage({ action: "keepChatGptFramesActive" }).catch(() => {});
+    }
     await sleep(intervalMs);
   }
   return false;

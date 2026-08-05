@@ -14,6 +14,8 @@ const shared = {
   platform: "browser",
   target: "es2020",
   format: "iife",
+  minify: true,
+  legalComments: "none",
   logLevel: "info",
 };
 

@@ -9,14 +9,19 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   root: __dirname,
   publicDir: "public",
+  // Relative asset URLs work in chrome-extension:// pages; absolute /assets breaks.
+  base: "./",
   plugins: [react()],
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    // modulepreload causes "cross-world extension resource mismatch" in MV3 pages.
+    modulePreload: false,
     rollupOptions: {
       input: {
         sidepanel: resolve(__dirname, "sidepanel.html"),
         options: resolve(__dirname, "options.html"),
+        chatgpt: resolve(__dirname, "chatgpt.html"),
       },
       output: {
         entryFileNames: "assets/[name].js",

@@ -1,0 +1,1076 @@
+{
+  "kristopher": {
+    "tally": {
+      "Kristopher Simonsen": 8,
+      "Kristopher Mark Simonsen": 11
+    },
+    "recommendations": [
+      {
+        "title": "Research Scientist 5 - Content Promotion and Distribution",
+        "role": "other",
+        "managerial": false,
+        "architect": false,
+        "scientist": true,
+        "recommendedProfile": "Kristopher Simonsen",
+        "recommendedKey": "kris_short",
+        "recommendedId": "6a32b1e1c098712190a33420",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "medium",
+        "score": 11.8,
+        "altProfile": "Kristopher Mark Simonsen",
+        "altScore": 6.8,
+        "reasons": [
+          "Base role affinity 6% historical",
+          "Scientist-leaning roles fit denser Data/ML history"
+        ]
+      },
+      {
+        "title": "Senior Manager, Data Science & AI",
+        "role": "ai",
+        "managerial": true,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Mark Simonsen",
+        "recommendedKey": "kris_mark",
+        "recommendedId": "69bbf1b879bcafe0ebb39c96",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 76.8,
+        "altProfile": "Kristopher Simonsen",
+        "altScore": 40.3,
+        "reasons": [
+          "Base role affinity 41% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Titled Lead AI/ML profile stronger for principal/architect/manager interviews"
+        ]
+      },
+      {
+        "title": "Lead Engineer, Data Platforms",
+        "role": "data",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Simonsen",
+        "recommendedKey": "kris_short",
+        "recommendedId": "6a32b1e1c098712190a33420",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "high",
+        "score": 34.3,
+        "altProfile": "Kristopher Mark Simonsen",
+        "altScore": 14.9,
+        "reasons": [
+          "Base role affinity 24% historical",
+          "Historical mix denser in Data/ML"
+        ]
+      },
+      {
+        "title": "Senior Analytics Engineer",
+        "role": "data",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Simonsen",
+        "recommendedKey": "kris_short",
+        "recommendedId": "6a32b1e1c098712190a33420",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "high",
+        "score": 34.3,
+        "altProfile": "Kristopher Mark Simonsen",
+        "altScore": 14.9,
+        "reasons": [
+          "Base role affinity 24% historical",
+          "Historical mix denser in Data/ML"
+        ]
+      },
+      {
+        "title": "Data Scientist & AI/ML SME",
+        "role": "ai_ml",
+        "managerial": false,
+        "architect": false,
+        "scientist": true,
+        "recommendedProfile": "Kristopher Mark Simonsen",
+        "recommendedKey": "kris_mark",
+        "recommendedId": "69bbf1b879bcafe0ebb39c96",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "medium",
+        "score": 16.7,
+        "altProfile": "Kristopher Simonsen",
+        "altScore": 11.6,
+        "reasons": [
+          "Base role affinity 5% historical",
+          "Lead AI/ML resume title matches senior AI branding"
+        ]
+      },
+      {
+        "title": "Associate Director, AI Engineer - Remote",
+        "role": "ai",
+        "managerial": true,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Mark Simonsen",
+        "recommendedKey": "kris_mark",
+        "recommendedId": "69bbf1b879bcafe0ebb39c96",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 76.8,
+        "altProfile": "Kristopher Simonsen",
+        "altScore": 40.3,
+        "reasons": [
+          "Base role affinity 41% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Titled Lead AI/ML profile stronger for principal/architect/manager interviews"
+        ]
+      },
+      {
+        "title": "Agentic AI Data Architect",
+        "role": "ai",
+        "managerial": false,
+        "architect": true,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Mark Simonsen",
+        "recommendedKey": "kris_mark",
+        "recommendedId": "69bbf1b879bcafe0ebb39c96",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 70.8,
+        "altProfile": "Kristopher Simonsen",
+        "altScore": 40.3,
+        "reasons": [
+          "Base role affinity 41% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Titled Lead AI/ML profile stronger for principal/architect/manager interviews"
+        ]
+      },
+      {
+        "title": "Senior/Staff Software Engineer",
+        "role": "software_engineer",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Mark Simonsen",
+        "recommendedKey": "kris_mark",
+        "recommendedId": "69bbf1b879bcafe0ebb39c96",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 30.8,
+        "altProfile": "Kristopher Simonsen",
+        "altScore": 9.9,
+        "reasons": [
+          "Base role affinity 21% historical",
+          "Mark profile historically more SWE/backend"
+        ]
+      },
+      {
+        "title": "Senior Data Engineers",
+        "role": "data",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Simonsen",
+        "recommendedKey": "kris_short",
+        "recommendedId": "6a32b1e1c098712190a33420",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "high",
+        "score": 34.3,
+        "altProfile": "Kristopher Mark Simonsen",
+        "altScore": 14.9,
+        "reasons": [
+          "Base role affinity 24% historical",
+          "Historical mix denser in Data/ML"
+        ]
+      },
+      {
+        "title": "Principal AI/ML Architect",
+        "role": "ai_ml",
+        "managerial": false,
+        "architect": true,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Mark Simonsen",
+        "recommendedKey": "kris_mark",
+        "recommendedId": "69bbf1b879bcafe0ebb39c96",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 34.7,
+        "altProfile": "Kristopher Simonsen",
+        "altScore": 5.6,
+        "reasons": [
+          "Base role affinity 5% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Titled Lead AI/ML profile stronger for principal/architect/manager interviews"
+        ]
+      },
+      {
+        "title": "Lead Data Science Engineer",
+        "role": "data",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Simonsen",
+        "recommendedKey": "kris_short",
+        "recommendedId": "6a32b1e1c098712190a33420",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "high",
+        "score": 34.3,
+        "altProfile": "Kristopher Mark Simonsen",
+        "altScore": 14.9,
+        "reasons": [
+          "Base role affinity 24% historical",
+          "Historical mix denser in Data/ML"
+        ]
+      },
+      {
+        "title": "Pivot into AI Engineering - Paid Apprenticeship Training Program (For Practicing Software Engineers)",
+        "role": "ai",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Mark Simonsen",
+        "recommendedKey": "kris_mark",
+        "recommendedId": "69bbf1b879bcafe0ebb39c96",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 52.8,
+        "altProfile": "Kristopher Simonsen",
+        "altScore": 40.3,
+        "reasons": [
+          "Base role affinity 41% historical",
+          "Lead AI/ML resume title matches senior AI branding"
+        ]
+      },
+      {
+        "title": "Staff Applied AI Engineer",
+        "role": "ai",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Mark Simonsen",
+        "recommendedKey": "kris_mark",
+        "recommendedId": "69bbf1b879bcafe0ebb39c96",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 70.8,
+        "altProfile": "Kristopher Simonsen",
+        "altScore": 40.3,
+        "reasons": [
+          "Base role affinity 41% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Titled Lead AI/ML profile stronger for principal/architect/manager interviews"
+        ]
+      },
+      {
+        "title": "Data Scientist Senior - Model Development",
+        "role": "data",
+        "managerial": false,
+        "architect": false,
+        "scientist": true,
+        "recommendedProfile": "Kristopher Simonsen",
+        "recommendedKey": "kris_short",
+        "recommendedId": "6a32b1e1c098712190a33420",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "high",
+        "score": 40.3,
+        "altProfile": "Kristopher Mark Simonsen",
+        "altScore": 14.9,
+        "reasons": [
+          "Base role affinity 24% historical",
+          "Historical mix denser in Data/ML",
+          "Scientist-leaning roles fit denser Data/ML history"
+        ]
+      },
+      {
+        "title": "Principal, Data Modernization",
+        "role": "data",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Simonsen",
+        "recommendedKey": "kris_short",
+        "recommendedId": "6a32b1e1c098712190a33420",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "low",
+        "score": 34.3,
+        "altProfile": "Kristopher Mark Simonsen",
+        "altScore": 32.9,
+        "reasons": [
+          "Base role affinity 24% historical",
+          "Historical mix denser in Data/ML"
+        ]
+      },
+      {
+        "title": "Staff Software Engineer, Data Platform",
+        "role": "data",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Simonsen",
+        "recommendedKey": "kris_short",
+        "recommendedId": "6a32b1e1c098712190a33420",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "medium",
+        "score": 34.3,
+        "altProfile": "Kristopher Mark Simonsen",
+        "altScore": 24.9,
+        "reasons": [
+          "Base role affinity 24% historical",
+          "Historical mix denser in Data/ML"
+        ]
+      },
+      {
+        "title": "AI Cybersecurity Engineer Principal",
+        "role": "ai",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Mark Simonsen",
+        "recommendedKey": "kris_mark",
+        "recommendedId": "69bbf1b879bcafe0ebb39c96",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 70.8,
+        "altProfile": "Kristopher Simonsen",
+        "altScore": 40.3,
+        "reasons": [
+          "Base role affinity 41% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Titled Lead AI/ML profile stronger for principal/architect/manager interviews"
+        ]
+      },
+      {
+        "title": "Senior Full Stack AI Developer",
+        "role": "software_engineer",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Mark Simonsen",
+        "recommendedKey": "kris_mark",
+        "recommendedId": "69bbf1b879bcafe0ebb39c96",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 30.8,
+        "altProfile": "Kristopher Simonsen",
+        "altScore": 9.9,
+        "reasons": [
+          "Base role affinity 21% historical",
+          "Mark profile historically more SWE/backend"
+        ]
+      },
+      {
+        "title": "Senior Solutions Engineer",
+        "role": "software_engineer",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Kristopher Mark Simonsen",
+        "recommendedKey": "kris_mark",
+        "recommendedId": "69bbf1b879bcafe0ebb39c96",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 30.8,
+        "altProfile": "Kristopher Simonsen",
+        "altScore": 9.9,
+        "reasons": [
+          "Base role affinity 21% historical",
+          "Mark profile historically more SWE/backend"
+        ]
+      }
+    ]
+  },
+  "jonathan": {
+    "tally": {
+      "Jonathan Lwowski": 15,
+      "Jonathan Richard Lwowski": 20
+    },
+    "recommendations": [
+      {
+        "title": "Senior Machine Learning Engineer",
+        "role": "ml",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "low",
+        "score": 17.4,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 16.1,
+        "reasons": [
+          "Base role affinity 9% historical",
+          "Short Jonathan historically AI/Data/ML heavy"
+        ]
+      },
+      {
+        "title": "Staff Artificial Intelligence Machine Learning Engineer",
+        "role": "ai_ml",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "medium",
+        "score": 21.9,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 12.6,
+        "reasons": [
+          "Base role affinity 2% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Lead AI/ML title helps senior AI architect/lead roles"
+        ]
+      },
+      {
+        "title": "Data Science Manager",
+        "role": "data",
+        "managerial": true,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 46.3,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 32,
+        "reasons": [
+          "Base role affinity 22% historical",
+          "Titled Lead AI/ML profile stronger for principal/architect/manager interviews",
+          "Titled profile better for manager/director interviews"
+        ]
+      },
+      {
+        "title": "Senior Full-Stack Engineer (Node.js, AI)",
+        "role": "software_engineer",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 46.5,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 13,
+        "reasons": [
+          "Base role affinity 33% historical",
+          "Richard profile is SWE-led historically"
+        ]
+      },
+      {
+        "title": "Senior Applied AI & Data Scientist",
+        "role": "ai",
+        "managerial": false,
+        "architect": false,
+        "scientist": true,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "high",
+        "score": 55.3,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 35.2,
+        "reasons": [
+          "Base role affinity 41% historical",
+          "Short Jonathan historically AI/Data/ML heavy",
+          "Scientist-leaning roles fit denser Data/ML history"
+        ]
+      },
+      {
+        "title": "Data Scientist — Machine Learning Practitioner",
+        "role": "ml",
+        "managerial": false,
+        "architect": false,
+        "scientist": true,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "medium",
+        "score": 23.4,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 16.1,
+        "reasons": [
+          "Base role affinity 9% historical",
+          "Short Jonathan historically AI/Data/ML heavy",
+          "Scientist-leaning roles fit denser Data/ML history"
+        ]
+      },
+      {
+        "title": "Applied Data Scientist / Machine Learning Engineer (Decision Intelligence)",
+        "role": "ml",
+        "managerial": false,
+        "architect": false,
+        "scientist": true,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "medium",
+        "score": 23.4,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 16.1,
+        "reasons": [
+          "Base role affinity 9% historical",
+          "Short Jonathan historically AI/Data/ML heavy",
+          "Scientist-leaning roles fit denser Data/ML history"
+        ]
+      },
+      {
+        "title": "Applied AI Architect",
+        "role": "ai",
+        "managerial": false,
+        "architect": true,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "medium",
+        "score": 61.2,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 49.3,
+        "reasons": [
+          "Base role affinity 23% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Lead AI/ML title helps senior AI architect/lead roles"
+        ]
+      },
+      {
+        "title": "AI Engineer",
+        "role": "ai",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "high",
+        "score": 49.3,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 35.2,
+        "reasons": [
+          "Base role affinity 41% historical",
+          "Short Jonathan historically AI/Data/ML heavy"
+        ]
+      },
+      {
+        "title": "Forward Deployed Engineer",
+        "role": "software_engineer",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 46.5,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 13,
+        "reasons": [
+          "Base role affinity 33% historical",
+          "Richard profile is SWE-led historically"
+        ]
+      },
+      {
+        "title": "Machine Learning & Data Engineering Senior Consultant",
+        "role": "ml",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "low",
+        "score": 17.4,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 16.1,
+        "reasons": [
+          "Base role affinity 9% historical",
+          "Short Jonathan historically AI/Data/ML heavy"
+        ]
+      },
+      {
+        "title": "Principal Engineer, AI Security",
+        "role": "ai",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "medium",
+        "score": 61.2,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 49.3,
+        "reasons": [
+          "Base role affinity 23% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Lead AI/ML title helps senior AI architect/lead roles"
+        ]
+      },
+      {
+        "title": "Senior AI Engineer",
+        "role": "ai",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "high",
+        "score": 49.3,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 35.2,
+        "reasons": [
+          "Base role affinity 41% historical",
+          "Short Jonathan historically AI/Data/ML heavy"
+        ]
+      },
+      {
+        "title": "Principal AI Architect",
+        "role": "ai",
+        "managerial": false,
+        "architect": true,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "medium",
+        "score": 61.2,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 49.3,
+        "reasons": [
+          "Base role affinity 23% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Lead AI/ML title helps senior AI architect/lead roles"
+        ]
+      },
+      {
+        "title": "Data Scientist",
+        "role": "data",
+        "managerial": false,
+        "architect": false,
+        "scientist": true,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "high",
+        "score": 38,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 22.3,
+        "reasons": [
+          "Base role affinity 24% historical",
+          "Short Jonathan historically AI/Data/ML heavy",
+          "Scientist-leaning roles fit denser Data/ML history"
+        ]
+      },
+      {
+        "title": "Lead Data Engineer",
+        "role": "data",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "medium",
+        "score": 32,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 22.3,
+        "reasons": [
+          "Base role affinity 24% historical",
+          "Short Jonathan historically AI/Data/ML heavy"
+        ]
+      },
+      {
+        "title": "Applied AI Scientist (Staff Level)",
+        "role": "ai",
+        "managerial": false,
+        "architect": false,
+        "scientist": true,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "high",
+        "score": 55.3,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 43.2,
+        "reasons": [
+          "Base role affinity 41% historical",
+          "Short Jonathan historically AI/Data/ML heavy",
+          "Scientist-leaning roles fit denser Data/ML history"
+        ]
+      },
+      {
+        "title": "Senior/Staff Software Engineer, ML Performance Optimization",
+        "role": "ml",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "low",
+        "score": 17.4,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 16.1,
+        "reasons": [
+          "Base role affinity 9% historical",
+          "Short Jonathan historically AI/Data/ML heavy"
+        ]
+      },
+      {
+        "title": "Senior Applied & Agentic AI Engineer",
+        "role": "ai",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "high",
+        "score": 49.3,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 35.2,
+        "reasons": [
+          "Base role affinity 41% historical",
+          "Short Jonathan historically AI/Data/ML heavy"
+        ]
+      },
+      {
+        "title": "AI Solutions Architect, SLED focused for North America",
+        "role": "ai",
+        "managerial": false,
+        "architect": true,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "medium",
+        "score": 61.2,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 49.3,
+        "reasons": [
+          "Base role affinity 23% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Lead AI/ML title helps senior AI architect/lead roles"
+        ]
+      },
+      {
+        "title": "Automation Engineer V",
+        "role": "software_engineer",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 46.5,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 13,
+        "reasons": [
+          "Base role affinity 33% historical",
+          "Richard profile is SWE-led historically"
+        ]
+      },
+      {
+        "title": "Technical Manager – Customer Success (AI Field Services | AI & ML) – Enterprise AI & SaaS Platform",
+        "role": "ai_ml",
+        "managerial": true,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 45.9,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 12.6,
+        "reasons": [
+          "Base role affinity 2% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Lead AI/ML title helps senior AI architect/lead roles"
+        ]
+      },
+      {
+        "title": "CoE Technical Expert – AI & Object Storage (AMER)",
+        "role": "ai",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "high",
+        "score": 49.3,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 35.2,
+        "reasons": [
+          "Base role affinity 41% historical",
+          "Short Jonathan historically AI/Data/ML heavy"
+        ]
+      },
+      {
+        "title": "AI & Data Solution Architect",
+        "role": "ai",
+        "managerial": false,
+        "architect": true,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "medium",
+        "score": 61.2,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 49.3,
+        "reasons": [
+          "Base role affinity 23% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Lead AI/ML title helps senior AI architect/lead roles"
+        ]
+      },
+      {
+        "title": "Principal Data Scientist, Gen AI and Vision",
+        "role": "ai",
+        "managerial": false,
+        "architect": false,
+        "scientist": true,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "medium",
+        "score": 61.2,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 55.3,
+        "reasons": [
+          "Base role affinity 23% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Lead AI/ML title helps senior AI architect/lead roles"
+        ]
+      },
+      {
+        "title": "Lead AI Engineer",
+        "role": "ai",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "medium",
+        "score": 49.3,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 43.2,
+        "reasons": [
+          "Base role affinity 41% historical",
+          "Short Jonathan historically AI/Data/ML heavy"
+        ]
+      },
+      {
+        "title": "GTM AI Builder",
+        "role": "ai",
+        "managerial": false,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Lwowski",
+        "recommendedKey": "jon_short",
+        "recommendedId": "6a2d8f436650e133195fba52",
+        "resumeTitle": "(empty / generic)",
+        "confidence": "high",
+        "score": 49.3,
+        "altProfile": "Jonathan Richard Lwowski",
+        "altScore": 35.2,
+        "reasons": [
+          "Base role affinity 41% historical",
+          "Short Jonathan historically AI/Data/ML heavy"
+        ]
+      },
+      {
+        "title": "Director, AI Engineering",
+        "role": "ai",
+        "managerial": true,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 67.2,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 49.3,
+        "reasons": [
+          "Base role affinity 23% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Lead AI/ML title helps senior AI architect/lead roles"
+        ]
+      },
+      {
+        "title": "Senior Algorithms Engineer",
+        "role": "software_engineer",
+        "managerial": false,
+        "architect": false,
+        "scientist": true,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 46.5,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 19,
+        "reasons": [
+          "Base role affinity 33% historical",
+          "Richard profile is SWE-led historically"
+        ]
+      },
+      {
+        "title": "Sr Statistical Modeler",
+        "role": "other",
+        "managerial": false,
+        "architect": false,
+        "scientist": true,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "low",
+        "score": 13.5,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 13.1,
+        "reasons": [
+          "Base role affinity 14% historical"
+        ]
+      },
+      {
+        "title": "Lead AI Field Architect",
+        "role": "ai",
+        "managerial": false,
+        "architect": true,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "medium",
+        "score": 61.2,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 49.3,
+        "reasons": [
+          "Base role affinity 23% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Lead AI/ML title helps senior AI architect/lead roles"
+        ]
+      },
+      {
+        "title": "AI Data Architect",
+        "role": "ai",
+        "managerial": false,
+        "architect": true,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "medium",
+        "score": 61.2,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 49.3,
+        "reasons": [
+          "Base role affinity 23% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Lead AI/ML title helps senior AI architect/lead roles"
+        ]
+      },
+      {
+        "title": "AI Architect",
+        "role": "ai",
+        "managerial": false,
+        "architect": true,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "medium",
+        "score": 61.2,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 49.3,
+        "reasons": [
+          "Base role affinity 23% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Lead AI/ML title helps senior AI architect/lead roles"
+        ]
+      },
+      {
+        "title": "Data Science Manager",
+        "role": "data",
+        "managerial": true,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 46.3,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 32,
+        "reasons": [
+          "Base role affinity 22% historical",
+          "Titled Lead AI/ML profile stronger for principal/architect/manager interviews",
+          "Titled profile better for manager/director interviews"
+        ]
+      },
+      {
+        "title": "Sr. Manager, AI and Automation Engineering - Remote",
+        "role": "ai",
+        "managerial": true,
+        "architect": false,
+        "scientist": false,
+        "recommendedProfile": "Jonathan Richard Lwowski",
+        "recommendedKey": "jon_richard",
+        "recommendedId": "6a578887bfe48b26ddf4e584",
+        "resumeTitle": "Lead AI/ML Engineer",
+        "confidence": "high",
+        "score": 67.2,
+        "altProfile": "Jonathan Lwowski",
+        "altScore": 49.3,
+        "reasons": [
+          "Base role affinity 23% historical",
+          "Lead AI/ML resume title matches senior AI branding",
+          "Lead AI/ML title helps senior AI architect/lead roles"
+        ]
+      }
+    ]
+  },
+  "guidance": {
+    "kris_mark": "Use for SWE/Staff SE, full-stack AI, backend-leaning, cybersecurity eng, solutions eng, and Lead AI/ML titled senior IC.",
+    "kris_short": "Use for Data Scientist, Analytics Engineer, Data Platforms/Engineering, Model Development, Data Modernization, Research Scientist.",
+    "jon_short": "Use for pure AI Engineer, ML Engineer, Data Scientist, Applied AI/Data Scientist IC roles.",
+    "jon_richard": "Use for Full-Stack/SWE + AI, Forward Deployed, Staff SWE/ML Perf, Architect/Principal AI with Lead title, manager-track AI."
+  }
+}

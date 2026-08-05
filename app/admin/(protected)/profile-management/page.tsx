@@ -15,6 +15,8 @@ interface Profile {
       linkedin: string;
     };
   };
+  roles?: string[];
+  useForJobSave?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -68,7 +70,9 @@ export default function ProfileManagementPage() {
           <thead className="border-b border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800">
             <tr>
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Name</th>
+              <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Use</th>
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Email</th>
+              <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Roles</th>
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Location</th>
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Phone</th>
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">LinkedIn</th>
@@ -88,7 +92,15 @@ export default function ProfileManagementPage() {
                   {profile.profile?.info?.name ?? "—"}
                 </td>
                 <td className="px-4 py-3 text-zinc-700 dark:text-zinc-300">
+                  {profile.useForJobSave === false ? "No" : "Yes"}
+                </td>
+                <td className="px-4 py-3 text-zinc-700 dark:text-zinc-300">
                   {profile.profile?.info?.email ?? "—"}
+                </td>
+                <td className="px-4 py-3 text-zinc-700 dark:text-zinc-300">
+                  {Array.isArray(profile.roles) && profile.roles.length > 0
+                    ? profile.roles.join(", ")
+                    : "—"}
                 </td>
                 <td className="px-4 py-3 text-zinc-700 dark:text-zinc-300">
                   {profile.profile?.info?.location ?? "—"}

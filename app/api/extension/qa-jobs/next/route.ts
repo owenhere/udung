@@ -1,17 +1,16 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { getDb, collections } from "@/lib/db";
 import {
   QA_JOB_PROCESSING_TTL_MS,
   serializeQaJob,
   type ExtensionQaJobDoc,
 } from "@/lib/extension-qa-jobs";
+import { authorizeExtensionOrRunner } from "@/lib/extension-auth";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    const auth = await authorizeExtensionOrRunner(request);
+    if (!auth) {
       return NextResponse.json(
         { success: false, remaining: 0, job: null, error: "Unauthorized" },
         { status: 401 }
@@ -21,7 +20,7 @@ export async function GET() {
     const db = await getDb();
     const coll = db.collection<ExtensionQaJobDoc>(collections.extensionQaJobs);
     const now = new Date();
-    const workerEmail = session.user.email;
+    const workerEmail = auth.email;
 
     const claimed = await coll.findOneAndUpdate(
       {

@@ -1,16 +1,15 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { getDb, collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
 import { serializeQaJob, type ExtensionQaJobDoc } from "@/lib/extension-qa-jobs";
+import { authorizeExtensionOrRunner } from "@/lib/extension-auth";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function POST(request: Request, context: RouteContext) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    const auth = await authorizeExtensionOrRunner(request);
+    if (!auth) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
 

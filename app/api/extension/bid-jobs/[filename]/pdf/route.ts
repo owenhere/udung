@@ -1,16 +1,15 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { promises as fs } from "fs";
 import { resolveBidJobPdfPath } from "@/lib/bid-jobs";
+import { authorizeExtensionOrRunner } from "@/lib/extension-auth";
 
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ filename: string }> }
 ) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    const auth = await authorizeExtensionOrRunner(request);
+    if (!auth) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
 

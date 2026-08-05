@@ -1,0 +1,421 @@
+[
+  {
+    "profileId": "6a2d8f436650e133195fba52",
+    "name": "Jonathan Lwowski",
+    "email": "jonathanwork829@gmail.com",
+    "title": "",
+    "location": "San Antonio, TX",
+    "phone": "(619) 984-3755",
+    "linkedin": "",
+    "profileCreatedAt": "2026-06-13T17:11:31.861Z",
+    "profileUpdatedAt": "2026-07-29T18:12:46.988Z",
+    "totalApps": 2106,
+    "emptyTitle": 20,
+    "uniqueCompanies": 2106,
+    "earliest": "2026-06-14T01:42:42.894Z",
+    "latest": "2026-07-27T23:51:07.643Z",
+    "byRole": {
+      "ai": 871,
+      "data": 505,
+      "software_engineer": 274,
+      "ml": 198,
+      "other": 149,
+      "ai_ml": 96,
+      "backend": 13
+    },
+    "byMonth": {
+      "2026-06": 1203,
+      "2026-07": 903
+    },
+    "titleSamples": {
+      "ai_ml": [
+        "Lead AI/ML Engineer",
+        "ML Ops Engineer (AI)",
+        "Senior ML Engineer (ML/AI)",
+        "Specialist Solutions Architect - AI/ML",
+        "Senior Engineer (Applied AI / ML)",
+        "Senior AI Engineer - Grafana Ops, AI/ML | USA | Remote",
+        "Senior Machine Learning Engineer, AI Generation Engine",
+        "Software Engineer AI/ML"
+      ],
+      "ai": [
+        "Senior Applied AI Engineer",
+        "Sr AI/Agentic Engineer",
+        "Data & AI Engineer",
+        "Staff AI Engineer",
+        "Applied AI Engineer (Automation)",
+        "Sr. AI Engineer",
+        "Senior Applied & Agentic AI Engineer",
+        "Senior AI Engineer II - Agentic AI"
+      ],
+      "ml": [
+        "Machine Learning Engineer II - Autonomous Driving & Inference Runtime",
+        "Machine Learning Engineer",
+        "Senior Machine Learning Engineer",
+        "Lead Machine Learning Engineer",
+        "Senior Machine Learning Data Scientist",
+        "Staff Machine Learning Engineer",
+        "Senior Machine Learning Engineer (Inference Platform)",
+        "Senior Machine Learning Engineer, Payments"
+      ],
+      "other": [
+        "Member of Engineering (Pre-training / Data Research)",
+        "Prompt Engineering Architect",
+        "Senior Architect",
+        "Applied Scientist, Personalization, Personalization",
+        "Engineering Manager: Personalization",
+        "Staff Research Scientist - Reinforcement Learning",
+        "World Model Evaluation Lead",
+        "Cloud Solutions Architect"
+      ],
+      "data": [
+        "Senior Data Scientist, Applied Science",
+        "Principal Data Scientist",
+        "Senior Data Scientist",
+        "Data Scientist",
+        "Principal Full Stack Data Scientist - LATAM",
+        "Lead Data Scientist",
+        "Senior Data Engineer",
+        "Senior Data Scientist II"
+      ],
+      "software_engineer": [
+        "Senior Developer",
+        "Senior Software Engineer",
+        "Senior Engineer, Enterprise Platforms",
+        "Staff Software Engineer",
+        "Senior Software Engineer, Full-Stack (Copy)",
+        "Senior Software Engineer – KI Agenten (all people)",
+        "Senior Software Engineer, 1",
+        "Agent Forward Engineer"
+      ],
+      "backend": [
+        "Senior Backend Engineer",
+        "Senior Backend / Full-Stack Engineer (Contract)",
+        "Lead Engineer (Backend) m/f/x (Remote)",
+        "Senior Software Engineer - Backend",
+        "Senior Software Engineer, Backend",
+        "Senior Backend Software Engineer (USA Remote)",
+        "Backend Engineer",
+        "Senior Software Engineer (Backend)"
+      ]
+    }
+  },
+  {
+    "profileId": "6a578887bfe48b26ddf4e584",
+    "name": "Jonathan Richard Lwowski",
+    "email": "jonathanwork829@gmail.com",
+    "title": "Lead AI/ML Engineer",
+    "location": "San Antonio, TX",
+    "phone": "(619) 984-3755",
+    "linkedin": "",
+    "profileCreatedAt": "2026-07-15T13:17:59.660Z",
+    "profileUpdatedAt": "2026-07-30T15:21:01.558Z",
+    "totalApps": 1166,
+    "emptyTitle": 19,
+    "uniqueCompanies": 1166,
+    "earliest": "2026-07-15T19:11:12.366Z",
+    "latest": "2026-08-04T00:59:58.269Z",
+    "byRole": {
+      "software_engineer": 379,
+      "ai": 271,
+      "data": 260,
+      "other": 158,
+      "ml": 48,
+      "backend": 25,
+      "ai_ml": 22,
+      "frontend": 3
+    },
+    "byMonth": {
+      "2026-07": 914,
+      "2026-08": 252
+    },
+    "titleSamples": {
+      "ai": [
+        "Senior Software Engineer (AI Products)",
+        "Team Lead/Senior Specialist - AI",
+        "Senior Engineer, AI Agentic & Transformation",
+        "Applied AI Engineer",
+        "Senior AI Developer – AI/Agentic Systems",
+        "Senior AI Engineer",
+        "AI Curation Data Scientist",
+        "AI Application Engineer"
+      ],
+      "ml": [
+        "Machine Learning Engineer",
+        "Senior Machine Learning Engineer",
+        "Sr. Machine Learning Engineer",
+        "Machine Learning Engineer - Graph ML & Code Intelligence",
+        "Senior Machine Learning Engineer, MLOps West Coast",
+        "Senior Machine Learning Manager",
+        "Senior ML Engineer",
+        "ML Engineer - Austin, TX"
+      ],
+      "data": [
+        "Principal Data Scientist",
+        "Data Scientist Senior",
+        "Data Scientist",
+        "Senior Data Scientist (Remote Position)",
+        "Senior Data Scientist",
+        "Senior Data Engineer",
+        "Senior Data Engineer I",
+        "Senior Data Engineer (Snowflake, AWS)"
+      ],
+      "ai_ml": [
+        "Senior AI/ML Engineer",
+        "AI Engineer/ML Engineer - Senior Developers - AI Training - Charlotte, US",
+        "Lead AI / ML Instructor",
+        "AI/ML Data Engineer",
+        "AI/ML Engineer, Data Scientist",
+        "AI/ML Engineer",
+        "Tech Lead Manager, AI / Machine Learning",
+        "GCP AI/ML Engineer"
+      ],
+      "software_engineer": [
+        "MLOps Engineer",
+        "Senior Technology Developer",
+        "Staff Software Engineer (Geekie)",
+        "Staff Software Engineer",
+        "Fullstack Developer / DevOps | Développeur.euse Full-Stack / DevOPS",
+        "Senior Software Engineer, Full-Stack",
+        "Senior Full Stack Engineer",
+        "Senior Software Engineer"
+      ],
+      "other": [
+        "Data Science Specialist",
+        "Senior Manager – Data Engineering",
+        "Research Staff, Data Science",
+        "Senior Product Manager",
+        "Data Engineering - Architecture (Snowflake) BI Consultant",
+        "Principal Computer Vision Scientist",
+        "Data & Intelligence Platform Lead",
+        "Engineering Lead"
+      ],
+      "backend": [
+        "Software Engineer, Backend (Product)",
+        "Senior Backend Engineer",
+        "Senior Software Engineer - Backend",
+        "Senior Backend Developer (Python)",
+        "Backend Engineer (Freelance)",
+        "Senior Backend Software Engineer",
+        "Backend Developer",
+        "Sr. Backend Software Engineer"
+      ],
+      "frontend": [
+        "Senior Frontend/Full stack Engineer",
+        "Sr. Fullstack Product Engineer - (Frontend Focus)",
+        "Software Engineer II, Frontend"
+      ]
+    }
+  },
+  {
+    "profileId": "69bbf1b879bcafe0ebb39c96",
+    "name": "Kristopher Mark Simonsen",
+    "email": "krisworking71@gmail.com",
+    "title": "Lead AI/ML Engineer",
+    "location": "Seattle, WA",
+    "phone": "(713) 832-1037",
+    "linkedin": "https://www.linkedin.com/in/kristopher-s-a3914264",
+    "profileCreatedAt": "2026-03-19T12:53:12.405Z",
+    "profileUpdatedAt": "2026-07-29T18:13:24.079Z",
+    "totalApps": 2698,
+    "emptyTitle": 35,
+    "uniqueCompanies": 2698,
+    "earliest": "2026-03-19T16:25:24.498Z",
+    "latest": "2026-08-04T14:03:07.453Z",
+    "byRole": {
+      "ai": 1101,
+      "software_engineer": 560,
+      "data": 402,
+      "ml": 253,
+      "other": 184,
+      "ai_ml": 127,
+      "backend": 70,
+      "frontend": 1
+    },
+    "byMonth": {
+      "2026-03": 252,
+      "2026-04": 631,
+      "2026-05": 394,
+      "2026-06": 438,
+      "2026-07": 859,
+      "2026-08": 124
+    },
+    "titleSamples": {
+      "ml": [
+        "Senior Machine Learning Scientist - Applied Research (USA Remote)",
+        "Senior Machine Learning Engineer",
+        "Machine Learning Engineer II/III (Applied Research & Model Development)",
+        "Sr. Software Engineer - Machine Learning",
+        "Machine Learning Engineer",
+        "Senior Staff Machine Learning Engineer",
+        "Data Scientist, Machine Learning",
+        "Machine Learning Engineer - Senior Consultant"
+      ],
+      "ai": [
+        "AI Engineer",
+        "AI & Automation Engineer",
+        "Senior AI Application Engineer, Enterprise AI",
+        "Data Scientist- AI Engineer",
+        "AI Staff Software Engineer",
+        "#944 - AI Engineer",
+        "Senior AI Solution Engineer",
+        "AI Engineering Manager"
+      ],
+      "data": [
+        "Senior Data Scientist - BEES Fintech",
+        "Senior Data Scientist",
+        "Developer - Data Scientist/Developer",
+        "Lead Data Scientist - Safety Alignment",
+        "Senior Staff Data Scientist",
+        "Lead Data Scientist (Remote/Virtual)",
+        "Senior Data Scientist, SSP",
+        "Principal Data Scientist"
+      ],
+      "ai_ml": [
+        "Principal Machine Learning Engineer - Profitable AI Programmatic Advertising Platform",
+        "AI/ML Engineer",
+        "ML/AI Engineer",
+        "Staff Data Scientist, AI/ML",
+        "AI/ML Engineer Sr. Staff",
+        "Senior Machine Learning Engineer - Agentic AI",
+        "AI/ML & Data Engineering Lead",
+        "AI Principal Machine Learning Engineer (10026)"
+      ],
+      "software_engineer": [
+        "Computer Vision Engineer",
+        "Senior Software Engineer",
+        "Senior Developer",
+        "Software Engineer",
+        "Senior MLOps Platform Engineer {S}",
+        "Research Engineer - Robot Learning",
+        "Senior C++ Robotics Engineer",
+        "Legal Knowledge Engineer"
+      ],
+      "other": [
+        "Data Science Manager",
+        "Join us - Evergreen Opportunities",
+        "Text and Speech Analyst",
+        "Principal Applied Scientist - Remote USA (*eligible states)",
+        "Software Engineering Manager",
+        "SolutionAI Intelligence Lead",
+        "Agentic-Workflow MLE",
+        "Applied Research Scientist"
+      ],
+      "backend": [
+        "Backend Engineer",
+        "Fullstack Engineer (Backend Leaning)",
+        "Lead Software Engineer - Python | Backend",
+        "Senior Software Engineer, Backend",
+        "Senior Backend Engineer",
+        "Senior Backend Engineer – Identity Security & Agentic Systems",
+        "Software Engineer, Backend",
+        "Sr. Software Engineer - Backend"
+      ],
+      "frontend": [
+        "Senior Frontend/Full stack Engineer"
+      ]
+    }
+  },
+  {
+    "profileId": "6a32b1e1c098712190a33420",
+    "name": "Kristopher Simonsen",
+    "email": "krisworking71@gmail.com",
+    "title": "",
+    "location": "Seattle, WA",
+    "phone": "(713) 832-1037",
+    "linkedin": "https://www.linkedin.com/in/kristopher-s-a3914264",
+    "profileCreatedAt": "2026-06-17T14:40:33.713Z",
+    "profileUpdatedAt": "2026-07-16T16:37:22.954Z",
+    "totalApps": 1413,
+    "emptyTitle": 8,
+    "uniqueCompanies": 1413,
+    "earliest": "2026-06-17T15:16:21.747Z",
+    "latest": "2026-07-15T01:36:53.260Z",
+    "byRole": {
+      "ai": 569,
+      "data": 344,
+      "ml": 193,
+      "software_engineer": 140,
+      "other": 82,
+      "ai_ml": 79,
+      "backend": 5,
+      "frontend": 1
+    },
+    "byMonth": {
+      "2026-06": 750,
+      "2026-07": 663
+    },
+    "titleSamples": {
+      "ml": [
+        "Sr. Machine Learning Researcher, Domain-Aware Modeling & Scientific Machine Learning",
+        "Senior ML Performance Engineer",
+        "Machine Learning Engineer",
+        "Senior Machine Learning Engineer",
+        "ML Engineer",
+        "Machine Learning Ops Engineer",
+        "Senior Machine Learning Engineer - Voice Experience",
+        "Senior Machine Learning Engineer I // II"
+      ],
+      "ai": [
+        "AI Practitioner- PRN",
+        "AI Engineer",
+        "AI & Analytics Engineer",
+        "Expert AI Engineer",
+        "Senior AI Software Engineer",
+        "Senior AI & Cloud Engineer",
+        "Senior AI Engineer",
+        "Senior Consultant - AI Engineering"
+      ],
+      "data": [
+        "Senior Data Engineer",
+        "Data Scientist",
+        "Data Scientist - remote",
+        "Lead Data Engineer",
+        "Senior Data Scientist",
+        "Data Engineer, Sr.",
+        "Data Engineer",
+        "Sr. Data Engineer"
+      ],
+      "ai_ml": [
+        "AI/ML Engineer",
+        "Senior AI / Machine Learning Engineer",
+        "Machine Learning Engineer - New AI Initiatives",
+        "Software Engineer III (AI/ML)",
+        "Principal Applied AI/ML Engineer",
+        "AI/ML Implementation Engineer (m/f/d)",
+        "Senior AI/ML Scientist",
+        "Senior AI/ML Engineer"
+      ],
+      "software_engineer": [
+        "Sr Software Engineer, MLOps",
+        "Research Engineer III",
+        "Senior Python Software Engineer (Perm, USA, Remote + Travel)",
+        "Lead Python Engineer",
+        "Senior MLOps Engineer",
+        "Software Engineer",
+        "MLOps Engineer (Databricks Specialist)",
+        "Senior Software Engineer (Computer Vision)"
+      ],
+      "other": [
+        "SQL and Python Engineers Job Details | NTT DATA Services",
+        "Engineering Manager: Personalization",
+        "Cloud Leader",
+        "Sr. Engineering Manager, MLOps",
+        "Manager, Data Science (Product Analytics)",
+        "Director, Data Science",
+        "Senior Data Engineers",
+        "Research Scientist 5 - Content Promotion and Distribution"
+      ],
+      "backend": [
+        "Lead Engineer (Backend) m/f/x (Remote)",
+        "Senior Backend Engineer, Context Hub",
+        "Software Engineer (Backend), GTM Tooling",
+        "Senior Backend Engineer",
+        "Senior Backend Engineer (Node.js / TypeScript / AWS)"
+      ],
+      "frontend": [
+        "Frontend Software Engineer"
+      ]
+    }
+  }
+]

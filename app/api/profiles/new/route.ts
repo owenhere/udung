@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { collections } from "@/lib/db";
+import { normalizeProfileRoles } from "@/lib/job-role";
 
 export async function POST(request: Request) {
   try {
@@ -16,6 +17,8 @@ export async function POST(request: Request) {
     }
     const body = await request.json();
     const now = new Date();
+    const roles = normalizeProfileRoles(body.roles);
+    const useForJobSave = body.useForJobSave !== false;
     const doc = {
       profile: body.profile ?? {
         info: { name: "", title: "", location: "", email: "", phone: "", linkedin: "" },
@@ -25,6 +28,8 @@ export async function POST(request: Request) {
         experience: [],
         certifications: [],
       },
+      roles,
+      useForJobSave,
       createdAt: now,
       updatedAt: now,
     };

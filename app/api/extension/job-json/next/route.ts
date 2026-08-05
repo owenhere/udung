@@ -1,12 +1,11 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { promises as fs } from "fs";
 import {
   ensureExtensionStorageDirExists,
   needsProfileGeneration,
   listTopLevelJsonFiles,
 } from "@/lib/extension-job-json";
+import { authorizeExtensionOrRunner } from "@/lib/extension-auth";
 
 type NextPayload = {
   success: boolean;
@@ -17,8 +16,8 @@ type NextPayload = {
 
 export async function GET(request: Request) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    const auth = await authorizeExtensionOrRunner(request);
+    if (!auth) {
       return NextResponse.json({ success: false, remaining: 0, data: null, error: "Unauthorized" }, { status: 401 });
     }
 
@@ -50,10 +49,12 @@ export async function GET(request: Request) {
       }
     }
 
-    const response: NextPayload = {
+    const response: NextPayload & { file?: string | null; filename?: string | null } = {
       success: true,
       remaining: pending.length,
       data: pending[0]?.data ?? null,
+      file: pending[0]?.filePath ?? null,
+      filename: pending[0]?.filePath ? pending[0].filePath.split(/[/\\]/).pop() ?? null : null,
     };
     return NextResponse.json(response);
   } catch (error) {

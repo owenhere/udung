@@ -51,8 +51,19 @@ export interface ProfileData {
 export interface Profile {
   _id: ObjectId;
   profile: ProfileData;
+  /** Target job roles for JobRight matching (multi-select). */
+  roles: string[];
+  /** When false, skip this profile during JobRight multi-save matching. */
+  useForJobSave: boolean;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface ProfileRoleDoc {
+  _id: ObjectId;
+  name: string;
+  sortOrder: number;
+  createdAt: Date;
 }
 
 // Resume (used in applications - education has optional major)
