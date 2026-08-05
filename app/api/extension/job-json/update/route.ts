@@ -119,7 +119,7 @@ export async function POST(request: Request) {
       profile: normalizedProfile,
       _profileStatus: "generated",
       _updatedAt: new Date().toISOString(),
-      _updatedBy: session.user.email,
+      _updatedBy: auth.email,
     };
     await fs.writeFile(bestPath, JSON.stringify(updated, null, 2), "utf8");
 

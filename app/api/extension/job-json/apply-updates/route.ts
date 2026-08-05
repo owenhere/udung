@@ -610,7 +610,7 @@ export async function POST(request: Request) {
       _profileStatus: "generated",
       _updatedForJD: true,
       _updatedAt: new Date().toISOString(),
-      _updatedBy: session.user.email,
+      _updatedBy: auth.email,
     };
     
     await fs.writeFile(bestPath, JSON.stringify(updated, null, 2), "utf8");

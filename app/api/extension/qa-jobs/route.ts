@@ -43,7 +43,7 @@ export async function POST(request: Request) {
         body.context && typeof body.context === "object" && !Array.isArray(body.context)
           ? (body.context as ExtensionQaJobDoc["context"])
           : undefined,
-      createdBy: session.user.email,
+      createdBy: auth.email,
       createdAt: now,
       updatedAt: now,
     };

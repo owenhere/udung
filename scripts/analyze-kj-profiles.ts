@@ -149,11 +149,11 @@ async function main() {
       location: String(info.location || ""),
       phone: String(info.phone || ""),
       linkedin: String(info.linkedin || ""),
-      profileCreatedAt: (p as { createdAt?: Date }).createdAt
-        ? new Date((p as { createdAt: Date }).createdAt).toISOString()
+      profileCreatedAt: (p as unknown as { createdAt?: Date }).createdAt
+        ? new Date((p as unknown as { createdAt: Date }).createdAt).toISOString()
         : null,
-      profileUpdatedAt: (p as { updatedAt?: Date }).updatedAt
-        ? new Date((p as { updatedAt: Date }).updatedAt).toISOString()
+      profileUpdatedAt: (p as unknown as { updatedAt?: Date }).updatedAt
+        ? new Date((p as unknown as { updatedAt: Date }).updatedAt).toISOString()
         : null,
       totalApps: apps.length,
       emptyTitle,
