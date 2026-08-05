@@ -15,6 +15,12 @@ import {
   stopResumeWorker,
   isResumeWorkerRunning,
 } from "./dashboard-workers";
+import {
+  forgetJobRightSession,
+  listJobRightSessions,
+  openJobRightForConnect,
+  saveJobRightSession,
+} from "./jobright-sessions";
 
 function openSidePanel(windowId: number) {
   chrome.sidePanel.open({ windowId }).catch(() => {});
@@ -211,6 +217,53 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.action === "jobRightStatus") {
     sendResponse({ ok: true, ...getJobRightStatus() });
     return false;
+  }
+  if (msg.action === "jobRightListSessions") {
+    void listJobRightSessions()
+      .then((sessions) => sendResponse({ ok: true, sessions }))
+      .catch((err: unknown) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "List sessions failed",
+        })
+      );
+    return true;
+  }
+  if (msg.action === "jobRightConnect") {
+    void openJobRightForConnect()
+      .then((result) => sendResponse({ ok: true, ...result }))
+      .catch((err: unknown) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Connect failed",
+        })
+      );
+    return true;
+  }
+  if (msg.action === "jobRightSaveSession") {
+    const profileId = typeof msg.profileId === "string" ? msg.profileId : "";
+    const profileName = typeof msg.profileName === "string" ? msg.profileName : "";
+    void saveJobRightSession(profileId, profileName)
+      .then((session) => sendResponse({ ok: true, session }))
+      .catch((err: unknown) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Save session failed",
+        })
+      );
+    return true;
+  }
+  if (msg.action === "jobRightForgetSession") {
+    const profileId = typeof msg.profileId === "string" ? msg.profileId : "";
+    void forgetJobRightSession(profileId)
+      .then(() => sendResponse({ ok: true }))
+      .catch((err: unknown) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Forget session failed",
+        })
+      );
+    return true;
   }
   if (msg.action === "startJobRightRun") {
     const jobs = Array.isArray(msg.jobs) ? msg.jobs : [];

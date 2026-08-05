@@ -128,6 +128,18 @@ button.primary { background: var(--accent); border-color: var(--accent); font-we
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 button.danger { border-color: #7f1d1d; color: #fecaca; }
 button.busy { opacity: 0.85; }
+button.ghost {
+  background: transparent;
+  padding: 4px 8px;
+  font-size: 0.75rem;
+}
+button.danger-text { color: #fca5a5; border-color: transparent; }
+.jr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
 
 table {
   width: 100%;

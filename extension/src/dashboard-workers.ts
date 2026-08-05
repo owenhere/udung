@@ -1,6 +1,6 @@
 /**
  * Dashboard JobRight / Autobid / Resume control surface for chrome.runtime messages.
- * JobRight uses the logged-in Chrome tab (sequential per selected profile).
+ * JobRight: per-profile cookie session → sequential bulk save on the Chrome tab.
  */
 
 import { getBaseUrl } from "./api";
@@ -11,6 +11,7 @@ import {
   runResumeWorker,
   stopResumeWorker,
 } from "./background-resume-worker";
+import { hasJobRightSession, prepareJobRightTabForProfile } from "./jobright-sessions";
 
 export type JrJob = {
   profileId: string;
@@ -124,7 +125,28 @@ export async function startJobRightRun(jobs: JrJob[]): Promise<void> {
       if (jrRun.stopRequested) break;
       const w = jrRun.workers[job.profileId];
       if (!w) continue;
-      w.status = "Running (logged-in JobRight tab)…";
+
+      const connected = await hasJobRightSession(job.profileId);
+      if (!connected) {
+        w.status = "No JobRight session — Connect → Save session first";
+        continue;
+      }
+
+      try {
+        w.status = "Applying JobRight session cookies…";
+        await prepareJobRightTabForProfile(job.profileId);
+      } catch (err) {
+        w.status =
+          err instanceof Error ? err.message : "Failed to apply JobRight session";
+        continue;
+      }
+
+      if (jrRun.stopRequested) {
+        w.status = "Stopped";
+        break;
+      }
+
+      w.status = "Running (this profile’s JobRight account)…";
 
       const onProgress = (msg: {
         type?: string;
