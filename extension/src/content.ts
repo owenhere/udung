@@ -915,23 +915,43 @@ function isCodeBlockWrapperPre(el: Element): boolean {
 }
 
 function extractCodeMirrorBlock(root: ParentNode): string {
+  let best = "";
+  let bestScore = -1;
   for (const selector of CODE_MIRROR_SELECTORS) {
     const elements = root.querySelectorAll<HTMLElement>(selector);
     for (let i = elements.length - 1; i >= 0; i--) {
       const text = (elements[i].textContent ?? "").trim();
       if (text.length < 2) continue;
-      if (text.includes("{") || text.startsWith("[")) return text;
+      if (!text.includes("{") && !text.startsWith("[")) continue;
+      const score = scoreAssistantCodeBlock(text);
+      if (score > bestScore) {
+        bestScore = score;
+        best = text;
+      }
     }
   }
-  return "";
+  return best;
+}
+
+function looksLikeJobInputPayload(text: string): boolean {
+  // Full job JSON we paste into ChatGPT — never treat as the assistant update/generate reply.
+  return (
+    text.includes('"jd"') &&
+    text.includes('"profile"') &&
+    (text.includes('"company"') || text.includes('"title"'))
+  );
 }
 
 function scoreAssistantCodeBlock(text: string): number {
   let score = text.length;
+  if (looksLikeJobInputPayload(text)) score -= 200000;
   if (text.includes('"answer"')) score += 20000;
   if (text.includes('"answers"')) score += 20000;
+  // Update-mode patches (original/updated) — prefer over full profiles / job payloads.
+  if (text.includes('"original"') && text.includes('"updated"')) score += 40000;
+  if (text.includes('"exp_add"') || text.includes('"skills_add"')) score += 25000;
   if (text.includes('"info"')) score += 25000;
-  if (text.includes('"experience"')) score += 15000;
+  if (text.includes('"experience"') || text.includes('"exp"')) score += 15000;
   if (text.includes('"descriptionLines"')) score += 12000;
   if (text.includes("{")) score += 10000;
   if (text.startsWith("[")) score += 8000;
@@ -1045,11 +1065,14 @@ function getLastAssistantRawText(): string {
 function hasMeaningfulAssistantResponse(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed.length < 2) return false;
+  // Ignore the job JSON we just pasted if it somehow appears as "assistant" text.
+  if (looksLikeJobInputPayload(trimmed) && !trimmed.includes('"original"')) return false;
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     return trimmed.length > 10;
   }
   if (/```(?:json)?/i.test(trimmed)) return true;
   if (trimmed.includes('"answer"') || trimmed.includes('"answers"')) return true;
+  if (trimmed.includes('"original"') && trimmed.includes('"updated"')) return true;
   if (trimmed.includes('"info"') && trimmed.includes('"experience"')) return true;
   if (extractValidJsonString(trimmed)) return true;
   return trimmed.length > 5;
@@ -1266,18 +1289,30 @@ async function submitPromptAndGetCode(
   });
   if (!sendReady) throw new Error("Send button not available after setting prompt.");
 
+  // Must wait for a *new* assistant turn — otherwise a prior reply is treated as this job's answer
+  // (common with low delayBeforePoll, which made resume update Fail while GPT still looked correct).
+  const turnsBeforeSend = countAssistantTurns();
+  const baselineText = getLastAssistantRawText();
+
   const sent = clickSendPrompt();
   if (!sent) throw new Error("Send button not available.");
 
-  await sleep(Math.min(delayMsBeforePoll, 800));
+  await sleep(Math.min(Math.max(delayMsBeforePoll, 0), 800));
 
-  await waitUntil(
-    () => isGenerating() || hasMeaningfulAssistantResponse(getLastAssistantRawText()),
-    { timeoutMs: Math.min(timeoutMs, 15000), intervalMs: 250 }
+  const started = await waitUntil(
+    () => isGenerating() || countAssistantTurns() > turnsBeforeSend,
+    { timeoutMs: Math.min(timeoutMs, 45000), intervalMs: 250 }
   );
+  if (!started) {
+    throw new Error("ChatGPT did not start generating a new reply after send.");
+  }
 
   const finished = await waitUntil(
-    () => !isGenerating() && hasMeaningfulAssistantResponse(getLastAssistantRawText()),
+    () =>
+      !isGenerating() &&
+      countAssistantTurns() > turnsBeforeSend &&
+      hasMeaningfulAssistantResponse(getLastAssistantRawText()) &&
+      getLastAssistantRawText() !== baselineText,
     { timeoutMs, intervalMs: 400 }
   );
   if (!finished) throw new Error("Timed out waiting for response to finish.");
@@ -1289,6 +1324,9 @@ async function submitPromptAndGetCode(
   );
   if (!hasMeaningfulAssistantResponse(raw)) {
     throw new Error("ChatGPT returned an empty answer");
+  }
+  if (looksLikeJobInputPayload(raw) && !raw.includes('"original"')) {
+    throw new Error("Scraped job input JSON instead of ChatGPT update/generate reply");
   }
   return raw;
 }

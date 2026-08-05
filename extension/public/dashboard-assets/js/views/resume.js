@@ -134,7 +134,8 @@ export function mount(root) {
       box.innerHTML = simpleProgressCard(`Resume · ${p?.mode || ""}`, [
         `${run?.running ? "Running" : "Idle"} · OK ${p?.succeeded ?? 0} · Fail ${p?.failed ?? 0} · Depth ${p?.queueDepth ?? "—"} · ${p?.currentFile || ""}`,
         p?.status || "",
-      ]);
+        p?.lastError ? `Last error: ${p.lastError}` : "",
+      ].filter(Boolean));
     }
     startBtn.disabled = !!run?.running;
     stopBtn.disabled = !run?.running;

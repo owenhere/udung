@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { promises as fs } from "fs";
+import path from "path";
 import {
   ensureExtensionStorageDirExists,
   listTopLevelJsonFiles,
@@ -14,6 +15,9 @@ type UpdateBody = {
   json?: string;
   data?: Record<string, unknown>;
   updates?: string;
+  /** Prefer direct file match when the worker already knows the job-json filename. */
+  filename?: string;
+  file?: string;
 };
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -548,6 +552,7 @@ export async function POST(request: Request) {
     const incomingJson = readString(body.json);
     const incomingData = isObject(body.data) ? body.data : null;
     const rawUpdates = readString(body.updates);
+    const incomingFilename = readString(body.filename) || readString(body.file);
     
     if (!rawUpdates) {
       return NextResponse.json({ success: false, error: "updates is required" }, { status: 400 });
@@ -565,25 +570,57 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: "updates JSON must be an object" }, { status: 400 });
     }
 
-    const storageDir = await ensureExtensionStorageDirExists();
-    const files = await listTopLevelJsonFiles(storageDir);
+    // Reject accidental scrape of the pasted job payload as "updates"
+    if (
+      typeof updatesData.jd === "string" &&
+      isObject(updatesData.profile) &&
+      (typeof updatesData.company === "string" || typeof updatesData.title === "string")
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "updates looks like the job input JSON, not an update patch (scraped wrong ChatGPT message)",
+        },
+        { status: 400 }
+      );
+    }
 
+    const storageDir = await ensureExtensionStorageDirExists();
     let bestPath = "";
     let bestData: Record<string, unknown> | null = null;
     let bestScore = -1;
 
-    for (const filePath of files) {
+    const basename = incomingFilename ? path.basename(incomingFilename) : "";
+    if (basename && basename.endsWith(".json")) {
+      const directPath = path.join(storageDir, basename);
       try {
-        const raw = await fs.readFile(filePath, "utf8");
+        const raw = await fs.readFile(directPath, "utf8");
         const parsed = JSON.parse(raw) as Record<string, unknown>;
-        const score = findMatchScore(parsed, incomingData, incomingJson);
-        if (score > bestScore) {
-          bestScore = score;
-          bestPath = filePath;
-          bestData = parsed;
-        }
+        bestPath = directPath;
+        bestData = parsed;
+        bestScore = 1000;
       } catch {
-        // ignore malformed files
+        // fall through to fuzzy match
+      }
+    }
+
+    if (bestScore <= 0) {
+      const files = await listTopLevelJsonFiles(storageDir);
+
+      for (const filePath of files) {
+        try {
+          const raw = await fs.readFile(filePath, "utf8");
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          const score = findMatchScore(parsed, incomingData, incomingJson);
+          if (score > bestScore) {
+            bestScore = score;
+            bestPath = filePath;
+            bestData = parsed;
+          }
+        } catch {
+          // ignore malformed files
+        }
       }
     }
 

@@ -13,6 +13,8 @@ export type ResumeProgress = {
   failed: number;
   currentFile?: string;
   queueDepth: number;
+  /** Last failure reason — kept after status moves on to the next job. */
+  lastError?: string;
 };
 
 type ResumeOptions = {
@@ -250,6 +252,16 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
         if (!submit.ok) throw new Error(submit.error || "ChatGPT submit failed");
         const code = String(submit.code || submit.raw || "").trim();
         if (!code) throw new Error("ChatGPT returned empty code");
+        if (
+          options.mode === "update" &&
+          code.includes('"jd"') &&
+          code.includes('"profile"') &&
+          !code.includes('"original"')
+        ) {
+          throw new Error(
+            "Scraped job input JSON instead of update patch — ChatGPT reply not captured"
+          );
+        }
 
         emit({ status: "Saving profile updates…" });
         const updateRes = await raceStop(
@@ -258,7 +270,13 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(
               options.mode === "update"
-                ? { json: jsonText, data: next.data, updates: code }
+                ? {
+                    json: jsonText,
+                    data: next.data,
+                    updates: code,
+                    filename: next.filename || undefined,
+                    file: next.file || undefined,
+                  }
                 : { json: jsonText, data: next.data, code }
             ),
           })
@@ -304,6 +322,7 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
           status: `OK ${fileLabel}`,
           succeeded: resumeProgress?.succeeded,
           processed: resumeProgress?.processed,
+          lastError: undefined,
         });
       } catch (err) {
         if (resumeStop || (err instanceof Error && err.message === "Stopped")) {
@@ -314,10 +333,12 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
           resumeProgress.failed += 1;
           resumeProgress.processed += 1;
         }
+        const message = err instanceof Error ? err.message : "Resume job failed";
         emit({
-          status: err instanceof Error ? err.message : "Resume job failed",
+          status: message,
           failed: resumeProgress?.failed,
           processed: resumeProgress?.processed,
+          lastError: message,
         });
       }
 
