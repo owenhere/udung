@@ -657,11 +657,40 @@ function composerHasPromptText(minLength = 1): boolean {
   return getComposerPromptText().length >= minLength;
 }
 
+function promptVerifyLength(prompt: string): number {
+  const trimmed = prompt.trim();
+  // For large JSON, require a meaningful prefix so we don't treat leftover "Ready" text as success.
+  if (trimmed.length >= 200) return Math.min(80, trimmed.length);
+  return Math.min(20, Math.max(1, trimmed.length));
+}
+
+function clearProseMirror(el: HTMLElement): void {
+  el.focus();
+  el.click();
+  const selection = window.getSelection();
+  if (selection) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  document.execCommand("selectAll", false);
+  document.execCommand("delete", false);
+}
+
 function pasteIntoProseMirror(el: HTMLElement, prompt: string): boolean {
   try {
     el.focus();
     const dataTransfer = new DataTransfer();
     dataTransfer.setData("text/plain", prompt);
+    // Some ProseMirror builds prefer text/html for multi-line payloads.
+    dataTransfer.setData(
+      "text/html",
+      `<meta charset="utf-8"><pre>${prompt
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")}</pre>`
+    );
     const pasteEvent = new ClipboardEvent("paste", {
       bubbles: true,
       cancelable: true,
@@ -669,33 +698,51 @@ function pasteIntoProseMirror(el: HTMLElement, prompt: string): boolean {
     });
     // ProseMirror often preventDefault() after handling paste — still success if text lands.
     el.dispatchEvent(pasteEvent);
-    return composerHasPromptText(Math.min(20, prompt.trim().length));
+    return composerHasPromptText(promptVerifyLength(prompt));
   } catch {
     return false;
   }
 }
 
+/** Chunked insertText — reliable for large single-line JSON that paste often drops. */
+function insertTextChunked(el: HTMLElement, prompt: string, chunkSize = 1000): boolean {
+  el.focus();
+  for (let i = 0; i < prompt.length; i += chunkSize) {
+    const chunk = prompt.slice(i, i + chunkSize);
+    const ok = document.execCommand("insertText", false, chunk);
+    if (!ok) {
+      el.dispatchEvent(
+        new InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "insertText",
+          data: chunk,
+        })
+      );
+      document.execCommand("insertText", false, chunk);
+    }
+  }
+  dispatchInputEvents(el);
+  return composerHasPromptText(promptVerifyLength(prompt));
+}
+
 function setProseMirrorValue(el: HTMLElement, prompt: string): boolean {
   try {
-    el.focus();
-    el.click();
+    clearProseMirror(el);
 
-    const selection = window.getSelection();
-    if (selection) {
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }
-
-    document.execCommand("selectAll", false);
-
-    // Prefer paste — ProseMirror often ignores execCommand insertText for large payloads.
-    if (pasteIntoProseMirror(el, prompt) && composerHasPromptText(Math.min(20, prompt.trim().length))) {
+    // Prefer paste — ProseMirror often ignores a single huge insertText.
+    if (pasteIntoProseMirror(el, prompt)) {
       return true;
     }
 
-    const inserted = document.execCommand("insertText", false, prompt);
+    clearProseMirror(el);
+    if (insertTextChunked(el, prompt)) {
+      return true;
+    }
+
+    // One-shot insertText (works for shorter prompts).
+    clearProseMirror(el);
+    document.execCommand("insertText", false, prompt);
     el.dispatchEvent(
       new InputEvent("input", {
         bubbles: true,
@@ -704,37 +751,43 @@ function setProseMirrorValue(el: HTMLElement, prompt: string): boolean {
         data: prompt.slice(0, 100),
       })
     );
-
-    if (composerHasPromptText(Math.min(20, prompt.trim().length))) {
+    if (composerHasPromptText(promptVerifyLength(prompt))) {
       return true;
     }
 
-    if (!inserted) {
-      // Last resort: replace DOM content and fire input events.
-      el.innerHTML = "";
-      const paragraph = document.createElement("p");
-      paragraph.textContent = prompt;
-      el.appendChild(paragraph);
-      dispatchInputEvents(el);
-      el.dispatchEvent(
-        new InputEvent("input", {
-          bubbles: true,
-          cancelable: true,
-          inputType: "insertFromPaste",
-          data: prompt.slice(0, 100),
-        })
-      );
-    }
-
-    return composerHasPromptText(1) || true;
-  } catch {
-    el.textContent = prompt;
-    dispatchInputEvents(el);
-    return true;
+    console.warn("[Udung] setProseMirrorValue: DOM/paste insert failed", {
+      promptLen: prompt.length,
+      composerLen: getComposerPromptText().length,
+    });
+    return false;
+  } catch (err) {
+    console.warn("[Udung] setProseMirrorValue error", err);
+    return false;
   }
 }
 
-function setPromptValue(prompt: string): boolean {
+async function insertPromptViaDebugger(prompt: string): Promise<boolean> {
+  try {
+    const inputEl = getPromptInput();
+    inputEl?.focus();
+    inputEl?.click();
+    const res = (await chrome.runtime.sendMessage({
+      action: "chatgptDebuggerInsertText",
+      text: prompt,
+    })) as { ok?: boolean; error?: string } | undefined;
+    if (!res?.ok) {
+      console.warn("[Udung] debugger insert failed", res?.error);
+      return false;
+    }
+    await sleep(150);
+    return composerHasPromptText(promptVerifyLength(prompt));
+  } catch (err) {
+    console.warn("[Udung] debugger insert error", err);
+    return false;
+  }
+}
+
+async function setPromptValue(prompt: string): Promise<boolean> {
   const inputEl = getPromptInput();
   if (!inputEl) {
     console.warn("[Udung] setPromptValue: prompt input not found");
@@ -748,19 +801,24 @@ function setPromptValue(prompt: string): boolean {
     )?.set;
     nativeInputValueSetter?.call(inputEl, prompt);
     dispatchInputEvents(inputEl);
-    return true;
+    return inputEl.value.trim().length >= promptVerifyLength(prompt);
   }
 
   if (
     inputEl.getAttribute("contenteditable") === "true" ||
     inputEl.classList.contains("ProseMirror")
   ) {
-    return setProseMirrorValue(inputEl, prompt);
+    if (setProseMirrorValue(inputEl, prompt)) return true;
+    // Large JSON / background iframes: CDP Input.insertText is trusted and more reliable.
+    if (prompt.length >= 500 || !composerHasPromptText(1)) {
+      return insertPromptViaDebugger(prompt);
+    }
+    return false;
   }
 
   inputEl.textContent = prompt;
   dispatchInputEvents(inputEl);
-  return true;
+  return composerHasPromptText(promptVerifyLength(prompt));
 }
 
 function submitPromptViaEnter(inputEl: HTMLElement): void {
@@ -1177,11 +1235,17 @@ async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsA
     // Initial master prompts are large; allow a longer reply wait than the default 60s.
     const replyTimeoutMs = Math.max(timeoutMs, 180000);
 
+    // Wait until prior generation is fully done and composer is editable.
+    await waitUntil(() => !isGenerating() && Boolean(getPromptInput()), {
+      timeoutMs: Math.min(replyTimeoutMs, 30000),
+      intervalMs: 250,
+    });
+
     let promptSet = false;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      promptSet = setPromptValue(prompt);
-      if (promptSet && composerHasPromptText(Math.min(20, prompt.length))) break;
-      await sleep(400);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      promptSet = await setPromptValue(prompt);
+      if (promptSet && composerHasPromptText(promptVerifyLength(prompt))) break;
+      await sleep(500);
     }
     if (!promptSet) {
       throw new Error("Cannot find prompt input to send initial prompt.");
@@ -1210,23 +1274,27 @@ async function submitPromptAndGetCode(
   delayMsBeforePoll = 2000,
   delayMsAfterDone = 1200
 ): Promise<string> {
-  const hasInput = await waitUntil(() => Boolean(getPromptInput()), {
-    timeoutMs: Math.min(timeoutMs, 30000),
+  const hasInput = await waitUntil(() => Boolean(getPromptInput()) && !isGenerating(), {
+    timeoutMs: Math.min(timeoutMs, 45000),
     intervalMs: 250,
   });
   if (!hasInput) {
     throw new Error(
-      "Prompt input not found. Open chatgpt.com with the composer visible, then reload the Udung extension."
+      "Prompt input not found (or ChatGPT still generating). Open chatgpt.com with the composer visible, then reload the herex extension."
     );
   }
 
   let promptSet = false;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    promptSet = setPromptValue(prompt);
-    if (promptSet && composerHasPromptText(Math.min(20, prompt.trim().length))) break;
-    await sleep(400);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    promptSet = await setPromptValue(prompt);
+    if (promptSet && composerHasPromptText(promptVerifyLength(prompt))) break;
+    await sleep(500);
   }
-  if (!promptSet) throw new Error("Unable to set prompt text.");
+  if (!promptSet) {
+    throw new Error(
+      `Unable to set prompt text into ChatGPT composer (len=${prompt.length}, seen=${getComposerPromptText().length}).`
+    );
+  }
   if (!composerHasPromptText(1)) {
     throw new Error("Could not insert prompt text into ChatGPT composer.");
   }

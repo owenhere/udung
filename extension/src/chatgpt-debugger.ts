@@ -160,3 +160,134 @@ export async function ensureChatGptDebuggerForSlot(
   await attachChatGptDebugger(tabId);
   await pulseChatGptDebugger(tabId);
 }
+
+async function listIframeSessionIds(tabId: number): Promise<string[]> {
+  const ids: string[] = [];
+  for (let idx = 0; idx < 8; idx++) {
+    const sessionId = iframeSessions.get(sessionKey(tabId, idx));
+    if (sessionId) ids.push(sessionId);
+  }
+  return ids;
+}
+
+async function sessionHasFocusedComposer(
+  tabId: number,
+  sessionId: string
+): Promise<boolean> {
+  try {
+    const result = await sendCommand(debuggee(tabId, sessionId), "Runtime.evaluate", {
+      expression: `(() => {
+        const ae = document.activeElement;
+        if (!ae) return false;
+        if (ae.id === "prompt-textarea") return true;
+        if (ae.closest?.("#prompt-textarea, .ProseMirror[contenteditable='true']")) return true;
+        return false;
+      })()`,
+      returnByValue: true,
+    });
+    return Boolean((result as { result?: { value?: boolean } }).result?.value);
+  } catch {
+    return false;
+  }
+}
+
+async function focusComposerInSession(tabId: number, sessionId: string): Promise<boolean> {
+  try {
+    const result = await sendCommand(debuggee(tabId, sessionId), "Runtime.evaluate", {
+      expression: `(() => {
+        const el =
+          document.querySelector('form[data-type="unified-composer"] #prompt-textarea') ||
+          document.querySelector("#prompt-textarea") ||
+          document.querySelector('.ProseMirror[contenteditable="true"]');
+        if (!el) return false;
+        el.focus();
+        el.click?.();
+        return true;
+      })()`,
+      returnByValue: true,
+    });
+    return Boolean((result as { result?: { value?: boolean } }).result?.value);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Type into the ChatGPT composer via CDP Input.insertText (trusted).
+ * Prefer the iframe whose composer is focused; otherwise try each chatgpt iframe.
+ */
+export async function insertTextViaDebugger(
+  tabId: number,
+  text: string,
+  chunkSize = 1200
+): Promise<{ ok: boolean; error?: string; chars?: number }> {
+  if (!text) return { ok: false, error: "Empty text" };
+  await attachChatGptDebugger(tabId);
+  await pulseChatGptDebugger(tabId);
+
+  const sessions = await listIframeSessionIds(tabId);
+  if (sessions.length === 0) {
+    return { ok: false, error: "No ChatGPT iframe debugger sessions attached" };
+  }
+
+  let targetSession: string | null = null;
+  for (const sessionId of sessions) {
+    if (await sessionHasFocusedComposer(tabId, sessionId)) {
+      targetSession = sessionId;
+      break;
+    }
+  }
+  if (!targetSession) {
+    for (const sessionId of sessions) {
+      if (await focusComposerInSession(tabId, sessionId)) {
+        targetSession = sessionId;
+        break;
+      }
+    }
+  }
+  if (!targetSession) {
+    return { ok: false, error: "Could not focus ChatGPT composer in any iframe" };
+  }
+
+  // Select-all + delete so we replace any leftover composer text.
+  try {
+    await sendCommand(debuggee(tabId, targetSession), "Input.dispatchKeyEvent", {
+      type: "keyDown",
+      modifiers: 2, // Ctrl
+      key: "a",
+      code: "KeyA",
+      windowsVirtualKeyCode: 65,
+    });
+    await sendCommand(debuggee(tabId, targetSession), "Input.dispatchKeyEvent", {
+      type: "keyUp",
+      modifiers: 2,
+      key: "a",
+      code: "KeyA",
+      windowsVirtualKeyCode: 65,
+    });
+    await sleep(40);
+    await sendCommand(debuggee(tabId, targetSession), "Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Backspace",
+      code: "Backspace",
+      windowsVirtualKeyCode: 8,
+    });
+    await sendCommand(debuggee(tabId, targetSession), "Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Backspace",
+      code: "Backspace",
+      windowsVirtualKeyCode: 8,
+    });
+    await sleep(40);
+  } catch {
+    // continue — insert may still work on empty composer
+  }
+
+  for (let i = 0; i < text.length; i += chunkSize) {
+    const chunk = text.slice(i, i + chunkSize);
+    await sendCommand(debuggee(tabId, targetSession), "Input.insertText", { text: chunk });
+    if (i + chunkSize < text.length) await sleep(15);
+  }
+
+  return { ok: true, chars: text.length };
+}

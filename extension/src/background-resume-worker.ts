@@ -227,8 +227,9 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
           sinceNewChat = 0;
         }
 
-        const jsonText = JSON.stringify(next.data);
-        emit({ status: "Submitting job to ChatGPT…" });
+        // Pretty JSON inserts reliably into ProseMirror (single-line stringify often fails).
+        const jsonText = JSON.stringify(next.data, null, 2);
+        emit({ status: `Submitting job JSON (${jsonText.length} chars)…` });
         const submit = await raceStop(
           sendTabMessage<{
             ok?: boolean;
