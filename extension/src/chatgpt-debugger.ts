@@ -247,6 +247,27 @@ async function sessionHref(tabId: number, sessionId: string): Promise<string> {
   }
 }
 
+async function sessionHerexSlot(tabId: number, sessionId: string): Promise<ChatGptFrameSlot | null> {
+  try {
+    const result = await sendCommand(debuggee(tabId, sessionId), "Runtime.evaluate", {
+      expression: `(() => {
+        if (window.name === "chatgpt-resume") return "resume";
+        if (window.name === "chatgpt-bidqa") return "bidqa";
+        try {
+          const q = new URLSearchParams(location.search).get("herex_slot");
+          if (q === "resume" || q === "bidqa") return q;
+        } catch {}
+        return null;
+      })()`,
+      returnByValue: true,
+    });
+    const v = (result as { result?: { value?: string | null } }).result?.value;
+    return v === "resume" || v === "bidqa" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveSessionForSlot(
   tabId: number,
   preferSlot?: ChatGptFrameSlot
@@ -256,8 +277,9 @@ async function resolveSessionForSlot(
     if (mapped) return mapped;
 
     for (const sessionId of await listIframeSessionIds(tabId)) {
-      const href = await sessionHref(tabId, sessionId);
-      const slot = slotFromTargetUrl(href);
+      const slot =
+        slotFromTargetUrl(await sessionHref(tabId, sessionId)) ||
+        (await sessionHerexSlot(tabId, sessionId));
       if (slot) {
         iframeSessionsBySlot.set(slotSessionKey(tabId, slot), sessionId);
       }
@@ -268,8 +290,10 @@ async function resolveSessionForSlot(
   for (const sessionId of await listIframeSessionIds(tabId)) {
     if (await sessionHasFocusedComposer(tabId, sessionId)) return sessionId;
   }
-  for (const sessionId of await listIframeSessionIds(tabId)) {
-    if (await focusComposerInSession(tabId, sessionId)) return sessionId;
+  // Prefer focusing the requested slot's session only — never the other session first.
+  if (preferSlot) {
+    const mapped = iframeSessionsBySlot.get(slotSessionKey(tabId, preferSlot));
+    if (mapped && (await focusComposerInSession(tabId, mapped))) return mapped;
   }
   return null;
 }

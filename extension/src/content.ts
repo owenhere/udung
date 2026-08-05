@@ -90,6 +90,7 @@ type ContentResponse =
       ok: true;
       selection?: string;
       isChatGpt?: boolean;
+      slot?: "resume" | "bidqa";
       code?: string;
       raw?: string;
       negativeCount?: number;
@@ -420,6 +421,27 @@ function clickNewChatButton(): boolean {
 
 function isChatGptPage(): boolean {
   return /(^|\.)chatgpt\.com$/i.test(location.hostname) || /(^|\.)chat\.openai\.com$/i.test(location.hostname);
+}
+
+/**
+ * Session A/B identity. Prefer window.name set by the dashboard iframe
+ * (name="chatgpt-resume" | "chatgpt-bidqa") — that is per-frame and survives SPA nav.
+ * Do NOT use sessionStorage: both chatgpt.com iframes share it and overwrite each other.
+ */
+function getHerexSlot(): "resume" | "bidqa" | null {
+  if (!isChatGptPage()) return null;
+  if (window.name === "chatgpt-resume") return "resume";
+  if (window.name === "chatgpt-bidqa") return "bidqa";
+  try {
+    const fromQuery = new URLSearchParams(location.search).get("herex_slot");
+    if (fromQuery === "resume" || fromQuery === "bidqa") {
+      // Re-assert frame name if the parent set it but something cleared window.name.
+      return fromQuery;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 function isJobrightPage(): boolean {
@@ -1714,7 +1736,11 @@ function registerMessageListener(): void {
     }
 
     if (msg.action === "bidPing" || msg.action === "chatgptPing") {
-      sendResponse({ ok: true, isChatGpt: isChatGptPage() });
+      sendResponse({
+        ok: true,
+        isChatGpt: isChatGptPage(),
+        slot: getHerexSlot() ?? undefined,
+      });
       return;
     }
 

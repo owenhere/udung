@@ -69,12 +69,18 @@ function wireChatGptHost() {
     if (which === "resume" || which === "both") {
       resumeReady = false;
       mark(resumePill, "Session A", false);
-      if (resume) resume.src = `https://chatgpt.com/?herex_slot=resume&_=${Date.now()}`;
+      if (resume) {
+        resume.name = "chatgpt-resume";
+        resume.src = `https://chatgpt.com/?herex_slot=resume&_=${Date.now()}`;
+      }
     }
     if (which === "bidqa" || which === "both") {
       bidReady = false;
       mark(bidqaPill, "Session B", false);
-      if (bidqa) bidqa.src = `https://chatgpt.com/?herex_slot=bidqa&_=${Date.now()}`;
+      if (bidqa) {
+        bidqa.name = "chatgpt-bidqa";
+        bidqa.src = `https://chatgpt.com/?herex_slot=bidqa&_=${Date.now()}`;
+      }
     }
   }
 

@@ -165,7 +165,7 @@ export async function sendTabMessage<T extends Record<string, unknown>>(
           if (attempt > 0) await pulseChatGptDebugger(tabId);
         }
         // Wait for the *correct* session iframe (never fall back to the other slot).
-        await waitForChatGptSlotFrame(tabId, slot, attempt === 0 ? 45000 : 15000);
+        await waitForChatGptSlotFrame(tabId, slot, attempt === 0 ? 15000 : 8000);
         const frameId = await resolveChatGptFrameId(tabId, slot);
 
         // Large prompts: fill via CDP in the SW, then ask content only to Send + wait.
@@ -279,25 +279,37 @@ export async function ensureChatGptTabReady(
   }
 
   if (tabId == null) {
-    const tab = await openOrFocusChatGptFramesPage();
-    if (!tab.id) throw new Error("Unable to open ChatGPT frames page");
-    tabId = tab.id;
-    await waitForTabComplete(tabId, 45000);
+    tabId = (await findChatGptFramesTabId()) ?? undefined;
   }
 
-  // Wait specifically for this session's iframe (Session A vs B), not "any" chatgpt frame.
-  await waitForChatGptSlotFrame(tabId, slot, 60000);
+  if (tabId == null) {
+    // Only open/focus a tab if none exists yet.
+    const tab = await openOrFocusChatGptFramesPage({ activate: true });
+    if (!tab.id) throw new Error("Unable to open ChatGPT frames page");
+    tabId = tab.id;
+    await waitForTabComplete(tabId, 20000);
+  }
 
-  const ping = await sendTabMessage<{ ok?: boolean; isChatGpt?: boolean; error?: string }>(
-    tabId,
-    { action: "chatgptPing" },
-    { retries: 6, slot }
-  );
+  // Re-inject content scripts into iframes (fast if already present).
+  try {
+    await injectContentScript(tabId);
+  } catch {
+    // ignore
+  }
+
+  await waitForChatGptSlotFrame(tabId, slot, 20000);
+
+  const ping = await sendTabMessage<{
+    ok?: boolean;
+    isChatGpt?: boolean;
+    slot?: string;
+    error?: string;
+  }>(tabId, { action: "chatgptPing" }, { retries: 4, slot });
 
   if (!ping?.ok || !ping.isChatGpt) {
     throw new Error(
       ping?.error ||
-        "ChatGPT frame not ready. Open ChatGPT frames, log in inside a frame, wait until ready, then retry."
+        "ChatGPT frame not ready. Open dashboard → Resume, log in, wait until Session A is ready, then retry."
     );
   }
 

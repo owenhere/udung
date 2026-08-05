@@ -174,9 +174,10 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
       : "/api/extension/job-json/update";
 
   try {
-    emit({ status: "Waiting for ChatGPT Session A…" });
+    emit({ status: "Connecting to Session A…" });
     const tabId = await raceStop(ensureChatGptTabReady(undefined, "resume"));
     throwIfStopped();
+    emit({ status: "Attaching debugger to Session A…" });
     await ensureChatGptDebuggerForSlot(tabId, "resume");
     await raceStop(sendTabMessage(tabId, { action: "chatgptPing" }, { slot: "resume" }));
     emit({ status: "Waiting for job-json… (ChatGPT can stay in background)" });
