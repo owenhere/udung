@@ -105,11 +105,8 @@ async function sendToFrame(
 }
 
 /**
- * Drive ChatGPT via the content script inside the iframe.
- *
- * Important: do NOT push large prompts through chrome.debugger Input.insertText —
- * that debugger IPC is what made insert feel very slow. Debugger is only used by
- * the worker keep-alive (focus emulation) so ChatGPT works in the background.
+ * Drive ChatGPT via the content script inside the iframe (no chrome.debugger).
+ * Keep the herex dashboard Resume tab focused while workers run.
  */
 export async function sendTabMessage<T extends Record<string, unknown>>(
   tabId: number,
@@ -132,19 +129,6 @@ export async function sendTabMessage<T extends Record<string, unknown>>(
 
       const url = tab.url ?? "";
       if (isChatGptFramesPageUrl(url)) {
-        // Soft pulse only (no text via CDP).
-        if (attempt === 0) {
-          try {
-            const { isChatGptDebuggerAttached, pulseChatGptDebugger } = await import(
-              "./chatgpt-debugger"
-            );
-            if (isChatGptDebuggerAttached(tabId)) {
-              await pulseChatGptDebugger(tabId);
-            }
-          } catch {
-            // ignore
-          }
-        }
         const frameId = await resolveChatGptFrameId(tabId, slot);
         return (await sendToFrame(tabId, frameId, message)) as T;
       }

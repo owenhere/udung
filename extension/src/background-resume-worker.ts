@@ -1,5 +1,5 @@
 import { fetchWithAuth } from "./api";
-import { pulseChatGptDebugger, ensureChatGptDebuggerForSlot } from "./chatgpt-debugger";
+import { activateChatGptFramesTab } from "./chatgpt-frames-api";
 import { ensureChatGptTabReady, sendTabMessage } from "./tab-messaging";
 
 export type ResumeMode = "generate" | "update";
@@ -167,7 +167,6 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
 
   const excluded = new Set<string>();
   let sinceNewChat = 0;
-  let keepAlive: ReturnType<typeof setInterval> | null = null;
   const updatePath =
     options.mode === "update"
       ? "/api/extension/job-json/apply-updates"
@@ -177,16 +176,14 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
     emit({ status: "Connecting to Session A…" });
     const tabId = await raceStop(ensureChatGptTabReady(undefined, "resume"));
     throwIfStopped();
-    emit({ status: "Attaching debugger to Session A…" });
-    await ensureChatGptDebuggerForSlot(tabId, "resume");
+    // No chrome.debugger — keep the dashboard tab focused so ChatGPT is not throttled.
+    try {
+      await activateChatGptFramesTab(tabId);
+    } catch {
+      // ignore
+    }
     await raceStop(sendTabMessage(tabId, { action: "chatgptPing" }, { slot: "resume" }));
-    emit({ status: "Waiting for job-json… (ChatGPT can stay in background)" });
-
-    // Keep debugger lifecycle active so ChatGPT works without focusing the tab.
-    keepAlive = setInterval(() => {
-      if (resumeStop) return;
-      void pulseChatGptDebugger(tabId).catch(() => {});
-    }, 4000);
+    emit({ status: "Waiting for job-json… (keep dashboard Resume tab focused)" });
 
     while (!resumeStop) {
       const next = await fetchNext(options.mode, excluded);
@@ -340,9 +337,6 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
           : "Resume worker failed",
     });
   } finally {
-    if (keepAlive) clearInterval(keepAlive);
-    // Leave debugger attached while frames tab stays open (like Interviewly).
-    // Detach only if worker fully stops and user isn't mid-drive elsewhere.
     if (myRunId === resumeRunId) {
       resumeRunning = false;
       resumeStop = false;

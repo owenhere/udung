@@ -1,5 +1,6 @@
 import { fetchNextQaJob, failQaJob, submitQaAnswer } from "./qa-api";
 import { normalizeQuestionKey, parseBatchQaJsonResponse, parseSingleQaJsonResponse, looksLikeBatchJson } from "./chatgpt-parse";
+import { activateChatGptFramesTab } from "./chatgpt-frames-api";
 import { ensureChatGptTabReady, isConnectionError, sendTabMessage } from "./tab-messaging";
 
 const QA_WORKER_RUNNING_KEY = "qaWorkerRunning";
@@ -47,9 +48,14 @@ export async function runQaWorkerLoop(options: {
 
   try {
     chatGptTabId = await ensureChatGptTabReady(undefined, "bidqa");
+    try {
+      if (chatGptTabId != null) await activateChatGptFramesTab(chatGptTabId);
+    } catch {
+      // ignore
+    }
     sendWorkerProgress({
       phase: "running",
-      status: "Worker running — Session B frame · polling for questions...",
+      status: "Worker running — Session B · keep dashboard focused…",
     });
 
     while (qaWorkerRunning) {

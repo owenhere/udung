@@ -13,8 +13,7 @@
     "contextMenus",
     "webNavigation",
     "declarativeNetRequest",
-    "declarativeNetRequestWithHostAccess",
-    "debugger"
+    "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": ["<all_urls>"],
   "declarative_net_request": {

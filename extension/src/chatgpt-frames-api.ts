@@ -71,7 +71,7 @@ export async function openOrFocusChatGptFramesPage(options?: {
 }
 
 /**
- * Optional: bring frames tab forward. Prefer chrome.debugger for background drive.
+ * Optional: bring frames tab forward so ChatGPT is not background-throttled.
  */
 export async function activateChatGptFramesTab(tabId: number): Promise<void> {
   let tab: chrome.tabs.Tab;

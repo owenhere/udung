@@ -61,7 +61,8 @@ export function mount(root) {
       </div>
       <div class="progress" id="resumeProgress"></div>
       <p class="hint">
-        Log into ChatGPT in Session A on the left. Keep this dashboard tab open while the worker runs.
+        Log into ChatGPT in Session A on the left. Keep this dashboard tab focused while the worker runs
+        (no debugger mode).
       </p>
     </div>
   `;

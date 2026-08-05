@@ -204,60 +204,6 @@ function isLinkedInJob(applicationUrl: string, jobPageUrl: string): boolean {
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg.action === "keepChatGptFramesActive") {
-    void (async () => {
-      try {
-        const { findChatGptFramesTabId } = await import("./tab-messaging");
-        const { pulseChatGptDebugger, ensureChatGptDebuggerForSlot } = await import(
-          "./chatgpt-debugger"
-        );
-        let tabId = await findChatGptFramesTabId();
-        if (tabId == null && _sender.tab?.id != null) {
-          tabId = _sender.tab.id;
-        }
-        if (tabId != null) {
-          await ensureChatGptDebuggerForSlot(tabId, "resume");
-          await pulseChatGptDebugger(tabId);
-        }
-        sendResponse({ ok: true });
-      } catch (err) {
-        sendResponse({
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    })();
-    return true;
-  }
-
-  if (msg.action === "chatgptDebuggerInsertText") {
-    void (async () => {
-      try {
-        const text = typeof msg.text === "string" ? msg.text : "";
-        if (!text) {
-          sendResponse({ ok: false, error: "Empty text" });
-          return;
-        }
-        const { findChatGptFramesTabId } = await import("./tab-messaging");
-        const { insertTextViaDebugger } = await import("./chatgpt-debugger");
-        let tabId = _sender.tab?.id ?? null;
-        if (tabId == null) tabId = await findChatGptFramesTabId();
-        if (tabId == null) {
-          sendResponse({ ok: false, error: "No ChatGPT frames tab" });
-          return;
-        }
-        const result = await insertTextViaDebugger(tabId, text);
-        sendResponse(result);
-      } catch (err) {
-        sendResponse({
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    })();
-    return true;
-  }
-
   if (msg.type === "BID_PROGRESS" && msg.progress) {
     noteBidProgress(msg.progress as Record<string, unknown>);
   }

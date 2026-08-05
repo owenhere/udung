@@ -660,14 +660,8 @@ async function waitUntil(
   { timeoutMs = 60000, intervalMs = 250 }: { timeoutMs?: number; intervalMs?: number } = {}
 ): Promise<boolean> {
   const start = Date.now();
-  let lastKeepAlive = 0;
   while (Date.now() - start < timeoutMs) {
     if (condition()) return true;
-    // Background chatgpt.html tabs get throttled without debugger; ask SW to pulse CDP lifecycle.
-    if (isChatGptPage() && Date.now() - lastKeepAlive > 3000) {
-      lastKeepAlive = Date.now();
-      chrome.runtime.sendMessage({ action: "keepChatGptFramesActive" }).catch(() => {});
-    }
     await sleep(intervalMs);
   }
   return false;
@@ -706,8 +700,7 @@ function clearProseMirror(el: HTMLElement): void {
 function setProseMirrorValue(el: HTMLElement, prompt: string): boolean {
   try {
     clearProseMirror(el);
-    // Local insertText in the page — fast. Avoid clipboard paste (file upload) and
-    // avoid chrome.debugger Input.insertText (slow IPC for large prompts).
+    // Local insertText in the page — fast. Avoid clipboard paste (file upload).
     const ok = document.execCommand("insertText", false, prompt);
     if (ok && composerHasPromptText(promptVerifyLength(prompt))) {
       return true;
