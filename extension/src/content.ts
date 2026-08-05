@@ -75,7 +75,10 @@ type ContentMessage =
       delayMsBeforePoll?: number;
       delayMsAfterDone?: number;
       timeoutMs?: number;
+      /** Background already filled the composer via CDP — only send + wait. */
+      preFilled?: boolean;
     }
+  | { action: "chatgptFocusComposer" }
   | {
       action: "highlightKeywords";
       positive: string[];
@@ -766,27 +769,6 @@ function setProseMirrorValue(el: HTMLElement, prompt: string): boolean {
   }
 }
 
-async function insertPromptViaDebugger(prompt: string): Promise<boolean> {
-  try {
-    const inputEl = getPromptInput();
-    inputEl?.focus();
-    inputEl?.click();
-    const res = (await chrome.runtime.sendMessage({
-      action: "chatgptDebuggerInsertText",
-      text: prompt,
-    })) as { ok?: boolean; error?: string } | undefined;
-    if (!res?.ok) {
-      console.warn("[Udung] debugger insert failed", res?.error);
-      return false;
-    }
-    await sleep(150);
-    return composerHasPromptText(promptVerifyLength(prompt));
-  } catch (err) {
-    console.warn("[Udung] debugger insert error", err);
-    return false;
-  }
-}
-
 async function setPromptValue(prompt: string): Promise<boolean> {
   const inputEl = getPromptInput();
   if (!inputEl) {
@@ -808,17 +790,21 @@ async function setPromptValue(prompt: string): Promise<boolean> {
     inputEl.getAttribute("contenteditable") === "true" ||
     inputEl.classList.contains("ProseMirror")
   ) {
-    if (setProseMirrorValue(inputEl, prompt)) return true;
-    // Large JSON / background iframes: CDP Input.insertText is trusted and more reliable.
-    if (prompt.length >= 500 || !composerHasPromptText(1)) {
-      return insertPromptViaDebugger(prompt);
-    }
-    return false;
+    // DOM-only. Never call background from here — that deadlocks while SW awaits this frame.
+    return setProseMirrorValue(inputEl, prompt);
   }
 
   inputEl.textContent = prompt;
   dispatchInputEvents(inputEl);
   return composerHasPromptText(promptVerifyLength(prompt));
+}
+
+function focusComposer(): boolean {
+  const inputEl = getPromptInput();
+  if (!inputEl) return false;
+  inputEl.focus();
+  inputEl.click();
+  return true;
 }
 
 function submitPromptViaEnter(inputEl: HTMLElement): void {
@@ -1272,7 +1258,8 @@ async function submitPromptAndGetCode(
   prompt: string,
   timeoutMs = 180000,
   delayMsBeforePoll = 2000,
-  delayMsAfterDone = 1200
+  delayMsAfterDone = 1200,
+  preFilled = false
 ): Promise<string> {
   const hasInput = await waitUntil(() => Boolean(getPromptInput()) && !isGenerating(), {
     timeoutMs: Math.min(timeoutMs, 45000),
@@ -1284,19 +1271,32 @@ async function submitPromptAndGetCode(
     );
   }
 
-  let promptSet = false;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    promptSet = await setPromptValue(prompt);
-    if (promptSet && composerHasPromptText(promptVerifyLength(prompt))) break;
-    await sleep(500);
-  }
-  if (!promptSet) {
-    throw new Error(
-      `Unable to set prompt text into ChatGPT composer (len=${prompt.length}, seen=${getComposerPromptText().length}).`
+  if (preFilled) {
+    focusComposer();
+    const ready = await waitUntil(
+      () => composerHasPromptText(promptVerifyLength(prompt)),
+      { timeoutMs: 15000, intervalMs: 200 }
     );
-  }
-  if (!composerHasPromptText(1)) {
-    throw new Error("Could not insert prompt text into ChatGPT composer.");
+    if (!ready) {
+      throw new Error(
+        `Composer was not pre-filled (len=${prompt.length}, seen=${getComposerPromptText().length}).`
+      );
+    }
+  } else {
+    let promptSet = false;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      promptSet = await setPromptValue(prompt);
+      if (promptSet && composerHasPromptText(promptVerifyLength(prompt))) break;
+      await sleep(500);
+    }
+    if (!promptSet) {
+      throw new Error(
+        `Unable to set prompt text into ChatGPT composer (len=${prompt.length}, seen=${getComposerPromptText().length}).`
+      );
+    }
+    if (!composerHasPromptText(1)) {
+      throw new Error("Could not insert prompt text into ChatGPT composer.");
+    }
   }
 
   const sendReady = await waitForSendButton({
@@ -1780,6 +1780,12 @@ function registerMessageListener(): void {
       return;
     }
 
+    if (msg.action === "chatgptFocusComposer") {
+      const ok = focusComposer();
+      sendResponse(ok ? { ok: true } : { ok: false, error: "Prompt input not found." });
+      return;
+    }
+
     if (msg.action === "chatgptNewChat") {
       await createNewChat(msg.initialPrompt, msg.timeoutMs, msg.delayMsAfterCreate);
       sendResponse({ ok: true });
@@ -1795,7 +1801,8 @@ function registerMessageListener(): void {
         msg.prompt,
         msg.timeoutMs,
         msg.delayMsBeforePoll,
-        msg.delayMsAfterDone
+        msg.delayMsAfterDone,
+        Boolean(msg.preFilled)
       );
       const code = normalizeAssistantCode(raw);
       sendResponse({ ok: true, code, raw });

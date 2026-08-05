@@ -229,7 +229,7 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
 
         // Pretty JSON inserts reliably into ProseMirror (single-line stringify often fails).
         const jsonText = JSON.stringify(next.data, null, 2);
-        emit({ status: `Submitting job JSON (${jsonText.length} chars)…` });
+        emit({ status: `CDP-filling job JSON (${jsonText.length} chars)…` });
         const submit = await raceStop(
           sendTabMessage<{
             ok?: boolean;

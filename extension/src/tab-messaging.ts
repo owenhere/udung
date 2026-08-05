@@ -6,11 +6,18 @@ import {
   waitForChatGptSlotFrame,
   type ChatGptFrameSlot,
 } from "./chatgpt-frames-api";
-import { ensureChatGptDebuggerForSlot, pulseChatGptDebugger } from "./chatgpt-debugger";
+import {
+  ensureChatGptDebuggerForSlot,
+  insertTextViaDebugger,
+  pulseChatGptDebugger,
+} from "./chatgpt-debugger";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+/** Above this size, fill the composer from the service worker via CDP (avoids SW↔content deadlock). */
+const CDP_INSERT_MIN_CHARS = 400;
 
 export async function waitForTabComplete(tabId: number, timeoutMs = 30000): Promise<void> {
   const started = Date.now();
@@ -90,6 +97,23 @@ async function sendToFrame(
   });
 }
 
+async function prefillComposerViaCdp(
+  tabId: number,
+  frameId: number,
+  slot: ChatGptFrameSlot,
+  text: string
+): Promise<void> {
+  await ensureChatGptDebuggerForSlot(tabId, slot);
+  // Focus the correct iframe's composer first (quick round-trip; no nested SW call from content).
+  await sendToFrame(tabId, frameId, { action: "chatgptFocusComposer" });
+  await sleep(120);
+  const inserted = await insertTextViaDebugger(tabId, text, { preferSlot: slot });
+  if (!inserted.ok) {
+    throw new Error(inserted.error || "CDP insert into ChatGPT composer failed");
+  }
+  await sleep(200);
+}
+
 /** Send a message to a chatgpt.com iframe (or top-level tab if no frames). */
 export async function sendTabMessage<T extends Record<string, unknown>>(
   tabId: number,
@@ -105,7 +129,8 @@ export async function sendTabMessage<T extends Record<string, unknown>>(
   const needsDebugger =
     action === "chatgptNewChat" ||
     action === "chatgptSubmitPrompt" ||
-    action === "chatgptPing";
+    action === "chatgptPing" ||
+    action === "chatgptFocusComposer";
 
   for (let attempt = 0; attempt < retries; attempt++) {
     try {
@@ -126,12 +151,74 @@ export async function sendTabMessage<T extends Record<string, unknown>>(
         // Wait for the *correct* session iframe (never fall back to the other slot).
         await waitForChatGptSlotFrame(tabId, slot, attempt === 0 ? 45000 : 15000);
         const frameId = await resolveChatGptFrameId(tabId, slot);
+
+        // Large prompts: fill via CDP in the SW, then ask content only to Send + wait.
+        // (Content must never call back into the SW for insert — that deadlocks.)
+        if (action === "chatgptSubmitPrompt" && !message.preFilled) {
+          const prompt = typeof message.prompt === "string" ? message.prompt : "";
+          if (prompt.length >= CDP_INSERT_MIN_CHARS) {
+            await prefillComposerViaCdp(tabId, frameId, slot, prompt);
+            return (await sendToFrame(tabId, frameId, {
+              ...message,
+              preFilled: true,
+            })) as T;
+          }
+        }
+
+        if (action === "chatgptNewChat") {
+          const initial =
+            typeof message.initialPrompt === "string" ? message.initialPrompt : "";
+          if (initial.length >= CDP_INSERT_MIN_CHARS) {
+            // Create empty chat first, then CDP-fill + submit as a normal turn.
+            await sendToFrame(tabId, frameId, {
+              action: "chatgptNewChat",
+              delayMsAfterCreate: message.delayMsAfterCreate,
+              timeoutMs: message.timeoutMs,
+            });
+            await prefillComposerViaCdp(tabId, frameId, slot, initial);
+            const submitted = await sendToFrame(tabId, frameId, {
+              action: "chatgptSubmitPrompt",
+              prompt: initial,
+              preFilled: true,
+              delayMsBeforePoll: 1500,
+              delayMsAfterDone: 800,
+              timeoutMs: Math.max(
+                typeof message.timeoutMs === "number" ? message.timeoutMs : 180000,
+                180000
+              ),
+            });
+            if (!submitted.ok) {
+              throw new Error(
+                typeof submitted.error === "string"
+                  ? submitted.error
+                  : "Failed to send initial prompt"
+              );
+            }
+            return { ok: true } as unknown as T;
+          }
+        }
+
         return (await sendToFrame(tabId, frameId, message)) as T;
       }
 
       // Legacy: top-level chatgpt.com tab — still attach debugger for background reliability.
       if (needsDebugger) {
         await ensureChatGptDebuggerForSlot(tabId, slot);
+      }
+      if (action === "chatgptSubmitPrompt" && !message.preFilled) {
+        const prompt = typeof message.prompt === "string" ? message.prompt : "";
+        if (prompt.length >= CDP_INSERT_MIN_CHARS) {
+          await chrome.tabs.sendMessage(tabId, { action: "chatgptFocusComposer" });
+          await sleep(120);
+          const inserted = await insertTextViaDebugger(tabId, prompt, { preferSlot: slot });
+          if (!inserted.ok) {
+            throw new Error(inserted.error || "CDP insert into ChatGPT composer failed");
+          }
+          return (await chrome.tabs.sendMessage(tabId, {
+            ...message,
+            preFilled: true,
+          })) as T;
+        }
       }
       return (await chrome.tabs.sendMessage(tabId, message)) as T;
     } catch (err) {

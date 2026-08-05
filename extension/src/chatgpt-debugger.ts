@@ -11,6 +11,7 @@ type Debuggee = chrome.debugger.Debuggee & { sessionId?: string };
 
 const attachedTabs = new Set<number>();
 const iframeSessions = new Map<string, string>(); // `${tabId}:idx:N` -> sessionId
+const iframeSessionsBySlot = new Map<string, string>(); // `${tabId}:slot:resume|bidqa` -> sessionId
 
 function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
@@ -20,8 +21,25 @@ function sessionKey(tabId: number, index: number) {
   return `${tabId}:idx:${index}`;
 }
 
+function slotSessionKey(tabId: number, slot: ChatGptFrameSlot) {
+  return `${tabId}:slot:${slot}`;
+}
+
 function debuggee(tabId: number, sessionId?: string): Debuggee {
   return sessionId ? { tabId, sessionId } : { tabId };
+}
+
+function slotFromTargetUrl(url: string): ChatGptFrameSlot | null {
+  try {
+    const u = new URL(url);
+    const slot = u.searchParams.get("herex_slot");
+    if (slot === "resume" || slot === "bidqa") return slot;
+    if (u.hash.includes("herex_slot=resume")) return "resume";
+    if (u.hash.includes("herex_slot=bidqa")) return "bidqa";
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
@@ -39,6 +57,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   let idx = 0;
   while (iframeSessions.has(sessionKey(tabId, idx))) idx += 1;
   iframeSessions.set(sessionKey(tabId, idx), p.sessionId);
+
+  const slot = slotFromTargetUrl(url);
+  if (slot) {
+    iframeSessionsBySlot.set(slotSessionKey(tabId, slot), p.sessionId);
+  }
 
   // Keep child session alive / focused-emulated too.
   void chrome.debugger
@@ -64,6 +87,9 @@ chrome.debugger.onDetach.addListener((source) => {
   attachedTabs.delete(source.tabId);
   for (const key of [...iframeSessions.keys()]) {
     if (key.startsWith(`${source.tabId}:`)) iframeSessions.delete(key);
+  }
+  for (const key of [...iframeSessionsBySlot.keys()]) {
+    if (key.startsWith(`${source.tabId}:`)) iframeSessionsBySlot.delete(key);
   }
 });
 
@@ -127,6 +153,9 @@ export async function detachChatGptDebugger(tabId: number): Promise<void> {
   attachedTabs.delete(tabId);
   for (const key of [...iframeSessions.keys()]) {
     if (key.startsWith(`${tabId}:`)) iframeSessions.delete(key);
+  }
+  for (const key of [...iframeSessionsBySlot.keys()]) {
+    if (key.startsWith(`${tabId}:`)) iframeSessionsBySlot.delete(key);
   }
 }
 
@@ -212,16 +241,57 @@ async function focusComposerInSession(tabId: number, sessionId: string): Promise
   }
 }
 
+async function sessionHref(tabId: number, sessionId: string): Promise<string> {
+  try {
+    const result = await sendCommand(debuggee(tabId, sessionId), "Runtime.evaluate", {
+      expression: "location.href",
+      returnByValue: true,
+    });
+    return String((result as { result?: { value?: string } }).result?.value || "");
+  } catch {
+    return "";
+  }
+}
+
+async function resolveSessionForSlot(
+  tabId: number,
+  preferSlot?: ChatGptFrameSlot
+): Promise<string | null> {
+  if (preferSlot) {
+    const mapped = iframeSessionsBySlot.get(slotSessionKey(tabId, preferSlot));
+    if (mapped) return mapped;
+
+    // Refresh slot mapping from live hrefs (SPA may keep or drop query).
+    for (const sessionId of await listIframeSessionIds(tabId)) {
+      const href = await sessionHref(tabId, sessionId);
+      const slot = slotFromTargetUrl(href);
+      if (slot) {
+        iframeSessionsBySlot.set(slotSessionKey(tabId, slot), sessionId);
+      }
+      if (slot === preferSlot) return sessionId;
+    }
+  }
+
+  for (const sessionId of await listIframeSessionIds(tabId)) {
+    if (await sessionHasFocusedComposer(tabId, sessionId)) return sessionId;
+  }
+  for (const sessionId of await listIframeSessionIds(tabId)) {
+    if (await focusComposerInSession(tabId, sessionId)) return sessionId;
+  }
+  return null;
+}
+
 /**
  * Type into the ChatGPT composer via CDP Input.insertText (trusted).
- * Prefer the iframe whose composer is focused; otherwise try each chatgpt iframe.
+ * Prefer the requested slot, else the iframe whose composer is focused.
  */
 export async function insertTextViaDebugger(
   tabId: number,
   text: string,
-  chunkSize = 1200
+  options?: { preferSlot?: ChatGptFrameSlot; chunkSize?: number }
 ): Promise<{ ok: boolean; error?: string; chars?: number }> {
   if (!text) return { ok: false, error: "Empty text" };
+  const chunkSize = options?.chunkSize ?? 800;
   await attachChatGptDebugger(tabId);
   await pulseChatGptDebugger(tabId);
 
@@ -230,24 +300,14 @@ export async function insertTextViaDebugger(
     return { ok: false, error: "No ChatGPT iframe debugger sessions attached" };
   }
 
-  let targetSession: string | null = null;
-  for (const sessionId of sessions) {
-    if (await sessionHasFocusedComposer(tabId, sessionId)) {
-      targetSession = sessionId;
-      break;
-    }
-  }
-  if (!targetSession) {
-    for (const sessionId of sessions) {
-      if (await focusComposerInSession(tabId, sessionId)) {
-        targetSession = sessionId;
-        break;
-      }
-    }
-  }
+  let targetSession = await resolveSessionForSlot(tabId, options?.preferSlot);
   if (!targetSession) {
     return { ok: false, error: "Could not focus ChatGPT composer in any iframe" };
   }
+
+  // Ensure composer focused in the chosen session.
+  await focusComposerInSession(tabId, targetSession);
+  await sleep(80);
 
   // Select-all + delete so we replace any leftover composer text.
   try {
@@ -286,7 +346,31 @@ export async function insertTextViaDebugger(
   for (let i = 0; i < text.length; i += chunkSize) {
     const chunk = text.slice(i, i + chunkSize);
     await sendCommand(debuggee(tabId, targetSession), "Input.insertText", { text: chunk });
-    if (i + chunkSize < text.length) await sleep(15);
+    if (i + chunkSize < text.length) await sleep(8);
+  }
+
+  // Verify via CDP that composer has text.
+  try {
+    const result = await sendCommand(debuggee(tabId, targetSession), "Runtime.evaluate", {
+      expression: `(() => {
+        const el =
+          document.querySelector('form[data-type="unified-composer"] #prompt-textarea') ||
+          document.querySelector("#prompt-textarea");
+        const t = (el?.innerText || el?.textContent || "").trim();
+        return t.length;
+      })()`,
+      returnByValue: true,
+    });
+    const len = Number((result as { result?: { value?: number } }).result?.value || 0);
+    if (len < Math.min(40, text.trim().length)) {
+      return {
+        ok: false,
+        error: `CDP insert did not stick (composerLen=${len}, expected~${text.length})`,
+        chars: len,
+      };
+    }
+  } catch {
+    // ignore verify errors — content script will re-check
   }
 
   return { ok: true, chars: text.length };
