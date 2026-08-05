@@ -706,17 +706,19 @@ function clearProseMirror(el: HTMLElement): void {
 function setProseMirrorValue(el: HTMLElement, prompt: string): boolean {
   try {
     clearProseMirror(el);
-    // Prefer insertText (plain text). Clipboard paste of large content makes ChatGPT upload a file.
-    const inserted = document.execCommand("insertText", false, prompt);
-    if (inserted && composerHasPromptText(promptVerifyLength(prompt))) {
+    // Local insertText in the page — fast. Avoid clipboard paste (file upload) and
+    // avoid chrome.debugger Input.insertText (slow IPC for large prompts).
+    const ok = document.execCommand("insertText", false, prompt);
+    if (ok && composerHasPromptText(promptVerifyLength(prompt))) {
       return true;
     }
+    // Some ProseMirror builds need a beforeinput first.
     el.dispatchEvent(
       new InputEvent("beforeinput", {
         bubbles: true,
         cancelable: true,
         inputType: "insertText",
-        data: prompt,
+        data: prompt.slice(0, 64),
       })
     );
     document.execCommand("insertText", false, prompt);
@@ -1152,7 +1154,7 @@ async function waitForInitialPromptReply(
   }
 }
 
-async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsAfterCreate = 1500): Promise<void> {
+async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsAfterCreate = 600): Promise<void> {
   document.dispatchEvent(
     new KeyboardEvent("keydown", {
       key: "O",
@@ -1165,14 +1167,17 @@ async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsA
 
   await sleep(delayMsAfterCreate);
   let inputReady = await waitUntil(() => Boolean(getPromptInput()), {
-    timeoutMs: Math.min(timeoutMs, 10000),
-    intervalMs: 250,
+    timeoutMs: Math.min(timeoutMs, 8000),
+    intervalMs: 200,
   });
 
   if (!inputReady) {
     clickNewChatButton();
-    await sleep(delayMsAfterCreate);
-    inputReady = await waitUntil(() => Boolean(getPromptInput()), { timeoutMs, intervalMs: 250 });
+    await sleep(Math.min(delayMsAfterCreate, 500));
+    inputReady = await waitUntil(() => Boolean(getPromptInput()), {
+      timeoutMs: Math.min(timeoutMs, 15000),
+      intervalMs: 200,
+    });
   }
 
   if (!inputReady) {
@@ -1183,20 +1188,18 @@ async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsA
 
   if (initialPrompt?.trim()) {
     const prompt = initialPrompt.trim();
-    // Initial master prompts are large; allow a longer reply wait than the default 60s.
     const replyTimeoutMs = Math.max(timeoutMs, 180000);
 
-    // Wait until prior generation is fully done and composer is editable.
     await waitUntil(() => !isGenerating() && Boolean(getPromptInput()), {
-      timeoutMs: Math.min(replyTimeoutMs, 30000),
-      intervalMs: 250,
+      timeoutMs: Math.min(replyTimeoutMs, 20000),
+      intervalMs: 200,
     });
 
     let promptSet = false;
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
       promptSet = await setPromptValue(prompt);
       if (promptSet && composerHasPromptText(promptVerifyLength(prompt))) break;
-      await sleep(500);
+      await sleep(250);
     }
     if (!promptSet) {
       throw new Error("Cannot find prompt input to send initial prompt.");
@@ -1206,8 +1209,8 @@ async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsA
     }
 
     const sendReady = await waitForSendButton({
-      timeoutMs: Math.min(replyTimeoutMs, 20000),
-      minDelayMs: 800,
+      timeoutMs: Math.min(replyTimeoutMs, 12000),
+      minDelayMs: 100,
     });
     if (!sendReady) throw new Error("Send button did not become available for initial prompt.");
 

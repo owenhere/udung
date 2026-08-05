@@ -18,6 +18,7 @@ export function mount(root) {
       <div class="field-block">
         <label class="field" for="resumeMode">Mode</label>
         <select id="resumeMode" style="width:100%">
+          <option value="" selected>Select mode…</option>
           <option value="generate">Generate</option>
           <option value="update">Update</option>
         </select>
@@ -66,10 +67,11 @@ export function mount(root) {
   `;
 
   function pickIdForMode(mode) {
+    if (!mode) return "";
     if (mode === "update") {
       const named = prompts.find((p) => /update/i.test(p.name));
       if (named) return named._id;
-    } else {
+    } else if (mode === "generate") {
       const named = prompts.find((p) => /generat/i.test(p.name));
       if (named) return named._id;
     }
@@ -93,13 +95,21 @@ export function mount(root) {
       select.innerHTML = `<option value="">No prompts — add some in Admin → Prompt Management</option>`;
       return;
     }
-    select.innerHTML = prompts
-      .map((p) => {
-        const label = `${p.name}${p.default ? " (default)" : ""}`;
-        return `<option value="${escapeHtml(p._id)}">${escapeHtml(label)}</option>`;
-      })
-      .join("");
-    applyPromptId(pickIdForMode(root.querySelector("#resumeMode")?.value || "generate"));
+    select.innerHTML =
+      `<option value="">Select a prompt…</option>` +
+      prompts
+        .map((p) => {
+          const label = `${p.name}${p.default ? " (default)" : ""}`;
+          return `<option value="${escapeHtml(p._id)}">${escapeHtml(label)}</option>`;
+        })
+        .join("");
+    const mode = root.querySelector("#resumeMode")?.value || "";
+    if (mode) applyPromptId(pickIdForMode(mode));
+    else {
+      select.value = "";
+      const ta = root.querySelector("#initialPrompt");
+      if (ta) ta.value = "";
+    }
   }
 
   async function loadPrompts() {
@@ -150,7 +160,15 @@ export function mount(root) {
   });
 
   root.querySelector("#resumeMode").addEventListener("change", () => {
-    applyPromptId(pickIdForMode(root.querySelector("#resumeMode").value));
+    const mode = root.querySelector("#resumeMode").value;
+    if (!mode) {
+      const select = root.querySelector("#promptSelect");
+      const ta = root.querySelector("#initialPrompt");
+      if (select) select.value = "";
+      if (ta) ta.value = "";
+      return;
+    }
+    applyPromptId(pickIdForMode(mode));
   });
 
   root.querySelector("#btnRefreshPrompts").addEventListener("click", () => {
@@ -160,13 +178,18 @@ export function mount(root) {
   root.querySelector("#btnResumeStart").addEventListener("click", async () => {
     try {
       showFlash();
+      const mode = root.querySelector("#resumeMode").value;
+      if (mode !== "generate" && mode !== "update") {
+        showFlash("err", "Select a mode (Generate or Update) first.");
+        return;
+      }
       const initialPrompt = root.querySelector("#initialPrompt").value.trim();
       if (!initialPrompt) {
         showFlash("err", "Select an admin prompt first.");
         return;
       }
       await bg("startResumeWorker", {
-        mode: root.querySelector("#resumeMode").value,
+        mode,
         initialPrompt,
         newChatEvery: Number(root.querySelector("#newChatEvery").value) || 10,
         delayMsBeforePoll: Number(root.querySelector("#delayBeforePoll").value) || 2000,
