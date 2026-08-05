@@ -1,4 +1,4 @@
-import { bg, escapeHtml, showFlash } from "../api-client.js";
+import { mindungApi, bg, escapeHtml, showFlash } from "../api-client.js";
 import { createStatusPoll } from "../components/status-poll.js";
 import { jobRightProgressHtml } from "../components/progress-card.js";
 
@@ -6,9 +6,12 @@ export function mount(root) {
   let alive = true;
   const state = {
     profiles: [],
+    /** @type {Record<string, { profileId: string, profileName?: string, savedAt?: string, cookieCount?: number, connectInProgress?: boolean }>} */
+    sessions: {},
     drafts: {},
     run: null,
     runnerOk: null,
+    runnerAuthOk: null,
   };
 
   root.innerHTML = `
@@ -38,6 +41,7 @@ export function mount(root) {
     <p class="hint">
       Requires <code>jobright-runner</code> on <code>http://localhost:3847</code>
       (<code>cd jobright-runner && npm start</code>).
+      Profiles load from Mindung (you must be logged in at localhost:3000).
       Connect opens a new Chrome — not your extension browser tab.
     </p>
   `;
@@ -56,12 +60,22 @@ export function mount(root) {
     });
   }
 
+  function sessionFor(id) {
+    return state.sessions[id] || null;
+  }
+
   function renderHealth() {
     const el = root.querySelector("#jr-runner-health");
     if (!el) return;
-    if (state.runnerOk === true) el.textContent = "Runner: online";
-    else if (state.runnerOk === false) el.textContent = "Runner: offline — npm start in jobright-runner";
-    else el.textContent = "Runner: …";
+    if (state.runnerOk === true) {
+      el.textContent = state.runnerAuthOk
+        ? "Runner: online · Mindung auth OK"
+        : "Runner: online · Mindung auth FAIL (check jobright-runner/.env email+secret)";
+    } else if (state.runnerOk === false) {
+      el.textContent = "Runner: offline — npm start in jobright-runner";
+    } else {
+      el.textContent = "Runner: …";
+    }
   }
 
   function renderProfiles() {
@@ -74,14 +88,13 @@ export function mount(root) {
       const tr = document.createElement("tr");
       const roles = (p.roles || []).join(", ") || "—";
       const draft = state.drafts[p.id];
-      const connected = Boolean(p.jobRightConnected);
+      const sess = sessionFor(p.id);
+      const connected = Boolean(sess && (sess.cookieCount == null || sess.cookieCount > 0));
       const defaultChecked = draft ? draft.checked : p.useForJobSave !== false && connected;
       const checked = connected && defaultChecked;
       const savedLabel = connected
-        ? `Connected${p.sessionSavedAt ? ` · ${new Date(p.sessionSavedAt).toLocaleString()}` : ""}`
-        : p.connectInProgress
-          ? "Connecting…"
-          : "Not connected";
+        ? `Connected${sess.savedAt ? ` · ${new Date(sess.savedAt).toLocaleString()}` : ""}`
+        : "Not connected";
       tr.innerHTML = `
         <td>
           <input type="checkbox" data-id="${escapeHtml(p.id)}"
@@ -120,34 +133,55 @@ export function mount(root) {
     stopBtn.disabled = !state.run?.running;
   }
 
+  async function loadSessions() {
+    try {
+      const data = await bg("jobRightListSessions");
+      const list = Array.isArray(data.sessions) ? data.sessions : [];
+      state.sessions = {};
+      for (const s of list) {
+        if (s?.profileId) state.sessions[s.profileId] = s;
+      }
+    } catch {
+      state.sessions = {};
+    }
+  }
+
   async function loadProfiles() {
     showFlash();
     const health = await bg("jobRightRunnerHealth").catch((e) => ({
       ok: false,
       error: e.message,
+      mindungAuthOk: false,
     }));
     state.runnerOk = health.ok === true;
+    state.runnerAuthOk = health.mindungAuthOk === true;
     renderHealth();
-    if (!health.ok) {
-      showFlash("err", health.error || "JobRight runner offline");
-      state.profiles = [];
-      renderProfiles();
-      return;
-    }
 
-    const data = await bg("jobRightListSessions");
-    const list = Array.isArray(data.profiles) ? data.profiles : [];
+    // Profiles from Mindung (browser NextAuth cookie) — not via runner secret.
+    const data = await mindungApi("/api/profiles");
+    if (!alive) return;
+    const list = Array.isArray(data) ? data : data.profiles || [];
+    await loadSessions();
+    if (!alive) return;
+
     state.profiles = list.map((p) => ({
-      id: String(p.id || p._id),
-      name: p.name || p.id,
-      email: p.email || "",
+      id: String(p._id || p.id),
+      name: p.profile?.info?.name || p.name || p._id,
+      email: p.profile?.info?.email || p.email || "",
       roles: p.roles || [],
       useForJobSave: p.useForJobSave,
-      jobRightConnected: Boolean(p.jobRightConnected),
-      sessionSavedAt: p.sessionSavedAt || null,
-      connectInProgress: Boolean(p.connectInProgress),
     }));
     renderProfiles();
+
+    if (!health.ok) {
+      showFlash("err", health.error || "JobRight runner offline (Connect/Start need it)");
+    } else if (!health.mindungAuthOk) {
+      showFlash(
+        "err",
+        health.mindungAuthError ||
+          "Runner cannot auth to Mindung — set MINDUNG_USER_EMAIL to your admin login in jobright-runner/.env (same JOBRIGHT_RUNNER_SECRET as Next.js)"
+      );
+    }
   }
 
   function profileById(id) {
@@ -161,31 +195,36 @@ export function mount(root) {
       "ok",
       `Opened a new Chrome for ${p?.name || "profile"}. Sign in on JobRight, then Save session.`
     );
-    await loadProfiles();
+    await loadSessions();
+    renderProfiles();
   }
 
   async function onSaveSession(profileId) {
     const p = profileById(profileId);
-    await bg("jobRightSaveSession", {
+    const res = await bg("jobRightSaveSession", {
       profileId,
       profileName: p?.name || "",
     });
+    if (res.session) state.sessions[profileId] = res.session;
+    else await loadSessions();
+    renderProfiles();
     showFlash("ok", `Saved JobRight session for ${p?.name || profileId}.`);
-    await loadProfiles();
   }
 
   async function onCancel(profileId) {
     await bg("jobRightCancelConnect", { profileId });
     showFlash("ok", "Connect cancelled.");
-    await loadProfiles();
+    await loadSessions();
+    renderProfiles();
   }
 
   async function onForget(profileId) {
     const p = profileById(profileId);
     await bg("jobRightForgetSession", { profileId });
+    delete state.sessions[profileId];
     if (state.drafts[profileId]) state.drafts[profileId].checked = false;
+    renderProfiles();
     showFlash("ok", `Forgot JobRight session for ${p?.name || profileId}.`);
-    await loadProfiles();
   }
 
   async function startRun() {
@@ -196,7 +235,7 @@ export function mount(root) {
         if (!cb.checked || cb.disabled) return;
         const id = cb.getAttribute("data-id");
         const p = profileById(id);
-        if (!p?.jobRightConnected) return;
+        if (!sessionFor(id)) return;
         const targetEl = root.querySelector(`input[data-target="${id}"]`);
         const delayEl = root.querySelector(`input[data-delay="${id}"]`);
         jobs.push({

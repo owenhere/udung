@@ -49,10 +49,24 @@ export async function runnerFetch<T = Record<string, unknown>>(
   return data;
 }
 
-export async function runnerHealth(): Promise<{ ok: boolean; error?: string }> {
+export async function runnerHealth(): Promise<{
+  ok: boolean;
+  error?: string;
+  mindungAuthOk?: boolean;
+  mindungAuthError?: string;
+}> {
   try {
-    await runnerFetch("/api/health");
-    return { ok: true };
+    const data = await runnerFetch<{
+      ok?: boolean;
+      mindungAuthOk?: boolean;
+      mindungAuthError?: string;
+      userEmail?: string;
+    }>("/api/health");
+    return {
+      ok: true,
+      mindungAuthOk: data.mindungAuthOk === true,
+      mindungAuthError: data.mindungAuthError,
+    };
   } catch (err) {
     return {
       ok: false,

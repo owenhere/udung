@@ -55,13 +55,41 @@ async function getSharedBrowser(): Promise<Browser> {
   return sharedBrowser;
 }
 
-app.get("/api/health", (_req, res) => {
+app.get("/api/health", async (_req, res) => {
+  let mindungAuthOk = false;
+  let mindungAuthError = "";
+  try {
+    await fetchProfiles();
+    mindungAuthOk = true;
+  } catch (err) {
+    mindungAuthError = err instanceof Error ? err.message : "Mindung auth failed";
+  }
   res.json({
     ok: true,
     mindungBaseUrl: config.mindungBaseUrl,
     userEmail: config.mindungUserEmail,
     hasSecret: Boolean(config.runnerSecret),
+    mindungAuthOk,
+    mindungAuthError: mindungAuthOk ? undefined : mindungAuthError,
   });
+});
+
+/** Session meta only — used by extension dashboard (profiles come from Mindung cookies). */
+app.get("/api/sessions", async (_req, res) => {
+  try {
+    const sessions = await listSessionMeta();
+    res.json({
+      sessions: sessions.map((s) => ({
+        ...s,
+        connectInProgress: isConnectActive(s.profileId),
+      })),
+      connecting: [], // connect-in-progress without saved session handled client-side via connect APIs
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Failed to list sessions",
+    });
+  }
 });
 
 app.get("/api/profiles", async (_req, res) => {

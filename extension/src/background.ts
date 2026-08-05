@@ -217,28 +217,27 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg.action === "jobRightRunnerHealth") {
-    void runnerHealth().then((h) => sendResponse({ ok: h.ok, error: h.error }));
+    void runnerHealth().then((h) =>
+      sendResponse({
+        ok: h.ok,
+        error: h.error,
+        mindungAuthOk: h.mindungAuthOk,
+        mindungAuthError: h.mindungAuthError,
+      })
+    );
     return true;
   }
   if (msg.action === "jobRightListSessions") {
     void runnerFetch<{
-      profiles?: Array<{
-        id: string;
-        jobRightConnected?: boolean;
-        sessionSavedAt?: string | null;
+      sessions?: Array<{
+        profileId: string;
+        profileName?: string;
+        savedAt?: string;
+        cookieCount?: number;
+        connectInProgress?: boolean;
       }>;
-    }>("/api/profiles")
-      .then((data) => {
-        const sessions = (data.profiles || [])
-          .filter((p) => p.jobRightConnected)
-          .map((p) => ({
-            profileId: p.id,
-            profileName: p.id,
-            savedAt: p.sessionSavedAt || "",
-            cookieCount: 1,
-          }));
-        sendResponse({ ok: true, sessions, profiles: data.profiles || [] });
-      })
+    }>("/api/sessions")
+      .then((data) => sendResponse({ ok: true, sessions: data.sessions || [] }))
       .catch((err: unknown) =>
         sendResponse({
           ok: false,
