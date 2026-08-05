@@ -232,8 +232,8 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
           await openNewChat("New ChatGPT chat + initial prompt…");
         }
 
-        // Pretty JSON inserts reliably into ProseMirror (single-line stringify often fails).
-        const jsonText = JSON.stringify(next.data, null, 2);
+        // Compact JSON like sidepanel — pretty-print nearly doubles size and slows ProseMirror insert.
+        const jsonText = JSON.stringify(next.data);
 
         const isStickyChatError = (message: string) =>
           /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response/i.test(

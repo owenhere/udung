@@ -318,9 +318,9 @@ const SELECTORS = {
     "button[data-testid='stop-button']",
     "button[aria-label='Stop streaming']",
     "button[aria-label='Stop generating']",
-    "button[aria-label*='Stop']",
-    "form button[type='button'][aria-label*='Stop']",
-    'form[data-type="unified-composer"] button.composer-submit-button-color[aria-label*="Stop"]',
+    'form[data-type="unified-composer"] button[data-testid="stop-button"]',
+    'form[data-type="unified-composer"] button[aria-label="Stop streaming"]',
+    'form[data-type="unified-composer"] button[aria-label="Stop generating"]',
   ],
   assistantMsg: [
     'section[data-turn="assistant"]',
@@ -702,7 +702,7 @@ async function setProseMirrorValue(el: HTMLElement, prompt: string): Promise<boo
     clearProseMirror(el);
     // Chunk large JSON — a single 30k+ execCommand freezes ProseMirror in iframes
     // (composer stays empty, SW stuck on "Inserting…" for minutes).
-    const CHUNK = 1200;
+    const CHUNK = 4000;
     const insertOnce = (text: string): boolean => {
       const ok = document.execCommand("insertText", false, text);
       if (ok) return true;
@@ -722,8 +722,8 @@ async function setProseMirrorValue(el: HTMLElement, prompt: string): Promise<boo
     } else {
       for (let i = 0; i < prompt.length; i += CHUNK) {
         insertOnce(prompt.slice(i, i + CHUNK));
-        // Yield so ChatGPT can paint and the message channel stays alive.
-        await sleep(i > 0 && i % (CHUNK * 5) === 0 ? 40 : 0);
+        // Yield occasionally so ChatGPT can paint and the message channel stays alive.
+        if (i > 0 && i % (CHUNK * 3) === 0) await sleep(16);
       }
     }
 
@@ -831,11 +831,11 @@ function getComposerPromptText(): string {
 }
 
 function isStreamActive(): boolean {
-  if (document.querySelector("[data-scroll-root][data-stream-active]")) return true;
-  if (document.querySelector("#thread[data-stream-active]")) return true;
+  // Live writing marker is reliable; data-stream-active often stays after the reply ends.
   if (document.querySelector('[data-testid="conversation-turn"]:has([data-writing-block])')) {
     return true;
   }
+  if (document.querySelector("[data-writing-block]")) return true;
   return false;
 }
 
@@ -862,18 +862,30 @@ async function waitForSendButton({
   return waitUntil(() => isSendButtonAvailable(), { timeoutMs, intervalMs: 200 });
 }
 
-function isStreaming(): boolean {
-  if (isStreamActive()) return true;
-  const stopBtn = getFirstElement<HTMLButtonElement>(SELECTORS.stopBtn);
-  return Boolean(stopBtn && !stopBtn.disabled);
+function hasVisibleStopButton(): boolean {
+  for (const selector of SELECTORS.stopBtn) {
+    const btn = document.querySelector(selector);
+    if (!(btn instanceof HTMLButtonElement) || btn.disabled) continue;
+    if (!isVisibleElement(btn)) continue;
+    return true;
+  }
+  return Boolean(
+    document.querySelector("button[data-testid='stop-button']:not([disabled])")
+  );
 }
 
 function isGenerating(): boolean {
-  if (isStreaming()) return true;
+  // Composer send available ⇒ idle. Do not trust leftover stream attrs.
   const sendBtn = getSendButton();
-  const label = sendBtn?.getAttribute("aria-label") ?? "";
-  if (sendBtn?.disabled && /stop|generating|streaming/i.test(label)) return true;
-  return Boolean(document.querySelector("button[data-testid='stop-button']:not([disabled])"));
+  if (sendBtn && !sendBtn.disabled) {
+    const label = (sendBtn.getAttribute("aria-label") ?? "").toLowerCase();
+    if (!/stop|generating|streaming/.test(label)) return false;
+  }
+  if (hasVisibleStopButton()) return true;
+  if (isStreamActive()) return true;
+  // Empty composer + enabled send-shaped control elsewhere is still idle.
+  if (isSendButtonAvailable() && !hasVisibleStopButton()) return false;
+  return false;
 }
 
 function getAssistantMessageElements(): HTMLElement[] {
@@ -1099,18 +1111,37 @@ async function waitForAssistantResponse(
 
   const start = Date.now();
   let lastText = "";
+  let lastLen = -1;
+  let stableTicks = 0;
   while (Date.now() - start < timeoutMs) {
     lastText = getLastAssistantRawText();
-    if (hasMeaningfulAssistantResponse(lastText) && !isGenerating()) {
-      await sleep(300);
-      const again = getLastAssistantRawText();
-      if (again.length >= lastText.length) {
-        const normalized = normalizeAssistantCode(again);
-        if (extractValidJsonString(normalized) || !again.includes("{")) {
-          return again;
-        }
+    const complete =
+      hasMeaningfulAssistantResponse(lastText) &&
+      (!lastText.includes("{") ||
+        Boolean(extractValidJsonString(normalizeAssistantCode(lastText))) ||
+        !lastText.includes('"'));
+    const idle = !isGenerating();
+    if (complete && (idle || lastText.length === lastLen)) {
+      if (lastText.length === lastLen) stableTicks += 1;
+      else {
+        stableTicks = 0;
+        lastLen = lastText.length;
       }
-      if (extractValidJsonString(normalizeAssistantCode(lastText))) return lastText;
+      if (idle || stableTicks >= 2) {
+        await sleep(200);
+        const again = getLastAssistantRawText();
+        if (again.length >= lastText.length) {
+          const normalized = normalizeAssistantCode(again);
+          if (extractValidJsonString(normalized) || !again.includes("{")) {
+            return again;
+          }
+        }
+        if (extractValidJsonString(normalizeAssistantCode(lastText))) return lastText;
+        if (idle && hasMeaningfulAssistantResponse(lastText)) return lastText;
+      }
+    } else {
+      stableTicks = 0;
+      lastLen = lastText.length;
     }
     await sleep(intervalMs);
   }
@@ -1328,7 +1359,7 @@ async function submitPromptAndGetCode(
 
   const sendReady = await waitForSendButton({
     timeoutMs: Math.min(timeoutMs, 15000),
-    minDelayMs: preFilled ? 80 : 400,
+    minDelayMs: preFilled ? 80 : 150,
   });
   if (!sendReady) throw new Error("Send button not available after setting prompt.");
 
@@ -1337,6 +1368,8 @@ async function submitPromptAndGetCode(
   const turnsBeforeSend = countAssistantTurns();
   const baselineText = getLastAssistantRawText();
   const baselineLen = baselineText.length;
+  let lastSeenLen = -1;
+  let stableTicks = 0;
 
   const replyStarted = (): boolean => {
     if (isGenerating()) return true;
@@ -1345,18 +1378,33 @@ async function submitPromptAndGetCode(
     return now.length > baselineLen + 40 && now !== baselineText;
   };
 
-  const replyFinished = (): boolean => {
-    if (isGenerating()) return false;
-    const text = getLastAssistantRawText();
+  const replyLooksComplete = (text: string): boolean => {
     if (!hasMeaningfulAssistantResponse(text)) return false;
     const newTurn = countAssistantTurns() > turnsBeforeSend;
     const grew = text.length > baselineLen + 20 && text !== baselineText;
     if (!newTurn && !grew) return false;
-    // Prefer complete JSON when the reply looks like code.
     if (text.includes("{") && !extractValidJsonString(normalizeAssistantCode(text))) {
       return false;
     }
     return true;
+  };
+
+  const replyFinished = (): boolean => {
+    const text = getLastAssistantRawText();
+    if (!replyLooksComplete(text)) {
+      stableTicks = 0;
+      lastSeenLen = text.length;
+      return false;
+    }
+    // Prefer idle composer; also accept stable complete JSON if generating UI is sticky.
+    if (!isGenerating()) return true;
+    if (text.length === lastSeenLen) {
+      stableTicks += 1;
+    } else {
+      stableTicks = 0;
+      lastSeenLen = text.length;
+    }
+    return stableTicks >= 3;
   };
 
   const sent = clickSendPrompt();
@@ -1377,6 +1425,7 @@ async function submitPromptAndGetCode(
   const finished = await waitUntil(replyFinished, { timeoutMs, intervalMs: 400 });
   if (!finished) throw new Error("Timed out waiting for response to finish.");
 
+  emitProgress("ChatGPT finished — capturing reply…");
   const raw = await waitForAssistantResponse(
     Math.min(timeoutMs, 45000),
     400,
