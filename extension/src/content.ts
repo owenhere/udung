@@ -686,7 +686,6 @@ function pasteIntoProseMirror(el: HTMLElement, prompt: string): boolean {
     el.focus();
     const dataTransfer = new DataTransfer();
     dataTransfer.setData("text/plain", prompt);
-    // Some ProseMirror builds prefer text/html for multi-line payloads.
     dataTransfer.setData(
       "text/html",
       `<meta charset="utf-8"><pre>${prompt
@@ -699,7 +698,6 @@ function pasteIntoProseMirror(el: HTMLElement, prompt: string): boolean {
       cancelable: true,
       clipboardData: dataTransfer,
     });
-    // ProseMirror often preventDefault() after handling paste — still success if text lands.
     el.dispatchEvent(pasteEvent);
     return composerHasPromptText(promptVerifyLength(prompt));
   } catch {
@@ -707,58 +705,20 @@ function pasteIntoProseMirror(el: HTMLElement, prompt: string): boolean {
   }
 }
 
-/** Chunked insertText — reliable for large single-line JSON that paste often drops. */
-function insertTextChunked(el: HTMLElement, prompt: string, chunkSize = 1000): boolean {
-  el.focus();
-  for (let i = 0; i < prompt.length; i += chunkSize) {
-    const chunk = prompt.slice(i, i + chunkSize);
-    const ok = document.execCommand("insertText", false, chunk);
-    if (!ok) {
-      el.dispatchEvent(
-        new InputEvent("beforeinput", {
-          bubbles: true,
-          cancelable: true,
-          inputType: "insertText",
-          data: chunk,
-        })
-      );
-      document.execCommand("insertText", false, chunk);
-    }
-  }
-  dispatchInputEvents(el);
-  return composerHasPromptText(promptVerifyLength(prompt));
-}
-
 function setProseMirrorValue(el: HTMLElement, prompt: string): boolean {
   try {
     clearProseMirror(el);
-
-    // Prefer paste — ProseMirror often ignores a single huge insertText.
+    // One paste of the full prompt — never chunk-type.
     if (pasteIntoProseMirror(el, prompt)) {
       return true;
     }
-
-    clearProseMirror(el);
-    if (insertTextChunked(el, prompt)) {
-      return true;
-    }
-
-    // One-shot insertText (works for shorter prompts).
+    // Single insertText of the entire string (still one shot, not chunked).
     clearProseMirror(el);
     document.execCommand("insertText", false, prompt);
-    el.dispatchEvent(
-      new InputEvent("input", {
-        bubbles: true,
-        cancelable: true,
-        inputType: "insertText",
-        data: prompt.slice(0, 100),
-      })
-    );
     if (composerHasPromptText(promptVerifyLength(prompt))) {
       return true;
     }
-
-    console.warn("[Udung] setProseMirrorValue: DOM/paste insert failed", {
+    console.warn("[Udung] setProseMirrorValue: paste-at-once failed", {
       promptLen: prompt.length,
       composerLen: getComposerPromptText().length,
     });

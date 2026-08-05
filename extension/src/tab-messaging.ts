@@ -16,8 +16,8 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Above this size, fill the composer from the service worker via CDP (avoids SW↔content deadlock). */
-const CDP_INSERT_MIN_CHARS = 400;
+/** Always paste via clipboard+CDP (one shot) for ChatGPT prompts — never chunk-type. */
+const CDP_INSERT_MIN_CHARS = 1;
 
 export async function waitForTabComplete(tabId: number, timeoutMs = 30000): Promise<void> {
   const started = Date.now();
