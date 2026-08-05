@@ -1,4 +1,4 @@
-import { mindungApi, bg, escapeHtml, showFlash } from "../api-client.js";
+import { bg, escapeHtml, showFlash } from "../api-client.js";
 import { createStatusPoll } from "../components/status-poll.js";
 import { jobRightProgressHtml } from "../components/progress-card.js";
 
@@ -6,23 +6,24 @@ export function mount(root) {
   let alive = true;
   const state = {
     profiles: [],
-    /** @type {Record<string, { profileId: string, profileName: string, savedAt: string, cookieCount: number }>} */
-    sessions: {},
     drafts: {},
     run: null,
+    runnerOk: null,
   };
 
   root.innerHTML = `
     <h1>JobRight save</h1>
     <p class="sub">
-      Each Mindung profile needs its <strong>own JobRight login</strong>.
-      Connect → log in → <strong>Save session</strong>, then select profiles to save into <code>data/job-json</code>.
-      Runs sequentially (cookie swap per profile).
+      Each Mindung profile uses its <strong>own JobRight account</strong> in a
+      <strong>separate Chrome window</strong> (Puppeteer runner).
+      Connect → log in → Save session, then Start selected runs
+      <strong>in parallel</strong> (one browser context per account).
     </p>
     <div class="bar">
-      <button type="button" class="primary" id="jr-refresh">Refresh profiles</button>
-      <button type="button" class="primary" id="jr-start">Start selected</button>
+      <button type="button" class="primary" id="jr-refresh">Refresh</button>
+      <button type="button" class="primary" id="jr-start">Start selected (parallel)</button>
       <button type="button" class="danger" id="jr-stop" disabled>Stop</button>
+      <span class="meta" id="jr-runner-health">Runner: …</span>
     </div>
     <table>
       <thead>
@@ -35,8 +36,9 @@ export function mount(root) {
     </table>
     <div class="progress" id="jr-progress"></div>
     <p class="hint">
-      Connect opens jobright.ai. Log into that person’s JobRight account, then Save session.
-      Start only works for profiles with a saved session.
+      Requires <code>jobright-runner</code> on <code>http://localhost:3847</code>
+      (<code>cd jobright-runner && npm start</code>).
+      Connect opens a new Chrome — not your extension browser tab.
     </p>
   `;
 
@@ -54,8 +56,12 @@ export function mount(root) {
     });
   }
 
-  function sessionFor(id) {
-    return state.sessions[id] || null;
+  function renderHealth() {
+    const el = root.querySelector("#jr-runner-health");
+    if (!el) return;
+    if (state.runnerOk === true) el.textContent = "Runner: online";
+    else if (state.runnerOk === false) el.textContent = "Runner: offline — npm start in jobright-runner";
+    else el.textContent = "Runner: …";
   }
 
   function renderProfiles() {
@@ -68,13 +74,14 @@ export function mount(root) {
       const tr = document.createElement("tr");
       const roles = (p.roles || []).join(", ") || "—";
       const draft = state.drafts[p.id];
-      const sess = sessionFor(p.id);
-      const connected = Boolean(sess && sess.cookieCount > 0);
+      const connected = Boolean(p.jobRightConnected);
       const defaultChecked = draft ? draft.checked : p.useForJobSave !== false && connected;
       const checked = connected && defaultChecked;
       const savedLabel = connected
-        ? `Connected · ${new Date(sess.savedAt).toLocaleString()}`
-        : "Not connected";
+        ? `Connected${p.sessionSavedAt ? ` · ${new Date(p.sessionSavedAt).toLocaleString()}` : ""}`
+        : p.connectInProgress
+          ? "Connecting…"
+          : "Not connected";
       tr.innerHTML = `
         <td>
           <input type="checkbox" data-id="${escapeHtml(p.id)}"
@@ -94,6 +101,7 @@ export function mount(root) {
         <td class="jr-actions">
           <button type="button" class="ghost" data-connect="${escapeHtml(p.id)}">Connect</button>
           <button type="button" class="ghost" data-save="${escapeHtml(p.id)}">Save session</button>
+          <button type="button" class="ghost" data-cancel="${escapeHtml(p.id)}">Cancel</button>
           <button type="button" class="ghost danger-text" data-forget="${escapeHtml(p.id)}" ${connected ? "" : "disabled"}>Forget</button>
         </td>
       `;
@@ -112,26 +120,32 @@ export function mount(root) {
     stopBtn.disabled = !state.run?.running;
   }
 
-  async function loadSessions() {
-    const data = await bg("jobRightListSessions");
-    const list = Array.isArray(data.sessions) ? data.sessions : [];
-    state.sessions = {};
-    for (const s of list) {
-      if (s?.profileId) state.sessions[s.profileId] = s;
-    }
-  }
-
   async function loadProfiles() {
     showFlash();
-    const [data] = await Promise.all([mindungApi("/api/profiles"), loadSessions()]);
-    if (!alive) return;
-    const list = Array.isArray(data) ? data : data.profiles || [];
+    const health = await bg("jobRightRunnerHealth").catch((e) => ({
+      ok: false,
+      error: e.message,
+    }));
+    state.runnerOk = health.ok === true;
+    renderHealth();
+    if (!health.ok) {
+      showFlash("err", health.error || "JobRight runner offline");
+      state.profiles = [];
+      renderProfiles();
+      return;
+    }
+
+    const data = await bg("jobRightListSessions");
+    const list = Array.isArray(data.profiles) ? data.profiles : [];
     state.profiles = list.map((p) => ({
-      id: String(p._id || p.id),
-      name: p.profile?.info?.name || p.name || p._id,
-      email: p.profile?.info?.email || p.email || "",
+      id: String(p.id || p._id),
+      name: p.name || p.id,
+      email: p.email || "",
       roles: p.roles || [],
       useForJobSave: p.useForJobSave,
+      jobRightConnected: Boolean(p.jobRightConnected),
+      sessionSavedAt: p.sessionSavedAt || null,
+      connectInProgress: Boolean(p.connectInProgress),
     }));
     renderProfiles();
   }
@@ -145,29 +159,33 @@ export function mount(root) {
     await bg("jobRightConnect", { profileId, profileName: p?.name || "" });
     showFlash(
       "ok",
-      `Opened jobright.ai for ${p?.name || "profile"}. Log in, then click Save session.`
+      `Opened a new Chrome for ${p?.name || "profile"}. Sign in on JobRight, then Save session.`
     );
+    await loadProfiles();
   }
 
   async function onSaveSession(profileId) {
     const p = profileById(profileId);
-    const res = await bg("jobRightSaveSession", {
+    await bg("jobRightSaveSession", {
       profileId,
       profileName: p?.name || "",
     });
-    if (res.session) state.sessions[profileId] = res.session;
-    else await loadSessions();
-    renderProfiles();
     showFlash("ok", `Saved JobRight session for ${p?.name || profileId}.`);
+    await loadProfiles();
+  }
+
+  async function onCancel(profileId) {
+    await bg("jobRightCancelConnect", { profileId });
+    showFlash("ok", "Connect cancelled.");
+    await loadProfiles();
   }
 
   async function onForget(profileId) {
     const p = profileById(profileId);
     await bg("jobRightForgetSession", { profileId });
-    delete state.sessions[profileId];
     if (state.drafts[profileId]) state.drafts[profileId].checked = false;
-    renderProfiles();
     showFlash("ok", `Forgot JobRight session for ${p?.name || profileId}.`);
+    await loadProfiles();
   }
 
   async function startRun() {
@@ -178,7 +196,7 @@ export function mount(root) {
         if (!cb.checked || cb.disabled) return;
         const id = cb.getAttribute("data-id");
         const p = profileById(id);
-        if (!sessionFor(id)) return;
+        if (!p?.jobRightConnected) return;
         const targetEl = root.querySelector(`input[data-target="${id}"]`);
         const delayEl = root.querySelector(`input[data-delay="${id}"]`);
         jobs.push({
@@ -193,7 +211,7 @@ export function mount(root) {
         return;
       }
       await bg("startJobRightRun", { jobs });
-      showFlash("ok", "JobRight run started.");
+      showFlash("ok", `Started ${jobs.length} parallel JobRight worker(s).`);
       poll.refresh();
     } catch (e) {
       showFlash("err", e.message);
@@ -224,6 +242,7 @@ export function mount(root) {
     if (!(t instanceof HTMLElement)) return;
     const connectId = t.getAttribute("data-connect");
     const saveId = t.getAttribute("data-save");
+    const cancelId = t.getAttribute("data-cancel");
     const forgetId = t.getAttribute("data-forget");
     if (connectId) {
       onConnect(connectId).catch((e) => showFlash("err", e.message));
@@ -231,6 +250,10 @@ export function mount(root) {
     }
     if (saveId) {
       onSaveSession(saveId).catch((e) => showFlash("err", e.message));
+      return;
+    }
+    if (cancelId) {
+      onCancel(cancelId).catch((e) => showFlash("err", e.message));
       return;
     }
     if (forgetId) {

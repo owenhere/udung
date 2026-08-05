@@ -84,6 +84,7 @@ export default function App() {
   // const [chatQAList, setChatQAList] = useState<{ q: string; a: string }[]>([]);
   // const [chatLoading, setChatLoading] = useState(false);
   const [storeLoading, setStoreLoading] = useState(false);
+  const [storeSuccess, setStoreSuccess] = useState("");
   const [autoInitialPrompt, setAutoInitialPrompt] = useState("");
   const [autoNextPath, setAutoNextPath] = useState("/api/extension/job-json/next");
   const [autoUpdatePath, setAutoUpdatePath] = useState("/api/extension/job-json/update");
@@ -169,6 +170,8 @@ export default function App() {
     setTitle("");
     setJd("");
     setLink("");
+    setError("");
+    setStoreSuccess("");
   }, []);
 
   const useCurrentLink = useCallback(async () => {
@@ -698,6 +701,7 @@ export default function App() {
 
   const handleStore = async () => {
     setError("");
+    setStoreSuccess("");
     if (!profileId) {
       window.alert("Please select a profile before storing.");
       setError("Select a profile before storing.");
@@ -733,16 +737,18 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setError((data as { error?: string }).error ?? "Store failed");
+        setError((data as { error?: string }).error ?? "Manual save failed");
         return;
       }
+      const savedCompany = company.trim();
       setCompany("");
       setAbout("");
       setTitle("");
       setJd("");
       setLink("");
+      setStoreSuccess(`Saved “${savedCompany}” to data/job-json for the selected profile.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Store failed");
+      setError(err instanceof Error ? err.message : "Manual save failed");
     } finally {
       setStoreLoading(false);
     }
@@ -1591,105 +1597,105 @@ export default function App() {
             title="Clears the form, then fills from the active tab (JobRight, Indeed, …)"
           >
             Auto-fill
-      
-      <details style={{ marginTop: "8px", borderTop: "1px solid #e4e4e7", paddingTop: "8px" }}>
-        <summary style={{ margin: "0 0 6px", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}>
-          🚀 Bulk Job Extraction (JobRight)
-        </summary>
-        <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
-          Uses the profile selected above. Detects each job&apos;s role; saves JSON only when
-          it matches that profile. Keeps searching until the target number of jobs are
-          actually saved. Skips LinkedIn / mismatches / duplicates. Marks &quot;Already
-          Applied&quot; after each visit.
-        </p>
-        <div style={{ marginBottom: "6px" }}>
-          <label>Number of jobs to save (1-100)</label>
-          <input
-            type="number"
-            min="1"
-            max="100"
-            value={bulkJobCount}
-            onChange={(e) => setBulkJobCount(e.target.value)}
-            disabled={bulkRunning}
-            placeholder="10"
-            style={{ width: "100%" }}
-          />
-        </div>
-        <div style={{ marginBottom: "6px" }}>
-          <label>Delay between jobs (seconds)</label>
-          <input
-            type="number"
-            min="0"
-            max="60"
-            step="0.5"
-            value={bulkDelaySeconds}
-            onChange={(e) => setBulkDelaySeconds(e.target.value)}
-            disabled={bulkRunning}
-            placeholder="3"
-            style={{ width: "100%" }}
-          />
-        </div>
-        <button
-          type="button"
-          className="btn-primary"
-          onClick={handleBulkExtraction}
-          disabled={bulkRunning || !profileId}
-          style={{ width: "100%", marginBottom: "6px" }}
-        >
-          {bulkRunning ? "Saving..." : `Save ${bulkJobCount || "10"} Jobs`}
-        </button>
-        
-        {bulkRunning && (
-          <div style={{ padding: "8px", background: "#f4f4f5", borderRadius: "4px", marginBottom: "6px" }}>
-            <p style={{ margin: "0 0 4px", fontSize: "12px", fontWeight: 600 }}>
-              Saved: {bulkSuccess}/{bulkTotal || bulkJobCount || "10"} · Processed: {bulkProcessed}
-            </p>
-            {bulkTotal > 0 && (
-              <div style={{ width: "100%", height: "6px", background: "#e4e4e7", borderRadius: "3px", overflow: "hidden" }}>
-                <div 
-                  style={{ 
-                    width: `${Math.min(100, (bulkSuccess / bulkTotal) * 100)}%`, 
-                    height: "100%", 
-                    background: "#22c55e", 
-                    transition: "width 0.3s"
-                  }} 
-                />
-              </div>
-            )}
-            <p style={{ margin: "4px 0 0", fontSize: "11px", color: "#3f3f46" }}>
-              Status: {bulkStatus}
-            </p>
-            {bulkSuccess > 0 && (
-              <p style={{ margin: "2px 0 0", fontSize: "11px", color: "#16a34a" }}>
-                ✓ Saved: {bulkSuccess}
-              </p>
-            )}
-          </div>
-        )}
-        
-        {!bulkRunning && bulkPhase === "complete" && (
-          <div style={{ padding: "8px", background: "#dcfce7", borderRadius: "4px", marginBottom: "6px" }}>
-            <p style={{ margin: 0, fontSize: "12px", color: "#16a34a", fontWeight: 600 }}>
-              ✓ Bulk extraction complete!
-            </p>
-            <p style={{ margin: "4px 0 0", fontSize: "11px", color: "#15803d" }}>
-              Saved: {bulkSuccess}/{bulkTotal || bulkJobCount || "10"} · Processed: {bulkProcessed}
-            </p>
-          </div>
-        )}
-      </details>
-      
           </button>
           {autoFillStatus && <span>{autoFillStatus}</span>}
         </div>
+
+        <details style={{ marginTop: "8px", borderTop: "1px solid #e4e4e7", paddingTop: "8px" }}>
+          <summary style={{ margin: "0 0 6px", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}>
+            🚀 Bulk Job Extraction (JobRight)
+          </summary>
+          <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
+            Uses the profile selected above. Detects each job&apos;s role; saves JSON only when
+            it matches that profile. Keeps searching until the target number of jobs are
+            actually saved. Skips LinkedIn / mismatches / duplicates. Marks &quot;Already
+            Applied&quot; after each visit.
+          </p>
+          <div style={{ marginBottom: "6px" }}>
+            <label>Number of jobs to save (1-100)</label>
+            <input
+              type="number"
+              min="1"
+              max="100"
+              value={bulkJobCount}
+              onChange={(e) => setBulkJobCount(e.target.value)}
+              disabled={bulkRunning}
+              placeholder="10"
+              style={{ width: "100%" }}
+            />
+          </div>
+          <div style={{ marginBottom: "6px" }}>
+            <label>Delay between jobs (seconds)</label>
+            <input
+              type="number"
+              min="0"
+              max="60"
+              step="0.5"
+              value={bulkDelaySeconds}
+              onChange={(e) => setBulkDelaySeconds(e.target.value)}
+              disabled={bulkRunning}
+              placeholder="3"
+              style={{ width: "100%" }}
+            />
+          </div>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={handleBulkExtraction}
+            disabled={bulkRunning || !profileId}
+            style={{ width: "100%", marginBottom: "6px" }}
+          >
+            {bulkRunning ? "Saving..." : `Save ${bulkJobCount || "10"} Jobs`}
+          </button>
+
+          {bulkRunning && (
+            <div style={{ padding: "8px", background: "#f4f4f5", borderRadius: "4px", marginBottom: "6px" }}>
+              <p style={{ margin: "0 0 4px", fontSize: "12px", fontWeight: 600 }}>
+                Saved: {bulkSuccess}/{bulkTotal || bulkJobCount || "10"} · Processed: {bulkProcessed}
+              </p>
+              {bulkTotal > 0 && (
+                <div style={{ width: "100%", height: "6px", background: "#e4e4e7", borderRadius: "3px", overflow: "hidden" }}>
+                  <div
+                    style={{
+                      width: `${Math.min(100, (bulkSuccess / bulkTotal) * 100)}%`,
+                      height: "100%",
+                      background: "#22c55e",
+                      transition: "width 0.3s",
+                    }}
+                  />
+                </div>
+              )}
+              <p style={{ margin: "4px 0 0", fontSize: "11px", color: "#3f3f46" }}>
+                Status: {bulkStatus}
+              </p>
+              {bulkSuccess > 0 && (
+                <p style={{ margin: "2px 0 0", fontSize: "11px", color: "#16a34a" }}>
+                  ✓ Saved: {bulkSuccess}
+                </p>
+              )}
+            </div>
+          )}
+
+          {!bulkRunning && bulkPhase === "complete" && (
+            <div style={{ padding: "8px", background: "#dcfce7", borderRadius: "4px", marginBottom: "6px" }}>
+              <p style={{ margin: 0, fontSize: "12px", color: "#16a34a", fontWeight: 600 }}>
+                ✓ Bulk extraction complete!
+              </p>
+              <p style={{ margin: "4px 0 0", fontSize: "11px", color: "#15803d" }}>
+                Saved: {bulkSuccess}/{bulkTotal || bulkJobCount || "10"} · Processed: {bulkProcessed}
+              </p>
+            </div>
+          )}
+        </details>
+
         {error && <p className="error">{error}</p>}
-        {/* Generate Resume button hidden for now */}
-        {/* <button type="submit" className="btn-primary" disabled={loading}>...</button> */}
+        {storeSuccess && <p className="success" style={{ color: "#16a34a", fontSize: "12px" }}>{storeSuccess}</p>}
         <button
           type="button"
           className="btn-primary"
           disabled={
             storeLoading ||
+            !profileId ||
             !company.trim() ||
             !title.trim() ||
             !jd.trim() ||
@@ -1700,12 +1706,12 @@ export default function App() {
           onClick={handleStore}
         >
           {storeLoading
-            ? "Storing…"
+            ? "Saving…"
             : isLinkedInLink
             ? "LinkedIn — not saved"
             : isDuplicateJob
             ? "Already saved"
-            : "Store to app"}
+            : "Manual save"}
         </button>
       </form>
       {/*

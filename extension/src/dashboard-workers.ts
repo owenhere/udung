@@ -1,9 +1,8 @@
 /**
  * Dashboard JobRight / Autobid / Resume control surface for chrome.runtime messages.
- * JobRight: per-profile cookie session → sequential bulk save on the Chrome tab.
+ * JobRight save uses the local Puppeteer runner (parallel BrowserContexts per profile).
  */
 
-import { getBaseUrl } from "./api";
 import { isBidBatchRunning, runBidBatch, stopBidBatch } from "./background-bid";
 import {
   getResumeStatus,
@@ -11,7 +10,7 @@ import {
   runResumeWorker,
   stopResumeWorker,
 } from "./background-resume-worker";
-import { hasJobRightSession, prepareJobRightTabForProfile } from "./jobright-sessions";
+import { runnerFetch } from "./jobright-runner-client";
 
 export type JrJob = {
   profileId: string;
@@ -30,12 +29,16 @@ type JrWorkerState = {
   skippedNoMatch: number;
   skippedLinkedIn: number;
   status: string;
+  phase?: string;
+  running?: boolean;
 };
 
 type JrRunState = {
   running: boolean;
   stopRequested: boolean;
   workers: Record<string, JrWorkerState>;
+  runId?: string;
+  startedAt?: string;
 };
 
 let jrRun: JrRunState = {
@@ -46,14 +49,59 @@ let jrRun: JrRunState = {
 
 let bidProgress: Record<string, unknown> | null = null;
 
+function mapRunnerRun(run: Record<string, unknown> | null | undefined): JrRunState {
+  if (!run || typeof run !== "object") {
+    return { running: false, stopRequested: false, workers: {} };
+  }
+  const workersIn = (run.workers || {}) as Record<string, Record<string, unknown>>;
+  const workers: Record<string, JrWorkerState> = {};
+  for (const [id, w] of Object.entries(workersIn)) {
+    workers[id] = {
+      profileId: String(w.profileId || id),
+      profileName: String(w.profileName || id),
+      target: Number(w.target) || 0,
+      saved: Number(w.saved) || 0,
+      processed: Number(w.processed) || 0,
+      skippedDuplicates: Number(w.skippedDuplicates) || 0,
+      skippedNoMatch: Number(w.skippedNoMatch) || 0,
+      skippedLinkedIn: Number(w.skippedLinkedIn) || 0,
+      status: String(w.status || ""),
+      phase: typeof w.phase === "string" ? w.phase : undefined,
+      running: w.running === true,
+    };
+  }
+  return {
+    running: run.running === true,
+    stopRequested: run.stopRequested === true,
+    workers,
+    runId: typeof run.runId === "string" ? run.runId : undefined,
+    startedAt: typeof run.startedAt === "string" ? run.startedAt : undefined,
+  };
+}
+
 export function getJobRightStatus() {
   return { run: jrRun };
 }
 
-export function stopJobRightRun(): void {
+/** Refresh cached status from the Puppeteer runner. */
+export async function refreshJobRightStatusFromRunner(): Promise<JrRunState> {
+  try {
+    const data = await runnerFetch<{ run?: Record<string, unknown> | null }>("/api/run/status");
+    jrRun = mapRunnerRun(data.run);
+  } catch {
+    // Keep last known state if runner is briefly unreachable mid-poll.
+  }
+  return jrRun;
+}
+
+export async function stopJobRightRun(): Promise<void> {
   jrRun.stopRequested = true;
-  // Also signal in-progress bulk via shared flag
   (globalThis as { __udungBulkStop?: boolean }).__udungBulkStop = true;
+  try {
+    await runnerFetch("/api/run/stop", { method: "POST", body: "{}" });
+  } catch {
+    // ignore
+  }
 }
 
 export function getBidDashboardStatus() {
@@ -70,131 +118,45 @@ export function noteBidProgress(progress: Record<string, unknown>): void {
   bidProgress = progress;
 }
 
-type BulkResult = {
-  ok?: boolean;
-  error?: string;
-  results?: Array<{
-    success?: boolean;
-    duplicate?: boolean;
-    skippedNoMatch?: boolean;
-    linkedin?: boolean;
-  }>;
-};
-
-/** Run startBulkJobExtraction via internal message (same SW). */
-function runBulkViaMessage(payload: Record<string, unknown>): Promise<BulkResult> {
-  return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ action: "startBulkJobExtraction", ...payload }, (response) => {
-      if (chrome.runtime.lastError) {
-        resolve({ ok: false, error: chrome.runtime.lastError.message });
-        return;
-      }
-      resolve((response || {}) as BulkResult);
-    });
-  });
-}
-
 export async function startJobRightRun(jobs: JrJob[]): Promise<void> {
-  if (jrRun.running) throw new Error("JobRight run already running");
   if (!jobs.length) throw new Error("Select at least one profile");
 
-  (globalThis as { __udungBulkStop?: boolean }).__udungBulkStop = false;
+  await runnerFetch("/api/run/start", {
+    method: "POST",
+    body: JSON.stringify({ jobs }),
+  });
+
   jrRun = {
     running: true,
     stopRequested: false,
-    workers: {},
+    workers: Object.fromEntries(
+      jobs.map((j) => [
+        j.profileId,
+        {
+          profileId: j.profileId,
+          profileName: j.profileName,
+          target: j.targetSaves,
+          saved: 0,
+          processed: 0,
+          skippedDuplicates: 0,
+          skippedNoMatch: 0,
+          skippedLinkedIn: 0,
+          status: "Queued (parallel runner)…",
+          running: true,
+        },
+      ])
+    ),
   };
-  for (const job of jobs) {
-    jrRun.workers[job.profileId] = {
-      profileId: job.profileId,
-      profileName: job.profileName,
-      target: job.targetSaves,
-      saved: 0,
-      processed: 0,
-      skippedDuplicates: 0,
-      skippedNoMatch: 0,
-      skippedLinkedIn: 0,
-      status: "Queued",
-    };
-  }
 
-  const baseUrl = await getBaseUrl();
-
-  try {
-    for (const job of jobs) {
-      if (jrRun.stopRequested) break;
-      const w = jrRun.workers[job.profileId];
-      if (!w) continue;
-
-      const connected = await hasJobRightSession(job.profileId);
-      if (!connected) {
-        w.status = "No JobRight session — Connect → Save session first";
-        continue;
-      }
-
-      try {
-        w.status = "Applying JobRight session cookies…";
-        await prepareJobRightTabForProfile(job.profileId);
-      } catch (err) {
-        w.status =
-          err instanceof Error ? err.message : "Failed to apply JobRight session";
-        continue;
-      }
-
-      if (jrRun.stopRequested) {
-        w.status = "Stopped";
-        break;
-      }
-
-      w.status = "Running (this profile’s JobRight account)…";
-
-      const onProgress = (msg: {
-        type?: string;
-        phase?: string;
-        status?: string;
-        success?: number;
-        processed?: number;
-        skipped?: number;
-        skippedNoMatch?: number;
-        skippedLinkedIn?: number;
-      }) => {
-        if (msg.type !== "BULK_PROGRESS") return;
-        w.saved = msg.success ?? w.saved;
-        w.processed = msg.processed ?? w.processed;
-        w.skippedDuplicates = msg.skipped ?? w.skippedDuplicates;
-        w.skippedNoMatch = msg.skippedNoMatch ?? w.skippedNoMatch;
-        w.skippedLinkedIn = msg.skippedLinkedIn ?? w.skippedLinkedIn;
-        w.status = msg.status || w.status;
-        if (msg.phase === "complete" || msg.phase === "error") {
-          chrome.runtime.onMessage.removeListener(onProgress as never);
-        }
-      };
-      chrome.runtime.onMessage.addListener(onProgress as never);
-
-      const result = await runBulkViaMessage({
-        maxJobs: job.targetSaves,
-        delayBetweenJobsMs: Math.round(job.delaySeconds * 1000),
-        profileId: job.profileId,
-        baseUrl,
-      });
-
-      chrome.runtime.onMessage.removeListener(onProgress as never);
-
-      if (jrRun.stopRequested || (globalThis as { __udungBulkStop?: boolean }).__udungBulkStop) {
-        w.status = "Stopped";
-        break;
-      }
-      if (!result.ok) {
-        w.status = result.error || "Failed";
-      } else {
-        w.status = "Done";
-      }
+  // Poll runner until finished so dashboard status stays fresh.
+  const poll = async () => {
+    while (true) {
+      await refreshJobRightStatusFromRunner();
+      if (!jrRun.running) break;
+      await new Promise((r) => setTimeout(r, 1000));
     }
-  } finally {
-    jrRun.running = false;
-    jrRun.stopRequested = false;
-    (globalThis as { __udungBulkStop?: boolean }).__udungBulkStop = false;
-  }
+  };
+  void poll();
 }
 
 export async function startDashboardBid(opts: {

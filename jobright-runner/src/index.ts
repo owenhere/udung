@@ -1,0 +1,243 @@
+import express from "express";
+import path from "path";
+import { fileURLToPath } from "url";
+import puppeteer, { type Browser } from "puppeteer";
+import { assertConfig, config } from "./config.js";
+import { fetchProfiles } from "./mindung-api.js";
+import { deleteSession, listSessionMeta, normalizeProfileId } from "./sessions.js";
+import {
+  cancelJobRightConnect,
+  finishJobRightConnect,
+  isConnectActive,
+  startJobRightConnect,
+} from "./connect.js";
+import { runProfileWorker, type WorkerProgress } from "./worker.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+assertConfig();
+
+const app = express();
+app.use(express.json());
+app.use((req, res, next) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,DELETE,OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  if (req.method === "OPTIONS") {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+app.use(express.static(path.join(__dirname, "..", "public")));
+
+type RunState = {
+  runId: string;
+  running: boolean;
+  startedAt: string;
+  workers: Record<string, WorkerProgress>;
+  stopRequested: boolean;
+};
+
+let currentRun: RunState | null = null;
+let sharedBrowser: Browser | null = null;
+
+async function getSharedBrowser(): Promise<Browser> {
+  if (sharedBrowser && sharedBrowser.connected) return sharedBrowser;
+  sharedBrowser = await puppeteer.launch({
+    headless: config.workerHeadless,
+    defaultViewport: { width: 1280, height: 900 },
+    args: ["--disable-blink-features=AutomationControlled"],
+  });
+  sharedBrowser.on("disconnected", () => {
+    sharedBrowser = null;
+  });
+  return sharedBrowser;
+}
+
+app.get("/api/health", (_req, res) => {
+  res.json({
+    ok: true,
+    mindungBaseUrl: config.mindungBaseUrl,
+    userEmail: config.mindungUserEmail,
+    hasSecret: Boolean(config.runnerSecret),
+  });
+});
+
+app.get("/api/profiles", async (_req, res) => {
+  try {
+    const profiles = await fetchProfiles();
+    const sessions = await listSessionMeta();
+    const sessionMap = new Map(sessions.map((s) => [normalizeProfileId(s.profileId), s]));
+    res.json({
+      profiles: profiles.map((p) => {
+        const id = normalizeProfileId(String(p._id));
+        const session = sessionMap.get(id);
+        return {
+          id,
+          name: p.profile?.info?.name || id,
+          email: p.profile?.info?.email || "",
+          roles: Array.isArray(p.roles) ? p.roles : [],
+          useForJobSave: p.useForJobSave !== false,
+          jobRightConnected: Boolean(session),
+          sessionSavedAt: session?.savedAt || null,
+          connectInProgress: isConnectActive(id),
+        };
+      }),
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Failed to load profiles",
+    });
+  }
+});
+
+app.post("/api/connect/start", async (req, res) => {
+  const profileId = String(req.body?.profileId || "").trim();
+  const profileName = String(req.body?.profileName || profileId).trim();
+  if (!profileId) {
+    res.status(400).json({ error: "profileId required" });
+    return;
+  }
+  const result = await startJobRightConnect({ profileId, profileName });
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json(result);
+});
+
+app.post("/api/connect/save", async (req, res) => {
+  const profileId = String(req.body?.profileId || "").trim();
+  const profileName = String(req.body?.profileName || profileId).trim();
+  if (!profileId) {
+    res.status(400).json({ error: "profileId required" });
+    return;
+  }
+  const result = await finishJobRightConnect({ profileId, profileName });
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json(result);
+});
+
+app.post("/api/connect/cancel", async (req, res) => {
+  const profileId = String(req.body?.profileId || "").trim();
+  if (!profileId) {
+    res.status(400).json({ error: "profileId required" });
+    return;
+  }
+  await cancelJobRightConnect(profileId);
+  res.json({ ok: true });
+});
+
+app.delete("/api/sessions/:profileId", async (req, res) => {
+  const ok = await deleteSession(req.params.profileId);
+  res.json({ ok });
+});
+
+app.get("/api/run/status", (_req, res) => {
+  res.json({ run: currentRun });
+});
+
+app.post("/api/run/stop", (_req, res) => {
+  if (currentRun) currentRun.stopRequested = true;
+  res.json({ ok: true });
+});
+
+app.post("/api/run/start", async (req, res) => {
+  if (currentRun?.running) {
+    res.status(409).json({ error: "A run is already in progress." });
+    return;
+  }
+
+  const jobs = Array.isArray(req.body?.jobs) ? req.body.jobs : [];
+  type JobSpec = { profileId: string; profileName?: string; targetSaves?: number; delaySeconds?: number };
+  const specs: JobSpec[] = jobs
+    .map((j: JobSpec) => ({
+      profileId: String(j?.profileId || "").trim(),
+      profileName: String(j?.profileName || "").trim(),
+      targetSaves: Math.max(1, Math.min(100, Number(j?.targetSaves) || 10)),
+      delaySeconds: Math.max(0, Math.min(60, Number(j?.delaySeconds) || 3)),
+    }))
+    .filter((j: JobSpec & { profileId: string }) => j.profileId);
+
+  if (specs.length === 0) {
+    res.status(400).json({ error: "Select at least one profile with a target count." });
+    return;
+  }
+
+  const runId = `run_${Date.now()}`;
+  currentRun = {
+    runId,
+    running: true,
+    startedAt: new Date().toISOString(),
+    workers: {},
+    stopRequested: false,
+  };
+
+  for (const spec of specs) {
+    currentRun.workers[spec.profileId] = {
+      profileId: spec.profileId,
+      profileName: spec.profileName || spec.profileId,
+      status: "Queued…",
+      phase: "queued",
+      target: spec.targetSaves || 10,
+      saved: 0,
+      processed: 0,
+      skippedDuplicates: 0,
+      skippedNoMatch: 0,
+      skippedLinkedIn: 0,
+      running: true,
+    };
+  }
+
+  res.json({ ok: true, runId, workerCount: specs.length });
+
+  // Fire parallel workers (do not await before response).
+  void (async () => {
+    try {
+      const browser = await getSharedBrowser();
+      await Promise.all(
+        specs.map((spec) =>
+          runProfileWorker(browser, {
+            profileId: spec.profileId,
+            profileName: spec.profileName || spec.profileId,
+            targetSaves: spec.targetSaves || 10,
+            delayBetweenJobsMs: Math.round((spec.delaySeconds || 3) * 1000),
+            shouldStop: () => Boolean(currentRun?.stopRequested),
+            onProgress: (p) => {
+              if (currentRun) currentRun.workers[p.profileId] = p;
+            },
+          })
+        )
+      );
+    } catch (err) {
+      console.error("Run failed:", err);
+    } finally {
+      if (currentRun) {
+        currentRun.running = false;
+        for (const w of Object.values(currentRun.workers)) {
+          if (w.running) {
+            w.running = false;
+            w.finished = true;
+            if (w.phase !== "complete" && w.phase !== "error") {
+              w.phase = "complete";
+              w.status = w.status || "Stopped";
+            }
+          }
+        }
+      }
+    }
+  })();
+});
+
+app.get("/", (_req, res) => {
+  res.sendFile(path.join(__dirname, "..", "public", "index.html"));
+});
+
+app.listen(config.port, () => {
+  console.log(`JobRight multi-profile runner: http://localhost:${config.port}`);
+  console.log(`Mindung API: ${config.mindungBaseUrl} as ${config.mindungUserEmail}`);
+});

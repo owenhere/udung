@@ -7,6 +7,7 @@ import {
   getJobRightStatus,
   getResumeStatus,
   noteBidProgress,
+  refreshJobRightStatusFromRunner,
   runResumeWorker,
   startDashboardBid,
   startJobRightRun,
@@ -15,12 +16,7 @@ import {
   stopResumeWorker,
   isResumeWorkerRunning,
 } from "./dashboard-workers";
-import {
-  forgetJobRightSession,
-  listJobRightSessions,
-  openJobRightForConnect,
-  saveJobRightSession,
-} from "./jobright-sessions";
+import { runnerFetch, runnerHealth } from "./jobright-runner-client";
 
 function openSidePanel(windowId: number) {
   chrome.sidePanel.open({ windowId }).catch(() => {});
@@ -215,12 +211,34 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.action === "jobRightStatus") {
-    sendResponse({ ok: true, ...getJobRightStatus() });
-    return false;
+    void refreshJobRightStatusFromRunner()
+      .then((run) => sendResponse({ ok: true, run }))
+      .catch(() => sendResponse({ ok: true, ...getJobRightStatus() }));
+    return true;
+  }
+  if (msg.action === "jobRightRunnerHealth") {
+    void runnerHealth().then((h) => sendResponse({ ok: h.ok, error: h.error }));
+    return true;
   }
   if (msg.action === "jobRightListSessions") {
-    void listJobRightSessions()
-      .then((sessions) => sendResponse({ ok: true, sessions }))
+    void runnerFetch<{
+      profiles?: Array<{
+        id: string;
+        jobRightConnected?: boolean;
+        sessionSavedAt?: string | null;
+      }>;
+    }>("/api/profiles")
+      .then((data) => {
+        const sessions = (data.profiles || [])
+          .filter((p) => p.jobRightConnected)
+          .map((p) => ({
+            profileId: p.id,
+            profileName: p.id,
+            savedAt: p.sessionSavedAt || "",
+            cookieCount: 1,
+          }));
+        sendResponse({ ok: true, sessions, profiles: data.profiles || [] });
+      })
       .catch((err: unknown) =>
         sendResponse({
           ok: false,
@@ -230,7 +248,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg.action === "jobRightConnect") {
-    void openJobRightForConnect()
+    const profileId = typeof msg.profileId === "string" ? msg.profileId : "";
+    const profileName = typeof msg.profileName === "string" ? msg.profileName : "";
+    void runnerFetch("/api/connect/start", {
+      method: "POST",
+      body: JSON.stringify({ profileId, profileName }),
+    })
       .then((result) => sendResponse({ ok: true, ...result }))
       .catch((err: unknown) =>
         sendResponse({
@@ -243,8 +266,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.action === "jobRightSaveSession") {
     const profileId = typeof msg.profileId === "string" ? msg.profileId : "";
     const profileName = typeof msg.profileName === "string" ? msg.profileName : "";
-    void saveJobRightSession(profileId, profileName)
-      .then((session) => sendResponse({ ok: true, session }))
+    void runnerFetch<{ ok?: boolean; cookieCount?: number }>("/api/connect/save", {
+      method: "POST",
+      body: JSON.stringify({ profileId, profileName }),
+    })
+      .then((result) =>
+        sendResponse({
+          ok: true,
+          session: {
+            profileId,
+            profileName,
+            savedAt: new Date().toISOString(),
+            cookieCount: result.cookieCount || 1,
+          },
+          ...result,
+        })
+      )
       .catch((err: unknown) =>
         sendResponse({
           ok: false,
@@ -255,7 +292,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.action === "jobRightForgetSession") {
     const profileId = typeof msg.profileId === "string" ? msg.profileId : "";
-    void forgetJobRightSession(profileId)
+    void runnerFetch(`/api/sessions/${encodeURIComponent(profileId)}`, {
+      method: "DELETE",
+    })
       .then(() => sendResponse({ ok: true }))
       .catch((err: unknown) =>
         sendResponse({
@@ -265,16 +304,38 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       );
     return true;
   }
+  if (msg.action === "jobRightCancelConnect") {
+    const profileId = typeof msg.profileId === "string" ? msg.profileId : "";
+    void runnerFetch("/api/connect/cancel", {
+      method: "POST",
+      body: JSON.stringify({ profileId }),
+    })
+      .then(() => sendResponse({ ok: true }))
+      .catch((err: unknown) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Cancel failed",
+        })
+      );
+    return true;
+  }
   if (msg.action === "startJobRightRun") {
     const jobs = Array.isArray(msg.jobs) ? msg.jobs : [];
-    startJobRightRun(jobs).catch(() => {});
-    sendResponse({ ok: true, started: true });
-    return false;
+    void startJobRightRun(jobs)
+      .then(() => sendResponse({ ok: true, started: true }))
+      .catch((err: unknown) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Start failed",
+        })
+      );
+    return true;
   }
   if (msg.action === "stopJobRightRun") {
-    stopJobRightRun();
-    sendResponse({ ok: true });
-    return false;
+    void stopJobRightRun()
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: true }));
+    return true;
   }
 
   if (msg.action === "resumeStatus") {

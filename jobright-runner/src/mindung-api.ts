@@ -1,0 +1,89 @@
+import { config } from "./config.js";
+
+export type MindungProfile = {
+  _id: string;
+  roles?: string[];
+  useForJobSave?: boolean;
+  profile?: {
+    info?: {
+      name?: string;
+      email?: string;
+    };
+  };
+};
+
+function runnerHeaders(): HeadersInit {
+  return {
+    "Content-Type": "application/json",
+    "X-Runner-Secret": config.runnerSecret,
+    "X-Runner-User-Email": config.mindungUserEmail,
+  };
+}
+
+export async function fetchProfiles(): Promise<MindungProfile[]> {
+  const res = await fetch(`${config.mindungBaseUrl}/api/profiles`, {
+    headers: runnerHeaders(),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`Failed to load profiles (${res.status}): ${text}`);
+  }
+  const data = (await res.json()) as MindungProfile[] | { error?: string };
+  if (!Array.isArray(data)) {
+    throw new Error((data as { error?: string }).error || "Invalid profiles response");
+  }
+  return data.map((p) => ({
+    ...p,
+    _id: typeof p._id === "string" ? p._id : String((p as { _id: { $oid?: string } })._id),
+  }));
+}
+
+export async function storeJob(params: {
+  profileId: string;
+  company: string;
+  title: string;
+  jd: string;
+  link: string;
+  salary?: string;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  skipped?: boolean;
+  duplicate?: boolean;
+  reason?: string;
+  error?: string;
+  savedCount?: number;
+}> {
+  const res = await fetch(`${config.mindungBaseUrl}/api/extension/store`, {
+    method: "POST",
+    headers: runnerHeaders(),
+    body: JSON.stringify({
+      company: params.company,
+      title: params.title,
+      jd: params.jd,
+      link: params.link,
+      salary: params.salary || "",
+      about: "",
+      profileId: params.profileId,
+      matchProfiles: true,
+      skipGoogleSheet: true,
+    }),
+  });
+
+  let body: Record<string, unknown> = {};
+  try {
+    body = (await res.json()) as Record<string, unknown>;
+  } catch {
+    // ignore
+  }
+
+  return {
+    ok: res.ok && body.ok === true,
+    status: res.status,
+    skipped: body.skipped === true,
+    duplicate: body.duplicate === true || res.status === 409,
+    reason: typeof body.reason === "string" ? body.reason : undefined,
+    error: typeof body.error === "string" ? body.error : undefined,
+    savedCount: typeof body.savedCount === "number" ? body.savedCount : undefined,
+  };
+}
