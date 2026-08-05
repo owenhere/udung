@@ -1240,7 +1240,7 @@ async function submitPromptAndGetCode(
     focusComposer();
     const ready = await waitUntil(
       () => composerHasPromptText(promptVerifyLength(prompt)),
-      { timeoutMs: 15000, intervalMs: 200 }
+      { timeoutMs: 8000, intervalMs: 150 }
     );
     if (!ready) {
       throw new Error(
@@ -1252,7 +1252,7 @@ async function submitPromptAndGetCode(
     for (let attempt = 0; attempt < 5; attempt++) {
       promptSet = await setPromptValue(prompt);
       if (promptSet && composerHasPromptText(promptVerifyLength(prompt))) break;
-      await sleep(500);
+      await sleep(300);
     }
     if (!promptSet) {
       throw new Error(
@@ -1265,15 +1265,15 @@ async function submitPromptAndGetCode(
   }
 
   const sendReady = await waitForSendButton({
-    timeoutMs: Math.min(timeoutMs, 20000),
-    minDelayMs: 600,
+    timeoutMs: Math.min(timeoutMs, 15000),
+    minDelayMs: preFilled ? 80 : 400,
   });
   if (!sendReady) throw new Error("Send button not available after setting prompt.");
 
   const sent = clickSendPrompt();
   if (!sent) throw new Error("Send button not available.");
 
-  await sleep(delayMsBeforePoll);
+  await sleep(Math.min(delayMsBeforePoll, 800));
 
   await waitUntil(
     () => isGenerating() || hasMeaningfulAssistantResponse(getLastAssistantRawText()),

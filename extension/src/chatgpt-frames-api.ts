@@ -130,6 +130,23 @@ export async function listChatGptFrameIds(tabId: number): Promise<number[]> {
   return frames.map((f) => f.frameId);
 }
 
+const frameIdCache = new Map<string, { frameId: number; at: number }>();
+const FRAME_CACHE_MS = 15000;
+
+function frameCacheKey(tabId: number, slot: ChatGptFrameSlot) {
+  return `${tabId}:${slot}`;
+}
+
+export function clearChatGptFrameIdCache(tabId?: number): void {
+  if (tabId == null) {
+    frameIdCache.clear();
+    return;
+  }
+  for (const key of [...frameIdCache.keys()]) {
+    if (key.startsWith(`${tabId}:`)) frameIdCache.delete(key);
+  }
+}
+
 /**
  * Resolve the iframe for Session A (resume) or Session B (bidqa).
  * Uses window.name on each chatgpt.com frame (set by dashboard iframe name=…).
@@ -139,6 +156,20 @@ export async function resolveChatGptFrameId(
   tabId: number,
   slot: ChatGptFrameSlot = "resume"
 ): Promise<number> {
+  const cacheKey = frameCacheKey(tabId, slot);
+  const cached = frameIdCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < FRAME_CACHE_MS) {
+    try {
+      const ping = await sendToChatGptFrame(tabId, cached.frameId, { action: "chatgptPing" });
+      if (ping?.ok && ping.isChatGpt && (ping.slot === slot || ping.slot == null)) {
+        return cached.frameId;
+      }
+      // slot mismatch → refresh
+    } catch {
+      // refresh
+    }
+  }
+
   const wantName = slot === "resume" ? "chatgpt-resume" : "chatgpt-bidqa";
 
   // Most reliable: inspect every frame's window.name (per-iframe, survives navigation).
@@ -150,18 +181,18 @@ export async function resolveChatGptFrameId(
         const isChatGpt =
           /(^|\.)chatgpt\.com$/i.test(host) || /(^|\.)chat\.openai\.com$/i.test(host);
         if (!isChatGpt) return null;
-        let slot: "resume" | "bidqa" | null = null;
-        if (window.name === "chatgpt-resume") slot = "resume";
-        else if (window.name === "chatgpt-bidqa") slot = "bidqa";
+        let resolved: "resume" | "bidqa" | null = null;
+        if (window.name === "chatgpt-resume") resolved = "resume";
+        else if (window.name === "chatgpt-bidqa") resolved = "bidqa";
         else {
           try {
             const q = new URLSearchParams(location.search).get("herex_slot");
-            if (q === "resume" || q === "bidqa") slot = q;
+            if (q === "resume" || q === "bidqa") resolved = q;
           } catch {
             // ignore
           }
         }
-        return { slot, name: window.name, href: location.href };
+        return { slot: resolved, name: window.name, href: location.href };
       },
     });
     for (const entry of results) {
@@ -171,7 +202,10 @@ export async function resolveChatGptFrameId(
         | undefined;
       if (!value) continue;
       if (value.slot === slot || value.name === wantName) {
-        if (typeof entry.frameId === "number") return entry.frameId;
+        if (typeof entry.frameId === "number") {
+          frameIdCache.set(cacheKey, { frameId: entry.frameId, at: Date.now() });
+          return entry.frameId;
+        }
       }
     }
   } catch {
@@ -187,13 +221,19 @@ export async function resolveChatGptFrameId(
 
   // URL still tagged (fresh load)
   const tagged = frames.find((f) => f.slot === slot);
-  if (tagged) return tagged.frameId;
+  if (tagged) {
+    frameIdCache.set(cacheKey, { frameId: tagged.frameId, at: Date.now() });
+    return tagged.frameId;
+  }
 
   // Ping content script (also uses window.name)
   for (const frame of frames) {
     try {
       const res = await sendToChatGptFrame(tabId, frame.frameId, { action: "chatgptPing" });
-      if (res?.ok && res.slot === slot) return frame.frameId;
+      if (res?.ok && res.slot === slot) {
+        frameIdCache.set(cacheKey, { frameId: frame.frameId, at: Date.now() });
+        return frame.frameId;
+      }
     } catch {
       // try next
     }
@@ -228,14 +268,11 @@ export async function waitForChatGptSlotFrame(
   while (Date.now() - started < timeoutMs) {
     try {
       const frameId = await resolveChatGptFrameId(tabId, slot);
-      // Confirm content script is alive
-      const ping = await sendToChatGptFrame(tabId, frameId, { action: "chatgptPing" });
-      if (ping?.ok && ping.isChatGpt) return frameId;
-      lastErr = "ChatGPT frame ping failed";
+      return frameId;
     } catch (err) {
       lastErr = err instanceof Error ? err.message : String(err);
     }
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, 350));
   }
   throw new Error(lastErr || `Timed out waiting for ChatGPT Session ${slot}`);
 }

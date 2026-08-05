@@ -107,7 +107,8 @@ export function isChatGptDebuggerAttached(tabId: number): boolean {
 }
 
 export async function attachChatGptDebugger(tabId: number): Promise<void> {
-  if (!attachedTabs.has(tabId)) {
+  const already = attachedTabs.has(tabId);
+  if (!already) {
     try {
       await chrome.debugger.attach({ tabId }, "1.3");
     } catch (err) {
@@ -117,10 +118,15 @@ export async function attachChatGptDebugger(tabId: number): Promise<void> {
     attachedTabs.add(tabId);
   }
 
-  await sendCommand({ tabId }, "Page.enable");
-  await sendCommand({ tabId }, "Runtime.enable");
-  await sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true });
-  await sendCommand({ tabId }, "Page.setWebLifecycleState", { state: "active" });
+  // Cheap re-assert when already attached — skip AutoAttach + 400ms wait.
+  await sendCommand({ tabId }, "Page.enable").catch(() => {});
+  await sendCommand({ tabId }, "Runtime.enable").catch(() => {});
+  await sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(
+    () => {}
+  );
+  await sendCommand({ tabId }, "Page.setWebLifecycleState", { state: "active" }).catch(() => {});
+
+  if (already) return;
 
   await sendCommand({ tabId }, "Target.setAutoAttach", {
     autoAttach: true,
@@ -128,13 +134,23 @@ export async function attachChatGptDebugger(tabId: number): Promise<void> {
     flatten: true,
     filter: [{ type: "iframe", exclude: false }],
   });
-
-  await sleep(400);
+  await sleep(250);
 
   try {
     await listChatGptFrameIds(tabId);
   } catch {
     // ignore
+  }
+}
+
+export async function ensureChatGptDebuggerForSlot(
+  tabId: number,
+  _slot: ChatGptFrameSlot = "resume"
+): Promise<void> {
+  await attachChatGptDebugger(tabId);
+  // Full pulse only on first attach; later calls are no-ops above.
+  if (iframeSessions.size === 0) {
+    await pulseChatGptDebugger(tabId);
   }
 }
 
@@ -174,14 +190,6 @@ export async function pulseChatGptDebugger(tabId: number): Promise<void> {
       state: "active",
     }).catch(() => {});
   }
-}
-
-export async function ensureChatGptDebuggerForSlot(
-  tabId: number,
-  _slot: ChatGptFrameSlot = "resume"
-): Promise<void> {
-  await attachChatGptDebugger(tabId);
-  await pulseChatGptDebugger(tabId);
 }
 
 async function listIframeSessionIds(tabId: number): Promise<string[]> {
@@ -387,16 +395,16 @@ export async function insertTextViaDebugger(
   }
 
   await focusComposerInSession(tabId, targetSession);
-  await sleep(80);
+  await sleep(30);
   await clearComposer(tabId, targetSession);
   await focusComposerInSession(tabId, targetSession);
-  await sleep(40);
+  await sleep(20);
 
   const need = Math.min(40, text.trim().length);
 
   // 1) CDP Input.insertText — full string once (typed text, not a paste → no file upload)
   await sendCommand(debuggee(tabId, targetSession), "Input.insertText", { text });
-  await sleep(200);
+  await sleep(80);
   let len = await readComposerLength(tabId, targetSession);
   if (len >= need) return { ok: true, chars: text.length };
 

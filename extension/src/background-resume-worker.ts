@@ -217,7 +217,7 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
               {
                 action: "chatgptNewChat",
                 initialPrompt: options.initialPrompt,
-                delayMsAfterCreate: 1500,
+                delayMsAfterCreate: 600,
                 timeoutMs: 180000,
               },
               { slot: "resume" }
