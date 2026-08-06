@@ -857,22 +857,49 @@ async function waitForSendButton({
   return waitUntil(() => isSendButtonAvailable(), { timeoutMs, intervalMs: 200 });
 }
 
-function hasVisibleStopButton(): boolean {
-  // Only a *visible* Stop control means generating. ChatGPT often leaves a hidden
-  // stop-button node in the DOM after finish — never treat that as generating.
-  const candidates = document.querySelectorAll<HTMLButtonElement>(
-    "button[data-testid='stop-button'], button[aria-label='Stop streaming'], button[aria-label='Stop generating']"
+function getLastAssistantTurnEl(): HTMLElement | null {
+  const messages = getAssistantMessageElements();
+  return messages.length > 0 ? messages[messages.length - 1] : null;
+}
+
+/**
+ * ChatGPT only shows copy / thumbs / regenerate after a turn is fully done.
+ * This matches what you see in the UI — more reliable than Stop-button heuristics.
+ */
+function turnHasFinishedActions(turn: HTMLElement | null): boolean {
+  if (!turn) return false;
+  return Boolean(
+    turn.querySelector('[data-testid="copy-turn-action-button"]') ||
+      turn.querySelector('button[data-testid="copy-turn-action-button"]') ||
+      turn.querySelector('[aria-label="Message actions"]') ||
+      turn.querySelector('[aria-label="Good response"]') ||
+      turn.querySelector('[aria-label="Bad response"]') ||
+      turn.querySelector('button[aria-label="Copy response"]') ||
+      turn.querySelector('button[aria-label="Copy"]')
   );
-  for (const btn of candidates) {
-    if (btn.disabled) continue;
-    if (!isVisibleElement(btn)) continue;
-    return true;
-  }
+}
+
+function turnIsStreaming(turn: HTMLElement | null): boolean {
+  if (!turn) return false;
+  if (turn.classList?.contains("result-streaming")) return true;
+  if (turn.getAttribute("aria-busy") === "true") return true;
+  if (turn.querySelector(".result-streaming, [aria-busy='true']")) return true;
+  return false;
+}
+
+function hasVisibleStopButton(): boolean {
+  // Only a *visible* Stop in/near the composer means generating.
+  const roots: ParentNode[] = [];
   const composer = document.querySelector('form[data-type="unified-composer"]');
-  if (composer) {
-    for (const selector of SELECTORS.stopBtn) {
-      const btn = composer.querySelector(selector);
-      if (!(btn instanceof HTMLButtonElement) || btn.disabled) continue;
+  if (composer) roots.push(composer);
+  roots.push(document);
+
+  for (const root of roots) {
+    const candidates = root.querySelectorAll<HTMLButtonElement>(
+      "button[data-testid='stop-button'], button[aria-label='Stop streaming'], button[aria-label='Stop generating']"
+    );
+    for (const btn of candidates) {
+      if (btn.disabled) continue;
       if (!isVisibleElement(btn)) continue;
       return true;
     }
@@ -880,9 +907,13 @@ function hasVisibleStopButton(): boolean {
   return false;
 }
 
-/** True only while the visible Stop button is showing. */
+/** True while ChatGPT is still producing the current reply. */
 function isGenerating(): boolean {
-  return hasVisibleStopButton();
+  if (hasVisibleStopButton()) return true;
+  const last = getLastAssistantTurnEl();
+  // Streaming marker without finished actions = still generating.
+  if (turnIsStreaming(last) && !turnHasFinishedActions(last)) return true;
+  return false;
 }
 
 function getAssistantMessageElements(): HTMLElement[] {
@@ -1354,37 +1385,96 @@ async function submitPromptAndGetCode(
   });
   if (!sendReady) throw new Error("Send button not available after setting prompt.");
 
-  // Finish = visible Stop appeared, then disappeared. No settle delays.
+  // Finish detection ground truth:
+  // copy/thumbs on a *new/changed* assistant turn (not the previous reply's actions).
   const turnsBeforeSend = countAssistantTurns();
+  const assistantNodesBefore = document.querySelectorAll(
+    '[data-message-author-role="assistant"]'
+  ).length;
   const baselineText = getLastAssistantRawText();
   const baselineLen = baselineText.length;
-  let sawGenerating = false;
+  let lastDiagEmit = 0;
+  let lastSeenLen = -1;
+  let stableTicks = 0;
 
   const replyStarted = (): boolean => {
     if (isGenerating()) {
-      sawGenerating = true;
       return true;
     }
     if (countAssistantTurns() > turnsBeforeSend) return true;
+    if (
+      document.querySelectorAll('[data-message-author-role="assistant"]').length >
+      assistantNodesBefore
+    ) {
+      return true;
+    }
     const now = getLastAssistantRawText();
     return now.length > baselineLen + 40 && now !== baselineText;
   };
 
   const replyFinished = (): boolean => {
-    if (isGenerating()) {
-      sawGenerating = true;
+    const last = getLastAssistantTurnEl();
+    const text = getLastAssistantRawText();
+    const newTurn =
+      countAssistantTurns() > turnsBeforeSend ||
+      document.querySelectorAll('[data-message-author-role="assistant"]').length >
+        assistantNodesBefore;
+    const grew = text.length > baselineLen + 20 && text !== baselineText;
+    const hasActions = turnHasFinishedActions(last);
+    const stop = hasVisibleStopButton();
+    const streaming = turnIsStreaming(last);
+
+    if (stop || (streaming && !hasActions)) {
+      stableTicks = 0;
+      lastSeenLen = text.length;
+      const now = Date.now();
+      if (now - lastDiagEmit > 1500) {
+        lastDiagEmit = now;
+        emitProgress(
+          `Generating… stop=${stop ? 1 : 0} stream=${streaming ? 1 : 0} actions=${hasActions ? 1 : 0} chars=${text.length}`
+        );
+      }
       return false;
     }
 
-    const text = getLastAssistantRawText();
-    if (!hasMeaningfulAssistantResponse(text)) return false;
-    const newTurn = countAssistantTurns() > turnsBeforeSend;
-    const grew = text.length > baselineLen + 20 && text !== baselineText;
+    // Must be a new/changed reply — ignore previous turn's copy/thumbs row.
+    if (!newTurn && !grew) {
+      const now = Date.now();
+      if (now - lastDiagEmit > 1500) {
+        lastDiagEmit = now;
+        emitProgress(
+          `Waiting new reply… turns=${countAssistantTurns()}/${turnsBeforeSend} chars=${text.length} base=${baselineLen}`
+        );
+      }
+      return false;
+    }
 
-    // Primary: Stop was visible, now gone → GPT finished (capture immediately).
-    if (sawGenerating && (newTurn || grew || text.length > baselineLen)) return true;
-    // Fast replies that never show Stop.
-    if (newTurn || grew) return true;
+    if (text.length === lastSeenLen) stableTicks += 1;
+    else {
+      stableTicks = 0;
+      lastSeenLen = text.length;
+    }
+
+    // Ground truth: finished action row on the new turn.
+    if (hasActions) return true;
+
+    // Fallback: streaming/Stop ended and text stopped growing.
+    if (
+      hasMeaningfulAssistantResponse(text) &&
+      !stop &&
+      !streaming &&
+      stableTicks >= 2
+    ) {
+      return true;
+    }
+
+    const now = Date.now();
+    if (now - lastDiagEmit > 1500) {
+      lastDiagEmit = now;
+      emitProgress(
+        `Waiting finish… actions=${hasActions ? 1 : 0} stable=${stableTicks} chars=${text.length}`
+      );
+    }
     return false;
   };
 
