@@ -1,4 +1,9 @@
-import { isReferrerOrThirdPartyNameLabel, normalizeQuestionKey } from "./chatgpt-parse";
+import {
+  isReferrerOrThirdPartyNameLabel,
+  isVisaSponsorshipQuestionLabel,
+  isWorkAuthorizationQuestionLabel,
+  normalizeQuestionKey,
+} from "./chatgpt-parse";
 
 export type AnswerBankCategory = "personal" | "technical" | "other";
 
@@ -78,6 +83,10 @@ export function profileFieldAnswerFromInfo(
   const key = normalizeQuestionKey(label);
   const name = info.name?.trim() ?? "";
   if (isReferrerOrThirdPartyNameLabel(label)) return null;
+  // Work-auth / sponsorship questions often mention "country of residence" — never map profile location onto them.
+  if (isWorkAuthorizationQuestionLabel(label) || isVisaSponsorshipQuestionLabel(label)) {
+    return null;
+  }
   if (key.includes("first name") && name) {
     if (label.includes("?") && !/\byour first name\b/i.test(key)) return null;
     return name.split(/\s+/)[0] ?? name;
@@ -104,7 +113,12 @@ export function profileFieldAnswerFromInfo(
     const abbr = loc.match(/,\s*([A-Z]{2})\b/);
     if (abbr) return abbr[1];
   }
-  if (key.includes("country") && key.includes("reside") && info.location?.trim()) {
+  if (
+    (key === "country of residence" ||
+      key === "country of origin" ||
+      key === "country of citizenship") &&
+    info.location?.trim()
+  ) {
     if (/united states|\bus\b|,\s*[A-Z]{2}\b/i.test(info.location)) return "United States";
   }
   // Phone country code dropdown (label "Country" in phone fieldset — not the reside/work question).
@@ -113,7 +127,10 @@ export function profileFieldAnswerFromInfo(
     (key.includes("country") &&
       !key.includes("reside") &&
       !key.includes("work") &&
-      !key.includes("based"))
+      !key.includes("based") &&
+      !key.includes("origin") &&
+      !key.includes("citizenship") &&
+      key.length < 40)
   ) {
     if (info.location?.trim() && /united states|\bus\b|,\s*[A-Z]{2}\b/i.test(info.location)) {
       return "United States";

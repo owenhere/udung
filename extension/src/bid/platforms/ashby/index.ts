@@ -1,17 +1,16 @@
-import type { BidFormField, BidFillResult } from "./bid-form";
-import { AUTOCOMPLETE_OPTIONS_SETTLE_MS } from "./bid-form";
-import type { BidJobProfileInfo } from "./bid-api";
+import { AUTOCOMPLETE_OPTIONS_SETTLE_MS, type BidFillResult, type BidFormField } from "../../shared/types";
+import type { BidJobProfileInfo } from "../../shared/api";
 import {
   findCustomSelectControl,
   isCustomSelectFilled,
   readCustomSelectOptions,
   setCustomSelectValue,
-} from "./bid-custom-select";
-import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
-import { prepareBidPage } from "./bid-navigate";
-import { findBidSubmitButton, maybeAutoSubmitBidApplication } from "./bid-submit";
+} from "../../shared/custom-select";
+import { mapFreeformAnswerToChoiceOptions } from "../../../answer-bank-classify";
+import { prepareBidPage } from "../../shared/navigate";
+import { findBidSubmitButton, maybeAutoSubmitBidApplication } from "../../shared/submit";
 
-import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
 
 /** Ashby bid policy — GPT for all non-file fields including name/email. */
 export const ASHBY_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;

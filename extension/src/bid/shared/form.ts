@@ -1,53 +1,16 @@
-import type { BidJobProfileInfo, BidPlatform } from "./bid-api";
+import type { BidJobProfileInfo, BidPlatform } from "./api";
+import type { BidFillResult, BidFormField } from "./types";
+export type { BidFillResult, BidFormField } from "./types";
+export { AUTOCOMPLETE_OPTIONS_SETTLE_MS } from "./types";
 import {
   isCustomSelectFilled,
   readCustomSelectOptions,
   setCustomSelectValue,
-} from "./bid-custom-select";
-import { prepareBidPage } from "./bid-navigate";
-import {
-  collectAshbyFormFields,
-  collectAshbyFormFieldsAsync,
-  fillAshbyBidForm,
-} from "./bid-ashby";
-import {
-  collectGreenhouseFormFields,
-  collectGreenhouseFormFieldsAsync,
-  fillGreenhouseBidForm,
-} from "./bid-greenhouse";
-import {
-  collectRipplingFormFields,
-  collectRipplingFormFieldsAsync,
-  fillRipplingBidForm,
-} from "./bid-rippling";
-import {
-  collectWorkableFormFields,
-  collectWorkableFormFieldsAsync,
-  fillWorkableBidForm,
-} from "./bid-workable";
-import {
-  collectJobdivaFormFields,
-  collectJobdivaFormFieldsAsync,
-  fillJobdivaBidForm,
-} from "./bid-jobdiva";
-import {
-  collectApplytojobFormFields,
-  collectApplytojobFormFieldsAsync,
-  fillApplytojobBidForm,
-} from "./bid-applytojob";
-import {
-  collectGemFormFields,
-  collectGemFormFieldsAsync,
-  fillGemBidForm,
-} from "./bid-gem";
-import {
-  collectLeverFormFields,
-  collectLeverFormFieldsAsync,
-  fillLeverBidForm,
-} from "./bid-lever";
-import { getBidPlatformStrategy, shouldFillFieldInAnswersPass } from "./bid-platform";
-import { maybeAutoSubmitBidApplication } from "./bid-submit";
-
+} from "./custom-select";
+import { prepareBidPage } from "./navigate";
+import { getBidPlatformHandlers } from "./handlers";
+import { getBidPlatformStrategy, shouldFillFieldInAnswersPass } from "./platform";
+import { maybeAutoSubmitBidApplication } from "./submit";
 function isDeclineIntent(answer: string): boolean {
   return /decline|do not wish|don't wish|prefer not|choose not|wish to answer|wish to self/i.test(answer);
 }
@@ -78,57 +41,7 @@ function findVeteranNoRadioOption(groupInputs: HTMLInputElement[]): HTMLInputEle
   return null;
 }
 
-export interface BidFormField {
-  key: string;
-  label: string;
-  type: "text" | "textarea" | "select" | "file" | "checkbox" | "radio";
-  required: boolean;
-  element: HTMLElement;
-  input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
-  options?: string[];
-  /** All inputs in a radio/checkbox group (when type is radio or multi-option checkbox). */
-  groupInputs?: HTMLInputElement[];
-  /** Lever/Greenhouse React-Select style combobox (not a native select). */
-  customSelect?: boolean;
-  selectControl?: HTMLElement;
-  /** How the user selects an answer on the form. */
-  choiceMode?: "single" | "multi" | "dropdown";
-  /** Ashby Yes/No boolean question (button group, not native radio). */
-  ashbyBoolean?: boolean;
-  /** Ashby `data-field-path` for stable DOM lookup at fill time. */
-  ashbyFieldPath?: string;
-  /** Ashby location autocomplete field. */
-  ashbyLocation?: boolean;
-  /** Ashby async list combobox (`aria-autocomplete="list"`): type to search, pick first option. */
-  ashbyAsyncListSelect?: boolean;
-  /** Ashby SMS consent radios nested inside another field entry (e.g. Phone Number). */
-  ashbyNestedConsent?: boolean;
-  /** Rippling location autocomplete field. */
-  ripplingLocation?: boolean;
-  /** Rippling async list select (`aria-autocomplete="list"`): type to search, pick first option. */
-  ripplingAsyncListSelect?: boolean;
-  /** Rippling MM/DD/YYYY split date inputs (`data-testid="month|day|year"`). */
-  ripplingSplitDate?: boolean;
-  /** HTML maxlength attribute on text/textarea inputs. */
-  maxLength?: number;
-  /** Stable `name` attribute for DOM lookup at fill time (Lever card fields, etc.). */
-  inputName?: string;
-}
 
-export interface BidFillResult {
-  ok: boolean;
-  platform: BidPlatform;
-  filledCount: number;
-  unanswered: { label: string; key: string; suggestedCategory: string }[];
-  submitted: boolean;
-  captchaRequired?: boolean;
-  submitClicked?: boolean;
-  verificationRequired?: boolean;
-  error?: string;
-}
-
-/** Extra pause after autocomplete dropdown options appear, before selecting the first. */
-export const AUTOCOMPLETE_OPTIONS_SETTLE_MS = 400;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -703,26 +616,14 @@ function dedupeFormFields(fields: BidFormField[]): BidFormField[] {
 }
 
 export function collectFormFields(platform: BidPlatform): BidFormField[] {
-  if (platform === "lever") return collectLeverFormFields();
-  if (platform === "ashby") return collectAshbyFormFields();
-  if (platform === "greenhouse") return collectGreenhouseFormFields();
-  if (platform === "rippling") return collectRipplingFormFields();
-  if (platform === "workable") return collectWorkableFormFields();
-  if (platform === "jobdiva") return collectJobdivaFormFields();
-  if (platform === "applytojob") return collectApplytojobFormFields();
-  if (platform === "gem") return collectGemFormFields();
+  const handlers = getBidPlatformHandlers(platform);
+  if (handlers) return handlers.collectFormFields();
   return dedupeFormFields(consolidateChoiceFields(collectGenericFields()));
 }
 
 export async function collectFormFieldsAsync(platform: BidPlatform): Promise<BidFormField[]> {
-  if (platform === "ashby") return collectAshbyFormFieldsAsync();
-  if (platform === "lever") return collectLeverFormFieldsAsync();
-  if (platform === "greenhouse") return collectGreenhouseFormFieldsAsync();
-  if (platform === "rippling") return collectRipplingFormFieldsAsync();
-  if (platform === "workable") return collectWorkableFormFieldsAsync();
-  if (platform === "jobdiva") return collectJobdivaFormFieldsAsync();
-  if (platform === "applytojob") return collectApplytojobFormFieldsAsync();
-  if (platform === "gem") return collectGemFormFieldsAsync();
+  const handlers = getBidPlatformHandlers(platform);
+  if (handlers) return handlers.collectFormFieldsAsync();
   const fields = collectFormFields(platform);
   for (const field of fields) {
     if (field.customSelect && field.element) {
@@ -854,133 +755,25 @@ export async function fillBidForm(params: {
     cardTemplates,
   } = params;
 
-  if (platform === "lever") {
-    return fillLeverBidForm({
+  const handlers = getBidPlatformHandlers(platform);
+  if (handlers) {
+    return handlers.fillBidForm({
       profileInfo,
+      resumeProfile,
       answers,
       pdfBytes,
       pdfFilename,
+      coverLetterDocxBytes,
       autoSubmit,
       skipNavigate,
       fillMode,
-      profileRecord: resumeProfile ?? null,
       scanFields,
+      greenhouseRemixEmbed,
       gptQuestionLabels,
+      profileId,
+      companyName,
       leverCardAnswers,
       cardTemplates,
-    });
-  }
-
-  if (platform === "ashby") {
-    return fillAshbyBidForm({
-      profileInfo,
-      answers,
-      pdfBytes,
-      pdfFilename,
-      autoSubmit,
-      skipNavigate,
-      fillMode,
-      scanFields,
-    });
-  }
-
-  if (platform === "greenhouse") {
-    const { isGreenhouseRemixEmbedForm, fillGreenhouseRemixBidForm } = await import(
-      "./bid-greenhouse-remix"
-    );
-    const remixOnPage = isGreenhouseRemixEmbedForm();
-    const useRemix = remixOnPage || greenhouseRemixEmbed === true;
-    console.log("[Udung] greenhouse fill route", {
-      useRemix,
-      remixOnPage,
-      greenhouseRemixEmbedFlag: greenhouseRemixEmbed === true,
-      fillMode,
-      url: typeof location !== "undefined" ? location.href : "",
-    });
-    const remixParams = {
-      profileInfo,
-      resumeProfile: resumeProfile ?? null,
-      answers,
-      pdfBytes,
-      pdfFilename,
-      coverLetterDocxBytes,
-      autoSubmit,
-      skipNavigate,
-      fillMode,
-      scanFields,
-      gptQuestionLabels,
-      profileId,
-      companyName,
-    };
-    if (isGreenhouseRemixEmbedForm() || greenhouseRemixEmbed === true) {
-      return fillGreenhouseRemixBidForm(remixParams);
-    }
-    console.log("[Udung] using classic fillGreenhouseBidForm (not remix embed)");
-    return fillGreenhouseBidForm(remixParams);
-  }
-
-  if (platform === "rippling") {
-    return fillRipplingBidForm({
-      profileInfo,
-      answers,
-      pdfBytes,
-      pdfFilename,
-      autoSubmit,
-      skipNavigate,
-      fillMode,
-      scanFields,
-    });
-  }
-
-  if (platform === "workable") {
-    return fillWorkableBidForm({
-      profileInfo,
-      answers,
-      pdfBytes,
-      pdfFilename,
-      coverLetterDocxBytes,
-      autoSubmit,
-      skipNavigate,
-      fillMode,
-      scanFields,
-    });
-  }
-
-  if (platform === "jobdiva") {
-    return fillJobdivaBidForm({
-      profileInfo,
-      answers,
-      pdfBytes,
-      autoSubmit,
-      skipNavigate,
-      fillMode,
-      scanFields,
-    });
-  }
-
-  if (platform === "applytojob") {
-    return fillApplytojobBidForm({
-      profileInfo,
-      answers,
-      pdfBytes,
-      autoSubmit,
-      skipNavigate,
-      fillMode,
-      scanFields,
-    });
-  }
-
-  if (platform === "gem") {
-    return fillGemBidForm({
-      profileInfo,
-      answers,
-      pdfBytes,
-      autoSubmit,
-      skipNavigate,
-      fillMode,
-      scanFields,
-      profileId,
-      companyName,
     });
   }
 
@@ -1144,4 +937,4 @@ export async function fillBidForm(params: {
   };
 }
 
-export { detectPlatformFromUrl } from "./bid-platform";
+export { detectPlatformFromUrl } from "./platform";

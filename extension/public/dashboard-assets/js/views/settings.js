@@ -25,7 +25,7 @@ export function mount(root) {
     <p class="hint">
       Log in at the herex URL in Chrome so the extension can use your session cookie.
       JobRight uses your logged-in jobright.ai tab. ChatGPT Session A/B live on
-      <strong>Resume</strong> in this dashboard (no separate ChatGPT page).
+      <strong>GPT board</strong> in this dashboard (no separate ChatGPT page).
     </p>
   `;
 

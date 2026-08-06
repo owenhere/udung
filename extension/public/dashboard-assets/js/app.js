@@ -1,33 +1,30 @@
 import { mindungApi, bg, escapeHtml, showFlash, chatGptFramesReady, getMindungBaseUrl } from "./api-client.js";
 import { mount as mountJobRight } from "./views/jobright.js";
 import { mount as mountResume } from "./views/resume.js";
-import { mount as mountAutobid } from "./views/autobid.js";
 import { mount as mountSettings } from "./views/settings.js";
 
 const routes = {
   jobright: mountJobRight,
   resume: mountResume,
-  autobid: mountAutobid,
   settings: mountSettings,
-  // Legacy hash — ChatGPT now lives on Resume
-  chatgpt: () => {
-    location.hash = "#/resume";
-    return () => {};
-  },
 };
 
 let dispose = null;
 
 function currentRoute() {
   const hash = (location.hash || "#/jobright").replace(/^#\/?/, "");
-  const name = hash.split("/")[0] || "jobright";
+  let name = hash.split("/")[0] || "jobright";
+  // Legacy hashes — Auto-bid + ChatGPT now live on GPT board (#/resume)
+  if (name === "autobid" || name === "chatgpt") {
+    if (location.hash !== "#/resume") location.hash = "#/resume";
+    name = "resume";
+  }
   return routes[name] ? name : "jobright";
 }
 
 function setActiveNav(name) {
-  const navName = name === "chatgpt" ? "resume" : name;
   document.querySelectorAll(".nav a").forEach((a) => {
-    a.classList.toggle("active", a.getAttribute("data-route") === navName);
+    a.classList.toggle("active", a.getAttribute("data-route") === name);
   });
 }
 

@@ -1,17 +1,16 @@
-import type { BidFormField, BidFillResult } from "./bid-form";
-import { AUTOCOMPLETE_OPTIONS_SETTLE_MS } from "./bid-form";
-import type { BidJobProfileInfo } from "./bid-api";
+import { AUTOCOMPLETE_OPTIONS_SETTLE_MS, type BidFillResult, type BidFormField } from "../../shared/types";
+import type { BidJobProfileInfo } from "../../shared/api";
 import {
   isCustomSelectFilled,
   readCustomSelectOptions,
   setCustomSelectValue,
-} from "./bid-custom-select";
+} from "../../shared/custom-select";
 import {
   normalizeQuestionKey,
   questionLabelForMatch,
-} from "./chatgpt-parse";
-import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
-import { maybeAutoSubmitBidApplication } from "./bid-submit";
+} from "../../../chatgpt-parse";
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
+import { maybeAutoSubmitBidApplication } from "../../shared/submit";
 
 /** Rippling bid policy — GPT for all non-file fields. */
 export const RIPPLING_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;

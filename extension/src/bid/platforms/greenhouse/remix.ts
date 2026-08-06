@@ -1,8 +1,8 @@
-import type { BidFillResult, BidFormField } from "./bid-form";
-import type { BidJobProfileInfo } from "./bid-api";
-import { prepareBidPage } from "./bid-navigate";
-import { maybeAutoSubmitBidApplication } from "./bid-submit";
-import { mapFreeformAnswerToChoiceOptions, matchPersonalAnswerToOptions, profileFieldAnswerFromInfo, isGreenhouseAsyncLocationLabel } from "./answer-bank-classify";
+import type { BidFillResult, BidFormField } from "../../shared/types";
+import type { BidJobProfileInfo } from "../../shared/api";
+import { prepareBidPage } from "../../shared/navigate";
+import { maybeAutoSubmitBidApplication } from "../../shared/submit";
+import { mapFreeformAnswerToChoiceOptions, matchPersonalAnswerToOptions, profileFieldAnswerFromInfo, isGreenhouseAsyncLocationLabel } from "../../../answer-bank-classify";
 import {
   findAnswerByLabelVariants,
   findBatchAnswerForLabel,
@@ -15,7 +15,7 @@ import {
   normalizeQuestionKey,
   questionLabelForMatch,
   questionLabelsMatchForFuzzy,
-} from "./chatgpt-parse";
+} from "../../../chatgpt-parse";
 import {
   collectGreenhouseFormFields,
   collectGreenhouseFormFieldsAsync,
@@ -62,7 +62,7 @@ import {
   tryFillGreenhouseProfileField,
   tryFillGreenhouseAsyncLocationField,
   greenhouseLocationAccepts,
-} from "./bid-greenhouse";
+} from "./index";
 
 type RemixScanField = {
   key: string;
@@ -208,12 +208,11 @@ function remixPendingIndexForSnap(
   for (let i = 0; i < gptQuestionLabels.length; i++) {
     const ln = normalizeQuestionKey(questionLabelForMatch(gptQuestionLabels[i]));
     if (!ln) continue;
-    if (ln === snapNorm || ln.includes(snapNorm) || snapNorm.includes(ln)) {
-      const score = Math.min(ln.length, snapNorm.length);
-      if (score > bestScore) {
-        bestScore = score;
-        bestIdx = i;
-      }
+    if (!questionLabelsMatchForFuzzy(ln, snapNorm)) continue;
+    const score = Math.min(ln.length, snapNorm.length);
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
     }
   }
   return bestIdx;
@@ -924,7 +923,11 @@ async function remixResolveSelectAnswer(
   }
 
   const labelKey = normalizeQuestionKey(questionLabelForMatch(field.label));
-  if (labelKey.includes("sponsor") && options.length) {
+  const yesNoSelect =
+    labelKey.includes("sponsor") ||
+    labelKey.includes("immigration") ||
+    isWorkAuthorizationWithoutSponsorshipLabel(field.label);
+  if (yesNoSelect && options.length) {
     if (/^no\b/i.test(answer.trim())) {
       const noOpt = options.find((o) => /^no\b/i.test(o.trim()));
       if (noOpt) return noOpt;
@@ -1010,6 +1013,15 @@ function remixAnswerForLiveField(
     if (direct && !isAnswerEchoOfFieldLabel(direct, field.label)) return direct;
   }
 
+  // Stable Greenhouse question ids must win before fuzzy label overlap
+  // (e.g. "country of residence" inside a work-authorization question).
+  if (id.startsWith("question_") && answers[id]?.trim()) {
+    return answers[id].trim();
+  }
+  if (id && answers[`gh-${id}`]?.trim()) {
+    return answers[`gh-${id}`].trim();
+  }
+
   const snap = remixSnapForField(field, scanFields);
   const fromSnap = remixResolveAnswer(snap, answers, gptQuestionLabels);
   if (fromSnap) return fromSnap;
@@ -1033,8 +1045,6 @@ function remixAnswerForLiveField(
 
   const fromKeywords = remixKeywordAnswerFromMap(snap, answers);
   if (fromKeywords) return fromKeywords;
-  if (id.startsWith("question_") && answers[id]?.trim()) return answers[id].trim();
-  if (id && answers[`gh-${id}`]?.trim()) return answers[`gh-${id}`].trim();
 
   if (profileInfo) {
     const fromProfile = profileFieldAnswerFromInfo(field.label, profileInfo)?.trim();
@@ -1111,7 +1121,11 @@ async function fillRemixLiveSelectField(
     if (await fillGreenhouseRemixStaticSelect(block, resolved, staticOptions)) return true;
   }
 
-  if (labelKey.includes("sponsor") || labelKey.includes("immigration")) {
+  if (
+    labelKey.includes("sponsor") ||
+    labelKey.includes("immigration") ||
+    isWorkAuthorizationWithoutSponsorshipLabel(field.label)
+  ) {
     if (
       await fillGreenhouseRemixStaticSelect(
         block,
@@ -1125,7 +1139,10 @@ async function fillRemixLiveSelectField(
 
   if (await fillGreenhouseCustomSelect(field, resolved, options, false)) return true;
 
-  if (labelKey.includes("sponsor")) {
+  if (
+    labelKey.includes("sponsor") ||
+    isWorkAuthorizationWithoutSponsorshipLabel(field.label)
+  ) {
     if (/^no\b/i.test(answer.trim()) && (await fillGreenhouseCustomSelect(field, "No", options, false))) {
       return true;
     }
@@ -1135,9 +1152,11 @@ async function fillRemixLiveSelectField(
   }
 
   const searchText =
-    labelKey.includes("sponsor") && /^no\b/i.test(resolved.trim())
+    (labelKey.includes("sponsor") || isWorkAuthorizationWithoutSponsorshipLabel(field.label)) &&
+    /^no\b/i.test(resolved.trim())
       ? "No"
-      : labelKey.includes("sponsor") && /^yes\b/i.test(resolved.trim())
+      : (labelKey.includes("sponsor") || isWorkAuthorizationWithoutSponsorshipLabel(field.label)) &&
+          /^yes\b/i.test(resolved.trim())
         ? "Yes"
         : resolved;
   if (await fillGreenhouseTypeaheadSelect(block, resolved, { searchText })) return true;

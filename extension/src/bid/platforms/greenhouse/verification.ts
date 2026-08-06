@@ -1,5 +1,5 @@
-import { findBidSubmitButton } from "./bid-submit";
-import type { GreenhouseVerificationCodeFetch } from "./bid-verification-proxy";
+import { findBidSubmitButton } from "../../shared/submit";
+import type { GreenhouseVerificationCodeFetch } from "../../shared/verification-proxy";
 
 /** Greenhouse email verification timing — keep polls short; Gmail fetch is the slow part. */
 const GH_VERIFY = {

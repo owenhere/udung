@@ -1,9 +1,9 @@
-import type { BidFormField, BidFillResult } from "./bid-form";
-import type { BidJobProfileInfo } from "./bid-api";
-import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
-import { normalizeQuestionKey } from "./chatgpt-parse";
-import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
-import { findBidSubmitButton, maybeAutoSubmitBidApplication } from "./bid-submit";
+import type { BidFormField, BidFillResult } from "../../shared/types";
+import type { BidJobProfileInfo } from "../../shared/api";
+import { mapFreeformAnswerToChoiceOptions } from "../../../answer-bank-classify";
+import { normalizeQuestionKey } from "../../../chatgpt-parse";
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
+import { findBidSubmitButton, maybeAutoSubmitBidApplication } from "../../shared/submit";
 
 /** JobDiva bid policy — GPT for all non-file fields. */
 export const JOBDIVA_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;

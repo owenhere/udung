@@ -1,4 +1,4 @@
-import { normalizeQuestionKey } from "./chatgpt-parse";
+import { normalizeQuestionKey } from "../../../chatgpt-parse";
 
 /** Map-only Hispanic/Latino answer lookup — safe in MV3 service worker (no `document`). */
 export function greenhouseHispanicEthnicityAnswerFromMap(

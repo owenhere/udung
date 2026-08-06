@@ -348,6 +348,23 @@ body:not(.route-resume) .chatgpt-host {
 .resume-settings h1 { font-size: 1.25rem; }
 .resume-settings textarea { min-height: 160px; max-height: 280px; }
 
+.gpt-board-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.gpt-board-section:first-of-type {
+  margin-top: 12px;
+  padding-top: 0;
+  border-top: none;
+}
+.gpt-board-section-title {
+  margin: 0 0 6px;
+  font-size: 0.95rem;
+  font-weight: 650;
+  color: var(--text);
+}
+
 @media (max-width: 800px) {
   .layout { grid-template-columns: 1fr; }
   .sidebar {

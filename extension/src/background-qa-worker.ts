@@ -44,6 +44,8 @@ export async function runQaWorkerLoop(options: {
     phase: "starting",
     status: "Starting ChatGPT worker...",
     processed: processedTotal,
+    inChat: 0,
+    chatEvery: batchSize,
   });
 
   try {
@@ -55,7 +57,10 @@ export async function runQaWorkerLoop(options: {
     }
     sendWorkerProgress({
       phase: "running",
-      status: "Worker running — Session B · keep dashboard focused…",
+      status: `Listening · new chat every ${batchSize} apply answer(s)`,
+      processed: processedTotal,
+      inChat: 0,
+      chatEvery: batchSize,
     });
 
     while (qaWorkerRunning) {
@@ -95,6 +100,13 @@ export async function runQaWorkerLoop(options: {
         chatGptTabId = await ensureChatGptTabReady(chatGptTabId ?? undefined, "bidqa");
 
         if (processedInCurrentChat === 0 || processedInCurrentChat >= batchSize) {
+          sendWorkerProgress({
+            phase: "processing",
+            status: `New ChatGPT chat (every ${batchSize} applies)…`,
+            processed: processedTotal,
+            inChat: 0,
+            chatEvery: batchSize,
+          });
           const newChatRes = await sendTabMessage<{ ok?: boolean; error?: string }>(
             chatGptTabId,
             {
@@ -193,8 +205,10 @@ export async function runQaWorkerLoop(options: {
         processedTotal += 1;
         sendWorkerProgress({
           phase: "running",
-          status: `Answered (${processedTotal} total)`,
+          status: `Answered · chat ${processedInCurrentChat}/${batchSize} · total ${processedTotal}`,
           processed: processedTotal,
+          inChat: processedInCurrentChat,
+          chatEvery: batchSize,
           lastAnswerPreview: answer.slice(0, 200),
         });
       } catch (err) {
@@ -211,6 +225,8 @@ export async function runQaWorkerLoop(options: {
           phase: "running",
           status: `Failed one question: ${message}`,
           processed: processedTotal,
+          inChat: processedInCurrentChat,
+          chatEvery: batchSize,
           lastError: message,
         });
       }

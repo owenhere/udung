@@ -1,13 +1,13 @@
-import type { BidPlatform } from "./bid-api";
-import { isJobdivaApplicationSubmitted } from "./bid-jobdiva";
-import { isApplytojobApplicationSubmitted } from "./bid-applytojob";
-import { isGemApplicationSubmitted, gemFormRoot } from "./bid-gem";
-import { fetchGreenhouseVerificationCodeFromBackground } from "./bid-verification-proxy";
+import type { BidPlatform } from "./api";
+import { isJobdivaApplicationSubmitted } from "../platforms/jobdiva/index";
+import { isApplytojobApplicationSubmitted } from "../platforms/applytojob/index";
+import { isGemApplicationSubmitted, gemFormRoot } from "../platforms/gem/index";
+import { fetchGreenhouseVerificationCodeFromBackground } from "./verification-proxy";
 import {
   isGreenhouseEmailVerificationVisible,
   resolveGreenhouseEmailVerification,
   waitForGreenhouseEmailVerification,
-} from "./bid-greenhouse-verification";
+} from "../platforms/greenhouse/verification";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

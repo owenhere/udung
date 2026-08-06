@@ -1,19 +1,19 @@
-import type { BidPlatform } from "./bid-api";
+import type { BidPlatform } from "./api";
 
-import { ASHBY_BID_STRATEGY } from "./bid-ashby";
-import { GREENHOUSE_BID_STRATEGY } from "./bid-greenhouse";
-import { LEVER_BID_STRATEGY } from "./bid-lever";
-import { RIPPLING_BID_STRATEGY } from "./bid-rippling";
-import { APPLYTOJOB_BID_STRATEGY } from "./bid-applytojob";
-import { GEM_BID_STRATEGY } from "./bid-gem";
-import { JOBDIVA_BID_STRATEGY } from "./bid-jobdiva";
-import { WORKABLE_BID_STRATEGY } from "./bid-workable";
+import { ASHBY_BID_STRATEGY } from "../platforms/ashby/index";
+import { GREENHOUSE_BID_STRATEGY } from "../platforms/greenhouse/index";
+import { LEVER_BID_STRATEGY } from "../platforms/lever/index";
+import { RIPPLING_BID_STRATEGY } from "../platforms/rippling/index";
+import { APPLYTOJOB_BID_STRATEGY } from "../platforms/applytojob/index";
+import { GEM_BID_STRATEGY } from "../platforms/gem/index";
+import { JOBDIVA_BID_STRATEGY } from "../platforms/jobdiva/index";
+import { WORKABLE_BID_STRATEGY } from "../platforms/workable/index";
 import {
   GPT_ONLY_BID_STRATEGY,
   filterGptScanFields,
   shouldSendFieldToGpt,
   type BidPlatformStrategy,
-} from "./bid-gpt-policy";
+} from "./gpt-policy";
 
 export type { BidPlatformStrategy };
 export { GPT_ONLY_BID_STRATEGY, filterGptScanFields, shouldSendFieldToGpt };

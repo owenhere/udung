@@ -1,9 +1,9 @@
-import type { BidFormField, BidFillResult } from "./bid-form";
-import type { BidJobProfileInfo } from "./bid-api";
-import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
-import { normalizeQuestionKey } from "./chatgpt-parse";
+import type { BidFormField, BidFillResult } from "../../shared/types";
+import type { BidJobProfileInfo } from "../../shared/api";
+import { mapFreeformAnswerToChoiceOptions } from "../../../answer-bank-classify";
+import { normalizeQuestionKey } from "../../../chatgpt-parse";
 
-import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
 
 /** ApplyToJob (JazzHR / Resumator) bid policy — GPT for all non-file fields. */
 export const APPLYTOJOB_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;

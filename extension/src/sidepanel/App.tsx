@@ -6,7 +6,7 @@ import {
   createQaJob,
   waitForQaAnswer,
 } from "../qa-api";
-import { fetchBidJobs, parseBidJobLimit, type BidJob } from "../bid-api";
+import { fetchBidJobs, type BidJob } from "../bid/shared/api";
 // import { downloadCoverLetterPdf } from "../coverLetterPdf";
 
 interface Profile {
@@ -152,10 +152,7 @@ export default function App() {
   const [qaTestAnswer, setQaTestAnswer] = useState("");
 
   const [bidRunFolder, setBidRunFolder] = useState("");
-  const [bidLimit, setBidLimit] = useState("5");
   const [bidAutoSubmit, setBidAutoSubmit] = useState(false);
-  const [bidUseChatGpt, setBidUseChatGpt] = useState(true);
-  const [bidPromptConditions, setBidPromptConditions] = useState("");
   const [bidRunning, setBidRunning] = useState(false);
   const [bidStatus, setBidStatus] = useState("Idle");
   const [bidLastError, setBidLastError] = useState("");
@@ -315,9 +312,7 @@ export default function App() {
         "qaWorkerBatchSize",
         "qaWorkerDelayBeforePollMs",
         "qaWorkerDelayAfterDoneMs",
-        "bidPromptConditions",
         "bidRunFolder",
-        "bidLimit",
       ],
       async (data) => {
         if (typeof data.autoInitialPrompt === "string") setAutoInitialPrompt(data.autoInitialPrompt);
@@ -336,12 +331,8 @@ export default function App() {
         if (typeof data.qaWorkerBatchSize === "string") setQaWorkerBatchSize(data.qaWorkerBatchSize);
         if (typeof data.qaWorkerDelayBeforePollMs === "string") setQaWorkerDelayBeforePollMs(data.qaWorkerDelayBeforePollMs);
         if (typeof data.qaWorkerDelayAfterDoneMs === "string") setQaWorkerDelayAfterDoneMs(data.qaWorkerDelayAfterDoneMs);
-        if (typeof data.bidPromptConditions === "string") setBidPromptConditions(data.bidPromptConditions);
         if (typeof data.bidRunFolder === "string" && data.bidRunFolder.trim()) {
           setBidRunFolder(data.bidRunFolder.trim());
-        }
-        if (typeof data.bidLimit === "string" && data.bidLimit.trim()) {
-          setBidLimit(String(parseBidJobLimit(data.bidLimit, 5)));
         }
         const role = await getExtensionRole();
         setExtensionRoleState(role);
@@ -1248,28 +1239,22 @@ export default function App() {
   }, [qaTestQuestion, company, title, jd, profileId]);
 
   const persistBidSettings = useCallback(() => {
-    const limit = String(parseBidJobLimit(bidLimit, 5));
-    setBidLimit(limit);
     chrome.storage.local.set({
-      bidPromptConditions,
       bidRunFolder: bidRunFolder.trim(),
-      bidLimit: limit,
     });
-  }, [bidPromptConditions, bidRunFolder, bidLimit]);
-
-  const parsedBidLimit = parseBidJobLimit(bidLimit, 5);
+  }, [bidRunFolder]);
 
   const handleLoadBidPreview = useCallback(async () => {
     setBidLastError("");
     try {
       const data = await fetchBidJobs({
         runFolder: bidRunFolder.trim() || undefined,
-        limit: parsedBidLimit,
+        limit: 100,
       });
       if (data.runFolder) setBidRunFolder(data.runFolder);
       setBidPreviewJobs(data.jobs);
       if (data.jobs.length) {
-        setBidStatus(`Loaded ${data.jobs.length} job(s) from ${data.runFolder}`);
+        setBidStatus(`Loaded ${data.jobs.length} pending job(s) from ${data.runFolder}`);
       } else if (data.runFolderFallback) {
         setBidStatus(`No jobs in ${data.requestedRunFolder}; using ${data.runFolder}`);
       } else if (data.folders?.length) {
@@ -1281,7 +1266,7 @@ export default function App() {
       setBidLastError(err instanceof Error ? err.message : "Failed to load bid jobs");
       setBidStatus("Load failed");
     }
-  }, [bidRunFolder, parsedBidLimit]);
+  }, [bidRunFolder]);
 
   useEffect(() => {
     if (loggedIn) {
@@ -1311,8 +1296,7 @@ export default function App() {
         runFolder: bidRunFolder.trim() || undefined,
         jobIndex: 0,
         autoSubmit: bidAutoSubmit,
-        useChatGpt: bidUseChatGpt,
-        promptConditions: bidPromptConditions.trim() || undefined,
+        useChatGpt: true,
       })) as { ok?: boolean; started?: boolean; error?: string } | undefined;
 
       if (response === undefined) {
@@ -1338,7 +1322,7 @@ export default function App() {
         handleLoadBidPreview().catch(() => {});
       }
     }
-  }, [bidRunFolder, bidAutoSubmit, bidUseChatGpt, bidPromptConditions, handleLoadBidPreview]);
+  }, [bidRunFolder, bidAutoSubmit, handleLoadBidPreview]);
 
   const handleStartBidBatch = useCallback(async () => {
     setBidLastError("");
@@ -1350,10 +1334,8 @@ export default function App() {
       const response = (await chrome.runtime.sendMessage({
         action: "startBidBatch",
         runFolder: bidRunFolder.trim() || undefined,
-        limit: parsedBidLimit,
         autoSubmit: bidAutoSubmit,
-        useChatGpt: bidUseChatGpt,
-        promptConditions: bidPromptConditions.trim() || undefined,
+        useChatGpt: true,
       })) as { ok?: boolean; started?: boolean; error?: string } | undefined;
 
       if (response === undefined) {
@@ -1381,10 +1363,7 @@ export default function App() {
     }
   }, [
     bidRunFolder,
-    parsedBidLimit,
     bidAutoSubmit,
-    bidUseChatGpt,
-    bidPromptConditions,
     handleLoadBidPreview,
   ]);
 
@@ -1851,7 +1830,7 @@ export default function App() {
           Auto Bid (apply from data/auto/job)
         </summary>
         <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
-          Uses job JSON from data/auto/job and matching PDF from data/auto/pdf. Start ChatGPT worker in the other browser for open-ended questions.
+          Applies all pending jobs in the run folder, then waits for new ones. Session B on GPT board answers open questions.
         </p>
         <div style={{ marginBottom: "6px" }}>
           <label>Run folder</label>
@@ -1863,30 +1842,6 @@ export default function App() {
             placeholder="2026-06-19_10-27"
           />
         </div>
-        <div style={{ marginBottom: "6px" }}>
-          <label>Jobs to apply</label>
-          <p style={{ margin: "0 0 4px", fontSize: "10px", color: "#71717a" }}>
-            Enter how many jobs to run in batch (1–{100}).
-          </p>
-          <input
-            type="number"
-            min={1}
-            max={100}
-            step={1}
-            value={bidLimit}
-            onChange={(e) => setBidLimit(e.target.value)}
-            onBlur={persistBidSettings}
-            style={{ width: "100%" }}
-          />
-        </div>
-        <label style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "6px", fontSize: "11px" }}>
-          <input
-            type="checkbox"
-            checked={bidUseChatGpt}
-            onChange={(e) => setBidUseChatGpt(e.target.checked)}
-          />
-          Use ChatGPT for unanswered questions
-        </label>
         <label style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "6px", fontSize: "11px" }}>
           <input
             type="checkbox"
@@ -1895,20 +1850,9 @@ export default function App() {
           />
           Auto-submit after fill (all platforms — review first recommended)
         </label>
-        <div style={{ marginBottom: "6px" }}>
-          <label>GPT answer conditions (optional)</label>
-          <p style={{ margin: "0 0 4px", fontSize: "10px", color: "#71717a" }}>
-            Free-form text — copied verbatim into every ChatGPT prompt.
-          </p>
-          <textarea
-            value={bidPromptConditions}
-            onChange={(e) => setBidPromptConditions(e.target.value)}
-            onBlur={persistBidSettings}
-            rows={5}
-            placeholder={`I want Fully Remote.\nNot relocate and I am available travel less than 10%\nSalary expectation: $190k–$250k USD\nWork authorization: US citizen, no sponsorship needed\nWilling to relocate: No`}
-            style={{ width: "100%", fontSize: "11px", resize: "vertical" }}
-          />
-        </div>
+        <p style={{ margin: "0 0 8px", fontSize: "10px", color: "#71717a" }}>
+          GPT answer conditions come from each profile in Admin → Profile.
+        </p>
         <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
           <button
             type="button"
@@ -1947,7 +1891,7 @@ export default function App() {
             disabled={bidRunning || !loggedIn}
             style={{ flex: 1 }}
           >
-            {bidRunning ? "Applying..." : `Apply ${parsedBidLimit} job${parsedBidLimit === 1 ? "" : "s"}`}
+            {bidRunning ? "Applying…" : "Apply all (watch folder)"}
           </button>
           <button
             type="button"
@@ -2058,7 +2002,7 @@ export default function App() {
         </div>
         <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
           <button type="button" className="btn-secondary" onClick={openChatGptTab} style={{ flex: 1 }}>
-            Open Resume dashboard
+            Open GPT board
           </button>
           <button
             type="button"
@@ -2156,7 +2100,7 @@ export default function App() {
         </div>
         <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
           <button type="button" className="btn-secondary" onClick={openChatGptTab} style={{ flex: 1 }}>
-            Open Resume dashboard
+            Open GPT board
           </button>
           <button
             type="button"

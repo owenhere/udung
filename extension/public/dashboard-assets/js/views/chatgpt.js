@@ -8,7 +8,7 @@ export function mount(root) {
         <div>
           <h1 style="margin:0 0 4px">ChatGPT frames</h1>
           <p class="hint" style="margin:0">
-            Real <code>chatgpt.com</code> iframes in the extension. Resume uses Session A · QA / auto-bid uses Session B.
+            Real <code>chatgpt.com</code> iframes in the extension. GPT board Session A = resume · Session B = bid QA.
           </p>
         </div>
         <button type="button" class="primary" id="btnOpenFrames">Open ChatGPT frames</button>
@@ -17,7 +17,7 @@ export function mount(root) {
         <ol style="margin:0;padding-left:1.2rem;line-height:1.6">
           <li>Click <strong>Open ChatGPT frames</strong>.</li>
           <li>Log into ChatGPT in either iframe (cookies are shared).</li>
-          <li>Keep that tab open while Resume / Auto-bid workers run.</li>
+          <li>Keep that tab open while Resume / Auto-bid workers run on <strong>GPT board</strong>.</li>
         </ol>
         <p id="cgStatus" class="hint" style="margin:12px 0 0"></p>
       </div>

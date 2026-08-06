@@ -1,21 +1,17 @@
 import {
   collectFormFieldsAsync,
   fillBidForm,
-} from "./bid-form";
-import { detectPlatformFromUrl, filterGptScanFields } from "./bid-platform";
-import { filterAshbyScanFields } from "./bid-ashby";
-import { filterGreenhouseScanFields, greenhouseRemixRequiredCustomFieldNames, isGreenhouseCustomQuestionKey } from "./bid-greenhouse";
-import { isGreenhouseRemixEmbedForm } from "./bid-greenhouse-remix";
-import { exportLeverCardTemplatesFromDom, filterLeverScanFields } from "./bid-lever";
-import { filterRipplingScanFields } from "./bid-rippling";
-import { filterWorkableScanFields, collectWorkableApiScanFields, collectWorkableFormFieldsAsync } from "./bid-workable";
-import { filterJobdivaScanFields } from "./bid-jobdiva";
-import { filterApplytojobScanFields } from "./bid-applytojob";
-import { filterGemScanFields } from "./bid-gem";
-import { prepareBidPage } from "./bid-navigate";
-import { isBidApplicationSubmitted } from "./bid-submit";
+} from "./bid/shared/form";
+import { detectPlatformFromUrl } from "./bid/shared/platform";
+import { filterScanFieldsForPlatform } from "./bid/shared/handlers";
+import { greenhouseRemixRequiredCustomFieldNames, isGreenhouseCustomQuestionKey } from "./bid/platforms/greenhouse";
+import { isGreenhouseRemixEmbedForm } from "./bid/platforms/greenhouse/remix";
+import { exportLeverCardTemplatesFromDom } from "./bid/platforms/lever";
+import { collectWorkableApiScanFields, collectWorkableFormFieldsAsync } from "./bid/platforms/workable";
+import { prepareBidPage } from "./bid/shared/navigate";
+import { isBidApplicationSubmitted } from "./bid/shared/submit";
 import { extractValidJsonString, parseSingleQaJsonResponse } from "./chatgpt-parse";
-import type { BidJobProfileInfo, BidPlatform } from "./bid-api";
+import type { BidJobProfileInfo, BidPlatform } from "./bid/shared/api";
 
 /** Content script uses shared QA JSON parser from chatgpt-parse (bundled by esbuild). */
 
@@ -1641,24 +1637,7 @@ function registerMessageListener(): void {
           scanned = await collectFormFieldsAsync(platform);
         }
 
-        const forScan =
-          platform === "lever"
-            ? filterLeverScanFields(scanned)
-            : platform === "ashby"
-              ? filterAshbyScanFields(scanned)
-              : platform === "greenhouse"
-                ? filterGreenhouseScanFields(scanned)
-                : platform === "rippling"
-                  ? filterRipplingScanFields(scanned)
-                  : platform === "workable"
-                    ? filterWorkableScanFields(scanned)
-                    : platform === "jobdiva"
-                      ? filterJobdivaScanFields(scanned)
-                      : platform === "applytojob"
-                        ? filterApplytojobScanFields(scanned)
-                        : platform === "gem"
-                          ? filterGemScanFields(scanned)
-                          : filterGptScanFields(scanned);
+        const forScan = filterScanFieldsForPlatform(platform, scanned);
         const fields = forScan.map((field) => ({
           label: field.label,
           key: field.key,

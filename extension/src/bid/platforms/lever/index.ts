@@ -1,15 +1,14 @@
-import type { BidFormField, BidFillResult } from "./bid-form";
-import { AUTOCOMPLETE_OPTIONS_SETTLE_MS } from "./bid-form";
-import type { BidJobProfileInfo } from "./bid-api";
-import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
+import { AUTOCOMPLETE_OPTIONS_SETTLE_MS, type BidFillResult, type BidFormField } from "../../shared/types";
+import type { BidJobProfileInfo } from "../../shared/api";
+import { mapFreeformAnswerToChoiceOptions } from "../../../answer-bank-classify";
 import {
   findCustomSelectControl,
   isCustomSelectFilled,
   readCustomSelectOptions,
   setCustomSelectValue,
-} from "./bid-custom-select";
-import { prepareBidPage } from "./bid-navigate";
-import { findBidSubmitButton, maybeAutoSubmitBidApplication } from "./bid-submit";
+} from "../../shared/custom-select";
+import { prepareBidPage } from "../../shared/navigate";
+import { findBidSubmitButton, maybeAutoSubmitBidApplication } from "../../shared/submit";
 import {
   findAnswerByLabelVariants,
   findAnswerForInputName,
@@ -24,7 +23,7 @@ import {
   questionLabelForMatch,
   questionLabelsMatchForFuzzy,
   isStableFieldId,
-} from "./chatgpt-parse";
+} from "../../../chatgpt-parse";
 
 export type LeverQuestionGroup = {
   question: string;
@@ -33,7 +32,7 @@ export type LeverQuestionGroup = {
   uniqids: Array<{ id: string; option?: string }>;
 };
 
-import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
 
 /** Lever bid policy — GPT for all non-file fields. */
 export const LEVER_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;

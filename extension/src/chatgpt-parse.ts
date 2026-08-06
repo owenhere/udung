@@ -698,7 +698,7 @@ export function isExactMatchOnlyLabel(label: string): boolean {
   const key = normalizeQuestionKey(questionLabelForMatch(label));
   if (!key) return true;
   if (key.length < MIN_FUZZY_LABEL_LEN) return true;
-  return /^(street|city|state|zip|country|county|email|phone|name|zip code|postal code|first name|last name|email address|phone number)$/.test(
+  return /^(street|city|state|zip|country|county|email|phone|name|zip code|postal code|first name|last name|email address|phone number|country of origin|country of residence|country of citizenship)$/.test(
     key
   );
 }
@@ -1002,7 +1002,10 @@ function workAuthorizationLabelKeyMatches(key: string): boolean {
     /authorized to work/.test(key) ||
     /legally authorized/.test(key) ||
     /eligible to work/.test(key) ||
-    /work authorization/.test(key)
+    /work authorization/.test(key) ||
+    /right to work/.test(key) ||
+    (/without sponsorship/.test(key) &&
+      (/work|reside|residence|authori[sz]ed|eligible/.test(key) || /right to/.test(key)))
   );
 }
 
@@ -1316,6 +1319,7 @@ export function buildBatchQuestionsJsonPrompt(params: {
         ]
       : []),
     "- For phone number fields: use the national number only (10 digits for US), no country code and no +1 prefix",
+    '- For "If you selected..." / "please specify" / not-applicable follow-ups: answer "N/A" when nothing applies — never leave a required text field answer empty',
   ];
 
   const lines = [

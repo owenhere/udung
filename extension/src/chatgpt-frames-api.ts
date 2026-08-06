@@ -252,7 +252,7 @@ export async function resolveChatGptFrameId(
 
   throw new Error(
     `ChatGPT Session ${slot === "resume" ? "A (resume)" : "B (bidqa)"} iframe not found. ` +
-      `Click Reload A on Resume (keeps iframe name=chatgpt-resume), then retry. ` +
+      `Click Reload A on GPT board (keeps iframe name=chatgpt-resume), then retry. ` +
       `(seen: ${known.join(", ") || "none"}; frames: ${frames.length})`
   );
 }

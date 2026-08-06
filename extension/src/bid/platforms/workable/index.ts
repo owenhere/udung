@@ -1,19 +1,19 @@
-import type { BidFormField, BidFillResult } from "./bid-form";
-import type { BidJobProfileInfo } from "./bid-api";
+import type { BidFormField, BidFillResult } from "../../shared/types";
+import type { BidJobProfileInfo } from "../../shared/api";
 import {
   isCustomSelectFilled,
   readCustomSelectOptions,
   setCustomSelectValue,
-} from "./bid-custom-select";
+} from "../../shared/custom-select";
 import {
   normalizeQuestionKey,
   questionLabelForMatch,
   isDirectProfileFieldLabel,
-} from "./chatgpt-parse";
-import { mapFreeformAnswerToChoiceOptions } from "./answer-bank-classify";
-import { isCoverLetterQuestionLabel } from "./cover-letter-docx";
-import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
-import { maybeAutoSubmitBidApplication } from "./bid-submit";
+} from "../../../chatgpt-parse";
+import { mapFreeformAnswerToChoiceOptions } from "../../../answer-bank-classify";
+import { isCoverLetterQuestionLabel } from "../../../cover-letter-docx";
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
+import { maybeAutoSubmitBidApplication } from "../../shared/submit";
 
 /** Workable bid policy — GPT for all non-file fields. */
 export const WORKABLE_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;

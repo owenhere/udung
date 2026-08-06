@@ -1,6 +1,6 @@
 import { runQaWorkerLoop, stopQaWorker, isQaWorkerRunning } from "./background-qa-worker";
 import { isBidBatchRunning, runBidBatch, runSingleBidJob, stopBidBatch } from "./background-bid";
-import { fetchGreenhouseVerificationCode } from "./bid-api";
+import { fetchGreenhouseVerificationCode } from "./bid/shared/api";
 import { clickRecaptchaAnchorCheckbox } from "./tab-messaging";
 import {
   getBidDashboardStatus,
@@ -375,7 +375,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.action === "startDashboardBid") {
     startDashboardBid({
       runFolder: typeof msg.runFolder === "string" ? msg.runFolder : "queue",
-      limit: Number(msg.limit) || 5,
       autoSubmit: msg.autoSubmit === true,
       useChatGpt: msg.useChatGpt !== false,
       promptConditions:
@@ -469,7 +468,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return false;
     }
     const runFolder = typeof msg.runFolder === "string" ? msg.runFolder : undefined;
-    const limit = Number.parseInt(String(msg.limit ?? 5), 10) || 5;
     const autoSubmit = msg.autoSubmit === true;
     const useChatGpt = msg.useChatGpt !== false;
     const promptConditions =
@@ -477,7 +475,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
     runBidBatch({
       runFolder,
-      limit,
       autoSubmit,
       useChatGpt,
       promptConditions,

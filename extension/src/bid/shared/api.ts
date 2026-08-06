@@ -1,4 +1,4 @@
-import { fetchWithAuth } from "./api";
+import { fetchWithAuth } from "../../api";
 
 export type BidPlatform =
   | "lever"

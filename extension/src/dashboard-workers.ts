@@ -169,7 +169,6 @@ export async function startJobRightRun(jobs: JrJob[]): Promise<void> {
 
 export async function startDashboardBid(opts: {
   runFolder: string;
-  limit: number;
   autoSubmit: boolean;
   useChatGpt: boolean;
   promptConditions?: string;
@@ -177,7 +176,6 @@ export async function startDashboardBid(opts: {
   if (isBidBatchRunning()) throw new Error("Bid batch already running");
   await runBidBatch({
     runFolder: opts.runFolder,
-    limit: opts.limit,
     autoSubmit: opts.autoSubmit,
     useChatGpt: opts.useChatGpt,
     promptConditions: opts.promptConditions,

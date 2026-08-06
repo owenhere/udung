@@ -1,10 +1,10 @@
-import type { BidPlatform } from "./bid-api";
-import { collectFormFields } from "./bid-form";
-import { prepareApplytojobApplyPage } from "./bid-applytojob";
-import { prepareGemApplyPage } from "./bid-gem";
-import { prepareJobdivaApplyPage } from "./bid-jobdiva";
-import { prepareRipplingApplyPage } from "./bid-rippling";
-import { prepareWorkableApplyPage } from "./bid-workable";
+import type { BidPlatform } from "./api";
+import { collectFormFields } from "./form";
+import { prepareApplytojobApplyPage } from "../platforms/applytojob/index";
+import { prepareGemApplyPage } from "../platforms/gem/index";
+import { prepareJobdivaApplyPage } from "../platforms/jobdiva/index";
+import { prepareRipplingApplyPage } from "../platforms/rippling/index";
+import { prepareWorkableApplyPage } from "../platforms/workable/index";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

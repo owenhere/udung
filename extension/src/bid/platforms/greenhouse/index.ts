@@ -1,23 +1,22 @@
-import type { BidFormField, BidFillResult } from "./bid-form";
-import { AUTOCOMPLETE_OPTIONS_SETTLE_MS } from "./bid-form";
-import type { BidJobProfileInfo } from "./bid-api";
-import { prepareBidPage } from "./bid-navigate";
-import { isDirectProfileFieldLabel, normalizeQuestionKey, questionLabelForMatch, isAnswerEchoOfFieldLabel, findAnswerForInputName, questionLabelsMatchForFuzzy } from "./chatgpt-parse";
-import { mapFreeformAnswerToChoiceOptions, isGreenhouseAsyncLocationLabel, profileFieldAnswerFromInfo } from "./answer-bank-classify";
-import { isCoverLetterFileFieldLabel } from "./cover-letter-docx";
-import { maybeAutoSubmitBidApplication } from "./bid-submit";
+import { AUTOCOMPLETE_OPTIONS_SETTLE_MS, type BidFillResult, type BidFormField } from "../../shared/types";
+import type { BidJobProfileInfo } from "../../shared/api";
+import { prepareBidPage } from "../../shared/navigate";
+import { isDirectProfileFieldLabel, normalizeQuestionKey, questionLabelForMatch, isAnswerEchoOfFieldLabel, findAnswerForInputName, questionLabelsMatchForFuzzy } from "../../../chatgpt-parse";
+import { mapFreeformAnswerToChoiceOptions, isGreenhouseAsyncLocationLabel, profileFieldAnswerFromInfo } from "../../../answer-bank-classify";
+import { isCoverLetterFileFieldLabel } from "../../../cover-letter-docx";
+import { maybeAutoSubmitBidApplication } from "../../shared/submit";
 import {
   greenhouseHispanicEthnicityAnswerFromMap,
   isGreenhouseHispanicEthnicityNoAnswer,
   isGreenhouseRaceFieldLabel,
-} from "./bid-greenhouse-eeoc";
-import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "./bid-gpt-policy";
+} from "./eeoc";
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
 
 export {
   greenhouseHispanicEthnicityAnswerFromMap,
   isGreenhouseHispanicEthnicityNoAnswer,
   isGreenhouseRaceFieldLabel,
-} from "./bid-greenhouse-eeoc";
+} from "./eeoc";
 
 /** Greenhouse bid policy — GPT for all non-file fields including name/email. */
 export const GREENHOUSE_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;

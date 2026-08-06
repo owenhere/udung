@@ -1,11 +1,12 @@
 import {
   fetchBidJobPdf,
   fetchBidJobs,
-  parseBidJobLimit,
+  BID_JOB_LIMIT_MAX,
   updateBidJobStatusApi,
+  deleteBidJobApi,
   type BidJob,
   type BidPlatform,
-} from "./bid-api";
+} from "./bid/shared/api";
 import { fetchWithAuth } from "./api";
 import {
   buildBatchQuestionsJsonPrompt,
@@ -39,7 +40,7 @@ import {
 } from "./chatgpt-parse";
 import {
   ripplingApplyUrl,
-} from "./bid-rippling";
+} from "./bid/platforms/rippling";
 import {
   isLeverAddressComponentLabel,
   isLeverCardInputName,
@@ -54,17 +55,17 @@ import {
   pickRicherCardTemplates,
   pendingIndexForLeverField,
   storeLeverFieldAnswer,
-} from "./bid-lever";
-import { workableApplyUrl } from "./bid-workable";
+} from "./bid/platforms/lever";
+import { workableApplyUrl } from "./bid/platforms/workable";
 import {
   isGreenhouseCustomQuestionKey,
-} from "./bid-greenhouse";
+} from "./bid/platforms/greenhouse";
 import { isConnectionError, sendTabMessage } from "./tab-messaging";
 import {
   bidSubmitConfirmationTimeoutMs,
   isBidSubmitConfirmationUrl,
   isGreenhouseSubmitConfirmationUrl,
-} from "./bid-submit";
+} from "./bid/shared/submit";
 import {
   buildCoverLetterDocx,
   extractCoverLetterTextFromAnswers,
@@ -317,6 +318,67 @@ function resolveFieldWithoutGpt(
 function truncateAnswer(value: string, maxLength?: number): string {
   if (!maxLength || maxLength <= 0 || value.length <= maxLength) return value;
   return value.slice(0, maxLength);
+}
+
+const EMPTY_REQUIRED_FALLBACK = "N/A";
+const NA_FOLLOWUP_LABEL_RE =
+  /if you selected|please specify|if other|specify below|if applicable|if none of the above|not applicable/i;
+
+function isChoiceAnswerField(field: {
+  type?: string;
+  options?: string[];
+  choiceMode?: string;
+}): boolean {
+  if (
+    field.choiceMode === "single" ||
+    field.choiceMode === "multi" ||
+    field.choiceMode === "dropdown"
+  ) {
+    return (field.options?.length ?? 0) > 0;
+  }
+  return field.type === "select" || field.type === "radio" || field.type === "checkbox";
+}
+
+function isCoreIdentityField(field: {
+  label: string;
+  key: string;
+  inputName?: string;
+}): boolean {
+  const blob = `${field.label} ${field.key} ${field.inputName || ""}`.toLowerCase();
+  return /\b(first.?name|last.?name|full.?name|email|phone|mobile|country|city|location|zip|postal|address|street|resume|cover.?letter)\b/.test(
+    blob
+  );
+}
+
+/** Required / conditional text left blank by GPT — forms reject empty; use N/A. */
+function fillEmptyRequiredTextWithNA(
+  fields: Array<{
+    key: string;
+    label: string;
+    type?: string;
+    required?: boolean;
+    options?: string[];
+    choiceMode?: string;
+    maxLength?: number;
+    inputName?: string;
+  }>,
+  answers: Record<string, string>
+): void {
+  for (const field of fields) {
+    if (answers[field.key]?.trim()) continue;
+    if (field.type === "file") continue;
+    if (isChoiceAnswerField(field)) continue;
+    const followUp = NA_FOLLOWUP_LABEL_RE.test(field.label);
+    const requiredFreeText =
+      field.required === true &&
+      !isCoreIdentityField(field) &&
+      (field.type === "text" ||
+        field.type === "textarea" ||
+        field.type === "input" ||
+        !field.type);
+    if (!followUp && !requiredFreeText) continue;
+    storeAnswer(answers, field, EMPTY_REQUIRED_FALLBACK);
+  }
 }
 
 function storeAnswer(
@@ -1015,6 +1077,8 @@ async function resolveBatchQuestionAnswers(
     });
   }
 
+  fillEmptyRequiredTextWithNA(uniqueFields, answers);
+
   const fieldMapping = pending.map((field) => ({
     key: field.key,
     inputName: field.inputName?.slice(0, 60) || "",
@@ -1278,6 +1342,24 @@ function bidStatusWithPdfLog(base: string, pdfLog?: string): string {
 /** Cache profile bid conditions for the current extension SW lifetime / batch. */
 const profileBidPromptCache = new Map<string, string>();
 
+async function removeJobFilesAfterSubmit(
+  job: BidJob,
+  onStatus?: (msg: string) => void
+): Promise<void> {
+  onStatus?.("Submit succeeded — removing job JSON + PDF…");
+  try {
+    const result = await deleteBidJobApi(job.runFolder, job.filename, job.pdfFilename);
+    console.log("[Udung BG] deleted submitted job files", {
+      filename: job.filename,
+      pdfFilename: job.pdfFilename,
+      ...result,
+    });
+  } catch (err) {
+    console.warn("[Udung BG] delete after submit failed; marking submitted instead", err);
+    await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
+  }
+}
+
 async function fetchProfileBidPromptConditions(profileId: string): Promise<string> {
   const id = profileId.trim();
   if (!id) return "";
@@ -1300,21 +1382,11 @@ async function fetchProfileBidPromptConditions(profileId: string): Promise<strin
 }
 
 /**
- * Per-profile conditions from admin take precedence; batch/global textarea is a fallback
- * (and is appended if both are set and different).
+ * Bid GPT conditions come from Admin → Profile (`bidPromptConditions`) for that job's profile.
+ * Batch/UI overrides are no longer used.
  */
-async function resolveBidPromptConditions(
-  job: BidJob,
-  batchConditions?: string
-): Promise<string> {
-  const fromProfile = job.profileId
-    ? await fetchProfileBidPromptConditions(job.profileId)
-    : "";
-  const fromBatch = (batchConditions || "").trim();
-  if (fromProfile && fromBatch && fromProfile !== fromBatch) {
-    return `${fromProfile}\n\n${fromBatch}`;
-  }
-  return fromProfile || fromBatch;
+async function resolveBidPromptConditions(job: BidJob): Promise<string> {
+  return job.profileId ? await fetchProfileBidPromptConditions(job.profileId) : "";
 }
 
 async function applySingleJob(
@@ -1322,7 +1394,6 @@ async function applySingleJob(
   options: {
     autoSubmit: boolean;
     useChatGpt: boolean;
-    promptConditions?: string;
     onStatus?: (status: string) => void;
   }
 ): Promise<{ status: string; error?: string; pdfLog?: string }> {
@@ -1330,16 +1401,22 @@ async function applySingleJob(
   let pdfLog: string | undefined;
   let submittedSuccess = false;
 
-  const finish = (result: { status: string; error?: string }) => {
-    if (result.status === "submitted") submittedSuccess = true;
+  const finish = async (result: { status: string; error?: string }) => {
+    if (result.status === "submitted") {
+      submittedSuccess = true;
+    } else if (result.status === "failed" || result.status === "filled") {
+      // Persist failed so Apply-all skips this job (no infinite pending loop).
+      const error = result.error || "Apply did not complete submit";
+      await updateBidJobStatusApi(job.runFolder, job.filename, "failed", error).catch(() => {});
+      result = { status: "failed", error };
+    }
     return pdfLog ? { ...result, pdfLog } : result;
   };
 
   if (!job.pdfFilename) {
-    return { status: "failed", error: "Resume PDF not found in data/auto/pdf for this company." };
+    return finish({ status: "failed", error: "Resume PDF not found in data/auto/pdf for this company." });
   }
 
-  await updateBidJobStatusApi(job.runFolder, job.filename, "in_progress");
   status(`Opening ${job.company} apply page...`);
 
   const openUrl =
@@ -1350,7 +1427,7 @@ async function applySingleJob(
         : job.link;
   const tab = await createBidTab(openUrl);
   if (!tab.id) {
-    return { status: "failed", error: "Could not open tab" };
+    return finish({ status: "failed", error: "Could not open tab" });
   }
 
   try {
@@ -1363,10 +1440,10 @@ async function applySingleJob(
     try {
       pdfBytes = await fetchBidJobPdf(job.runFolder, job.filename, job.company);
     } catch (e) {
-      return {
+      return finish({
         status: "failed",
         error: e instanceof Error ? e.message : "Failed to load PDF",
-      };
+      });
     }
 
     const loadedPdfName =
@@ -1435,7 +1512,6 @@ async function applySingleJob(
 
       if (!profileFillRes?.ok) {
         const err = profileFillRes?.error || "Failed to fill profile/resume";
-        await updateBidJobStatusApi(job.runFolder, job.filename, "failed", err);
         return finish({ status: "failed", error: err });
       }
 
@@ -1479,7 +1555,6 @@ async function applySingleJob(
 
       if (!profileFillRes?.ok) {
         const err = profileFillRes?.error || "Failed to fill profile/resume";
-        await updateBidJobStatusApi(job.runFolder, job.filename, "failed", err);
         return finish({ status: "failed", error: err });
       }
 
@@ -1558,7 +1633,7 @@ async function applySingleJob(
         ? "Waiting for ChatGPT answers (ensure worker is running)..."
         : "Filling custom answers..."
     );
-    const promptConditions = await resolveBidPromptConditions(job, options.promptConditions);
+    const promptConditions = await resolveBidPromptConditions(job);
     const { answers, gptQuestionLabels, meta: resolveMeta } = await resolveBatchQuestionAnswers(
       job,
       scanRes.fields,
@@ -1598,7 +1673,6 @@ async function applySingleJob(
         err =
           "ChatGPT answers could not be mapped to form fields. Ensure the QA worker is running on chatgpt.com and re-run the bid.";
       }
-      await updateBidJobStatusApi(job.runFolder, job.filename, "failed", err);
       return finish({ status: "failed", error: err });
     }
 
@@ -1780,15 +1854,14 @@ async function applySingleJob(
           (await waitForGreenhouseConfirmationInTab(tab.id, 12000))
         ) {
           status("Submit succeeded — confirmation page loaded.");
-          await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
+          await removeJobFilesAfterSubmit(job, status);
           return finish({ status: "submitted" });
         }
         status("Submit likely succeeded (page navigated) — marking submitted...");
-        await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
+        await removeJobFilesAfterSubmit(job, status);
         return finish({ status: "submitted" });
       }
       const errMsg = err instanceof Error ? err.message : "Fill failed";
-      await updateBidJobStatusApi(job.runFolder, job.filename, "failed", errMsg);
       return finish({ status: "failed", error: errMsg });
     }
 
@@ -1803,11 +1876,10 @@ async function applySingleJob(
         ))
       ) {
         status("Submit succeeded — confirmation detected.");
-        await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
+        await removeJobFilesAfterSubmit(job, status);
         return finish({ status: "submitted" });
       }
       const err = fillRes?.error || "Fill failed";
-      await updateBidJobStatusApi(job.runFolder, job.filename, "failed", err);
       return finish({ status: "failed", error: err });
     }
 
@@ -1822,8 +1894,7 @@ async function applySingleJob(
     const reportUnanswered = applicationUnanswered.length ? applicationUnanswered : unanswered;
     if (reportUnanswered.length > 0) {
       const err = `Needs manual answers: ${reportUnanswered.map((u) => u.label).slice(0, 3).join(", ")}`;
-      await updateBidJobStatusApi(job.runFolder, job.filename, "filled", err);
-      return finish({ status: "filled", error: err });
+      return finish({ status: "failed", error: err });
     }
 
     if (fillRes.captchaRequired && !fillRes.submitted) {
@@ -1837,28 +1908,26 @@ async function applySingleJob(
         ))
       ) {
         status("Submit succeeded — confirmation detected.");
-        await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
+        await removeJobFilesAfterSubmit(job, status);
         return finish({ status: "submitted" });
       }
       const err =
         job.platform === "applytojob"
           ? "Form filled — solve reCAPTCHA (Human Check), then click Submit Application."
           : "Form filled and submit clicked — solve hCaptcha on the page to finish.";
-      await updateBidJobStatusApi(job.runFolder, job.filename, "filled", err);
-      return finish({ status: "filled", error: err });
+      return finish({ status: "failed", error: err });
     }
 
     if (fillRes.verificationRequired && !fillRes.submitted) {
       const err =
         fillRes.error ||
         "Greenhouse email verification required — check Gmail config or enter code manually.";
-      await updateBidJobStatusApi(job.runFolder, job.filename, "filled", err);
-      return finish({ status: "filled", error: err });
+      return finish({ status: "failed", error: err });
     }
 
     if (fillRes.submitted) {
       status("Submit succeeded.");
-      await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
+      await removeJobFilesAfterSubmit(job, status);
       return finish({ status: "submitted" });
     }
 
@@ -1871,7 +1940,7 @@ async function applySingleJob(
         )
       ) {
         status("Submit succeeded — confirmation detected.");
-        await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
+        await removeJobFilesAfterSubmit(job, status);
         return finish({ status: "submitted" });
       }
     }
@@ -1879,9 +1948,8 @@ async function applySingleJob(
     const submitNote =
       options.autoSubmit && fillRes.submitClicked
         ? "Auto-submit clicked but confirmation not detected — review the form."
-        : undefined;
-    await updateBidJobStatusApi(job.runFolder, job.filename, "filled", submitNote);
-    return finish({ status: "filled", error: submitNote });
+        : "Form filled but not submitted — needs manual review.";
+    return finish({ status: "failed", error: submitNote });
   } finally {
     if (submittedSuccess && tab.id) {
       await chrome.tabs.remove(tab.id).catch(() => {});
@@ -1913,7 +1981,7 @@ export async function runSingleBidJob(options: {
 
   const { jobs } = await fetchBidJobs({
     runFolder: options.runFolder,
-    limit: Math.max((options.jobIndex ?? 0) + 1, 1),
+    limit: BID_JOB_LIMIT_MAX,
   });
   const index = options.jobIndex ?? 0;
   const job = jobs[index];
@@ -1942,7 +2010,6 @@ export async function runSingleBidJob(options: {
     const result = await applySingleJob(job, {
       autoSubmit: options.autoSubmit === true,
       useChatGpt: options.useChatGpt !== false,
-      promptConditions: options.promptConditions,
       onStatus: (status) => notify({ status }),
     });
     progress.results.push({
@@ -1956,11 +2023,9 @@ export async function runSingleBidJob(options: {
     const baseStatus =
       result.status === "submitted"
         ? "Submit succeeded"
-        : result.status === "filled"
-          ? "Filled — review tab"
-          : result.status === "failed"
-            ? "Failed"
-            : "Done";
+        : result.status === "failed"
+          ? "Failed"
+          : "Done";
     progress.status = bidStatusWithPdfLog(baseStatus, result.pdfLog);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error";
@@ -1984,6 +2049,7 @@ export async function runSingleBidJob(options: {
 
 export async function runBidBatch(options: {
   runFolder?: string;
+  /** @deprecated Ignored — batch applies all pending jobs and waits for new ones. */
   limit?: number;
   autoSubmit?: boolean;
   useChatGpt?: boolean;
@@ -2009,66 +2075,83 @@ export async function runBidBatch(options: {
   };
 
   const notify = () => options.onProgress?.({ ...progress, results: [...progress.results] });
+  /** Successful submit only — not fill-only or failed. */
+  let appliedCount = 0;
+  let attemptedCount = 0;
 
   try {
-    const { jobs } = await fetchBidJobs({
-      runFolder: options.runFolder,
-      limit: parseBidJobLimit(options.limit, 5),
-    });
+    while (!bidAbort) {
+      const { jobs, runFolder } = await fetchBidJobs({
+        runFolder: options.runFolder,
+        limit: BID_JOB_LIMIT_MAX,
+      });
 
-    progress.total = jobs.length;
-    progress.status = jobs.length ? `Starting ${jobs.length} job(s)...` : "No jobs to apply";
-    notify();
-
-    if (jobs.length === 0) {
-      progress.running = false;
-      return progress;
-    }
-
-    for (let i = 0; i < jobs.length; i++) {
-      if (bidAbort) {
-        progress.status = "Stopped by user";
-        break;
+      if (jobs.length === 0) {
+        progress.currentJob = null;
+        progress.status = `Waiting for jobs in ${runFolder || options.runFolder || "folder"}… (applied ${appliedCount})`;
+        notify();
+        await sleep(3000);
+        continue;
       }
 
-      const job = jobs[i];
-      progress.currentIndex = i + 1;
-      progress.currentJob = job;
-      progress.status = `Applying ${i + 1}/${jobs.length}: ${job.company}`;
+      progress.total = appliedCount + jobs.length;
+      progress.status = `Found ${jobs.length} pending job(s)…`;
       notify();
 
-      try {
-        const result = await applySingleJob(job, {
-          autoSubmit: options.autoSubmit === true,
-          useChatGpt: options.useChatGpt !== false,
-          promptConditions: options.promptConditions,
-        });
-        progress.results.push({
-          filename: job.filename,
-          company: job.company,
-          status: result.status,
-          error: result.error,
-          pdfLog: result.pdfLog,
-        });
-        if (result.error) progress.lastError = result.error;
-        progress.status = bidStatusWithPdfLog(`${job.company}: ${result.status}`, result.pdfLog);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : "Unknown error";
-        progress.lastError = message;
-        progress.results.push({
-          filename: job.filename,
-          company: job.company,
-          status: "failed",
-          error: message,
-        });
-        await updateBidJobStatusApi(job.runFolder, job.filename, "failed", message).catch(() => {});
+      for (let i = 0; i < jobs.length; i++) {
+        if (bidAbort) break;
+
+        const job = jobs[i];
+        attemptedCount += 1;
+        progress.currentIndex = attemptedCount;
+        progress.currentJob = job;
+        progress.status = `Applying ${attemptedCount}: ${job.company}`;
+        notify();
+
+        let resultStatus = "failed";
+        try {
+          const result = await applySingleJob(job, {
+            autoSubmit: options.autoSubmit === true,
+            useChatGpt: options.useChatGpt !== false,
+            onStatus: (status) => {
+              progress.status = status;
+              notify();
+            },
+          });
+          resultStatus = result.status;
+          progress.results.push({
+            filename: job.filename,
+            company: job.company,
+            status: result.status,
+            error: result.error,
+            pdfLog: result.pdfLog,
+          });
+          if (result.error) progress.lastError = result.error;
+          progress.status = bidStatusWithPdfLog(`${job.company}: ${result.status}`, result.pdfLog);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : "Unknown error";
+          progress.lastError = message;
+          progress.results.push({
+            filename: job.filename,
+            company: job.company,
+            status: "failed",
+            error: message,
+          });
+          await updateBidJobStatusApi(job.runFolder, job.filename, "failed", message).catch(
+            () => {}
+          );
+        }
+
+        if (resultStatus === "submitted") {
+          appliedCount += 1;
+        }
+        progress.total = Math.max(progress.total, attemptedCount);
+        notify();
+        await sleep(1500);
       }
-
-      notify();
-      await sleep(1500);
     }
 
-    progress.status = bidAbort ? "Stopped" : "Batch complete";
+    progress.status = `Stopped · applied ${appliedCount}`;
     progress.currentJob = null;
     progress.running = false;
     notify();
