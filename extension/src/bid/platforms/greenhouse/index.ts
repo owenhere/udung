@@ -1,7 +1,15 @@
 import { AUTOCOMPLETE_OPTIONS_SETTLE_MS, type BidFillResult, type BidFormField } from "../../shared/types";
 import type { BidJobProfileInfo } from "../../shared/api";
 import { prepareBidPage } from "../../shared/navigate";
-import { isDirectProfileFieldLabel, normalizeQuestionKey, questionLabelForMatch, isAnswerEchoOfFieldLabel, findAnswerForInputName, questionLabelsMatchForFuzzy } from "../../../chatgpt-parse";
+import {
+  isDirectProfileFieldLabel,
+  normalizeQuestionKey,
+  questionLabelForMatch,
+  isAnswerEchoOfFieldLabel,
+  findAnswerForInputName,
+  questionLabelsMatchForFuzzy,
+  normalizeStableFieldId,
+} from "../../../chatgpt-parse";
 import { mapFreeformAnswerToChoiceOptions, isGreenhouseAsyncLocationLabel, profileFieldAnswerFromInfo } from "../../../answer-bank-classify";
 import { isCoverLetterFileFieldLabel } from "../../../cover-letter-docx";
 import { maybeAutoSubmitBidApplication } from "../../shared/submit";
@@ -461,14 +469,38 @@ function isGreenhouseConsentCheckbox(field: BidFormField): boolean {
   const input = field.input;
   if (!(input instanceof HTMLInputElement) || input.type !== "checkbox") return false;
   const name = input.name.toLowerCase();
-  if (/gdpr|consent|data.?processing|privacy.?consent/.test(name)) return true;
+  if (/gdpr|consent|data.?processing|privacy.?consent|privacy.?notice/.test(name)) return true;
+
+  const optionTexts = (
+    field.options?.length
+      ? field.options
+      : (field.groupInputs || [input]).map((el) => optionLabelForInput(el))
+  ).map((opt) => normalizeText(opt));
   const label = normalizeText(field.label);
-  if (!label) return false;
+  const combined = [label, ...optionTexts].filter(Boolean).join(" ");
+  if (!combined) return false;
+
+  // Single required acknowledgment checkbox (e.g. "Online privacy notice" → "Acknowledged").
+  if (
+    optionTexts.length === 1 &&
+    /^(acknowledged|acknowledge|agree|i agree|i acknowledge|accept|i accept|yes)$/i.test(
+      optionTexts[0] || ""
+    )
+  ) {
+    return true;
+  }
+
   return (
     /consent to collect|process my data|gdpr|data for the purpose|considering me for employment/i.test(
-      label
+      combined
     ) ||
-    /accurate and truthful|fraud detection|i agree|i acknowledge|i have read|i accept/i.test(label)
+    /accurate and truthful|fraud detection|i agree|i acknowledge|i have read|i accept/i.test(
+      combined
+    ) ||
+    /privacy notice|privacy policy|online privacy|data privacy|terms of (use|service)|terms and conditions/i.test(
+      combined
+    ) ||
+    /^(acknowledged|acknowledge|agree|accept)$/i.test(label)
   );
 }
 
@@ -477,8 +509,7 @@ function ensureGreenhouseConsentChecked(field: BidFormField): boolean {
   const input = inputs[0];
   if (!(input instanceof HTMLInputElement)) return false;
   if (input.checked) return true;
-  input.click();
-  return input.checked;
+  return clickGreenhouseCheckbox(input);
 }
 
 function greenhouseTypeaheadSearchText(field: BidFormField, answer: string): string {
@@ -2667,6 +2698,24 @@ function consolidateGreenhouseFields(fields: BidFormField[]): BidFormField[] {
   for (const [, field] of checkboxByName) {
     const inputs = field.groupInputs;
     if (inputs.length <= 1) {
+      const block = inputs[0]?.closest(
+        ".field-wrapper, fieldset, .application-question, .field"
+      ) as HTMLElement | null;
+      const legend = block?.querySelector("legend.label, legend.checkbox__description");
+      const legendLabel = legend?.textContent?.trim()
+        ? cleanFieldLabel(legend.textContent.trim())
+        : "";
+      const optionLabel = optionLabelForInput(inputs[0]!);
+      if (
+        legendLabel &&
+        normalizeText(legendLabel) !== normalizeText(optionLabel) &&
+        normalizeText(field.label) === normalizeText(optionLabel)
+      ) {
+        // Restore question legend when collection used option text as the label.
+        field.label = legendLabel;
+        field.element = block ?? field.element;
+        field.options = [optionLabel];
+      }
       result.push(field);
       continue;
     }
@@ -2756,9 +2805,19 @@ function collectGreenhouseFields(): BidFormField[] {
     if (checkboxes.length > 0) {
       checkboxes.forEach((cb) => handledInputs.add(cb));
       const options = checkboxes.map((input) => optionLabelForInput(input));
+      // Prefer fieldset legend ("Online privacy notice") over option text ("Acknowledged").
+      const optionOnly =
+        checkboxes.length === 1 ? cleanFieldLabel(options[0] || "") : "";
+      const legendOnly = cleanFieldLabel(
+        greenhouseQuestionLabelFromBlock(block) || greenhouseRawLabelFromBlock(block) || ""
+      );
       const checkboxLabel =
         checkboxes.length === 1
-          ? cleanFieldLabel(options[0] || label)
+          ? legendOnly &&
+            optionOnly &&
+            normalizeText(legendOnly) !== normalizeText(optionOnly)
+            ? label || legendOnly
+            : legendOnly || optionOnly || label
           : label;
       fields.push({
         key: greenhouseFieldKey(checkboxes[0], checkboxLabel, index, checkboxes[0].name),
@@ -3183,18 +3242,34 @@ function setCheckboxFromAnswer(input: HTMLInputElement, answer: string, options?
       (opt) => normalizeText(opt) === target || normalizeText(opt).includes(target) || target.includes(normalizeText(opt))
     );
     if (match) {
-      const wantYes = /yes|true|agree|accept|authorized|eligible|male|female|select/i.test(match);
-      if (wantYes && !input.checked) input.click();
-      else if (!wantYes && input.checked) input.click();
+      const wantYes =
+        /yes|true|agree|accept|acknowledge|authorized|eligible|male|female|select/i.test(match);
+      if (wantYes && !input.checked) return clickGreenhouseCheckbox(input);
+      if (!wantYes && input.checked) {
+        input.click();
+      }
+      return wantYes ? input.checked : !input.checked;
+    }
+  }
+
+  // Single-option acknowledgment answers (e.g. "Acknowledged").
+  if (options?.length === 1) {
+    const option = normalizeText(options[0] || "");
+    if (
+      option &&
+      (option === target || option.includes(target) || target.includes(option)) &&
+      /yes|true|agree|accept|acknowledge|authorized|eligible|checked|select/i.test(option)
+    ) {
+      if (!input.checked) return clickGreenhouseCheckbox(input);
       return true;
     }
   }
 
-  const wantChecked = /yes|true|agree|accept|authorized|eligible|checked|select/i.test(target);
+  const wantChecked =
+    /yes|true|agree|accept|acknowledge|authorized|eligible|checked|select/i.test(target);
   const wantUnchecked = /no|false|decline|uncheck|deselect|not/i.test(target);
   if (wantChecked && !input.checked) {
-    input.click();
-    return true;
+    return clickGreenhouseCheckbox(input);
   }
   if (wantUnchecked && input.checked) {
     input.click();
@@ -3586,11 +3661,30 @@ function greenhouseAnswerForField(field: BidFormField, answers: Record<string, s
   const coreLabel = stripPromptDecorations(matchLabel);
   const labelKey = normalizeText(matchLabel);
   const normalizedKey = normalizeQuestionKey(coreLabel);
-  const inputId = field.input?.id || "";
+  const inputId = normalizeStableFieldId(field.input?.id || "");
+  const bareKey = normalizeStableFieldId(field.key.replace(/^gh-/, ""));
+  const isCustomQuestion = /^question_/i.test(inputId) || /^question_/i.test(bareKey);
+
+  // Phone-country dial answers look like "United States +1" — never use them for
+  // application text "Country" custom questions.
+  const isPhoneCountryDialAnswer = (value: string): boolean =>
+    isCustomQuestion &&
+    /\bcountry\b/i.test(coreLabel) &&
+    /\+\d+\s*$/.test(value.trim());
+
+  const fromId =
+    findAnswerForInputName(answers, inputId) ||
+    findAnswerForInputName(answers, bareKey) ||
+    findAnswerForInputName(answers, field.key);
+  if (fromId && !isAnswerEchoOfFieldLabel(fromId, field.label) && !isPhoneCountryDialAnswer(fromId)) {
+    return fromId;
+  }
+
   const variants = [
     field.key,
     inputId,
     inputId ? `gh-${inputId}` : "",
+    bareKey,
     normalizedKey,
     normalizeQuestionKey(field.label),
     normalizeQuestionKey(matchLabel),
@@ -3601,17 +3695,28 @@ function greenhouseAnswerForField(field: BidFormField, answers: Record<string, s
   ];
   for (const key of variants) {
     const value = key ? answers[key]?.trim() : "";
-    if (value && !isAnswerEchoOfFieldLabel(value, field.label)) return value;
+    if (!value || isAnswerEchoOfFieldLabel(value, field.label)) continue;
+    if (isPhoneCountryDialAnswer(value)) continue;
+    // Prefer id-scoped custom answers over colliding short labels like "country".
+    if (isCustomQuestion && /^(country|phone)$/i.test(key || "")) continue;
+    return value;
   }
   const entries = Object.entries(answers);
   const exact = entries.find(
     ([k]) => normalizeQuestionKey(questionLabelForMatch(stripPromptDecorations(k))) === normalizedKey
   );
-  if (exact?.[1]?.trim() && !isAnswerEchoOfFieldLabel(exact[1], field.label)) return exact[1];
+  if (
+    exact?.[1]?.trim() &&
+    !isAnswerEchoOfFieldLabel(exact[1], field.label) &&
+    !isPhoneCountryDialAnswer(exact[1])
+  ) {
+    return exact[1];
+  }
   let best: { score: number; value: string } | null = null;
   for (const [rawKey, value] of entries) {
     const v = value.trim();
-    if (!v || isAnswerEchoOfFieldLabel(v, field.label)) continue;
+    if (!v || isAnswerEchoOfFieldLabel(v, field.label) || isPhoneCountryDialAnswer(v)) continue;
+    if (isCustomQuestion && /^(country|phone|gh-country)$/i.test(rawKey.trim())) continue;
     const nk = normalizeQuestionKey(questionLabelForMatch(stripPromptDecorations(rawKey)));
     if (!nk || !questionLabelsMatchForFuzzy(nk, normalizedKey)) continue;
     const score = Math.min(nk.length, normalizedKey.length);

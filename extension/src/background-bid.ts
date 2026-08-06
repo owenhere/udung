@@ -31,6 +31,7 @@ import {
   isWorkAuthorizationQuestionLabel,
   findWorkAuthorizationAnswer,
   normalizeQuestionKey,
+  normalizeStableFieldId,
   parseBatchQaJsonResponse,
   parseLeverBatchQaJsonResponse,
   parseRawBatchJson,
@@ -346,7 +347,7 @@ function isCoreIdentityField(field: {
   inputName?: string;
 }): boolean {
   const blob = `${field.label} ${field.key} ${field.inputName || ""}`.toLowerCase();
-  return /\b(first.?name|last.?name|full.?name|email|phone|mobile|country|city|location|zip|postal|address|street|resume|cover.?letter)\b/.test(
+  return /\b(first.?name|last.?name|full.?name|email|phone|mobile|country|city|state|province|location|zip|postal|address|street|resume|cover.?letter)\b/.test(
     blob
   );
 }
@@ -358,12 +359,17 @@ function isNaFallbackAnswer(value: string | undefined): boolean {
 }
 
 /** Essays / URLs / salary — never invent "N/A" when GPT mapping missed field.key. */
-function shouldNeverAutofillNA(field: { label: string; type?: string }): boolean {
+function shouldNeverAutofillNA(field: { label: string; type?: string; key?: string }): boolean {
   const label = field.label || "";
   if (isLinkedInProfileLabel(label)) return true;
   const key = label.toLowerCase();
   if (/\b(linkedin|website|portfolio|github|personal site|url)\b/.test(key)) return true;
   if (/\b(salary|compensation|pay expectation|minimum salary)\b/.test(key)) return true;
+  // Required sourcing / pronouns — blank is better than inventing "N/A".
+  if (/\b(how did you (hear|learn|find)|where did you (hear|learn)|referred by)\b/i.test(label)) {
+    return true;
+  }
+  if (/\bpreferred pronouns?\b/i.test(label)) return true;
   if (field.type === "textarea" && label.length > 80) return true;
   if (label.length > 160) return true;
   return false;
@@ -456,20 +462,36 @@ function storeAnswer(
     return;
   }
   const matchLabel = questionLabelForMatch(field.label);
+  const bareKey = field.key.replace(/^(gh|ashby|lever|workable|gem|jobdiva|applytojob|rippling)-/, "");
+  const isCustomQuestion = /^question_/i.test(bareKey) || /^question_/i.test(field.inputName || "");
+
   answers[field.key] = trimmed;
-  const bareKey = field.key.replace(/^gh-/, "");
   if (bareKey) answers[bareKey] = trimmed;
-  answers[field.label.toLowerCase()] = trimmed;
-  answers[normalizeQuestionKey(field.label)] = trimmed;
-  answers[normalizeQuestionKey(matchLabel)] = trimmed;
-  answers[matchLabel.toLowerCase()] = trimmed;
+
+  // Custom Greenhouse questions must not clobber profile keys via short labels
+  // (e.g. text "Country" overwriting phone-country "United States +1").
+  const profileCollisionAlias = (alias: string): boolean => {
+    if (!isCustomQuestion) return false;
+    const a = alias.toLowerCase().trim();
+    return /^(country|phone|email|first name|last name|first_name|last_name|gender|race)$/.test(a);
+  };
+
+  const setAlias = (alias: string) => {
+    if (!alias || profileCollisionAlias(alias)) return;
+    answers[alias] = trimmed;
+  };
+
+  setAlias(field.label.toLowerCase());
+  setAlias(normalizeQuestionKey(field.label));
+  setAlias(normalizeQuestionKey(matchLabel));
+  setAlias(matchLabel.toLowerCase());
   const stripped = matchLabel
     .replace(/\s*\[[^\]]*\]\s*/g, " ")
     .replace(/\s*\(preferred:\s*[^)]*\)\s*/gi, " ")
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
-  if (stripped) answers[stripped] = trimmed;
+  setAlias(stripped);
 }
 
 function gptPendingExclusionReason(
@@ -1044,11 +1066,21 @@ async function resolveBatchQuestionAnswers(
     for (const field of uniqueFields) {
       if (answers[field.key]?.trim() && !isNaFallbackAnswer(answers[field.key])) continue;
       const stable = platformStableGptKey(platform, field) || field.inputName?.trim();
-      const ans =
+      const bare = field.key.replace(/^(gh|ashby|lever|workable|gem|jobdiva|applytojob|rippling)-/, "");
+      const isCustomCountry =
+        /^question_/i.test(bare) && /\bcountry\b/i.test(questionLabelForMatch(field.label));
+      let ans =
         findAnswerForInputName(batchAnswers, stable) ||
         findAnswerForInputName(answers, stable) ||
-        findAnswerByLabelVariants(batchAnswers, field.label) ||
-        findBatchAnswerForLabel(batchAnswers, field.label, { questionLabels });
+        findAnswerForInputName(batchAnswers, bare) ||
+        (isCustomCountry
+          ? findBatchAnswerForLabel(batchAnswers, field.label, {
+              questionLabels,
+              preferNonDial: true,
+            })
+          : findAnswerByLabelVariants(batchAnswers, field.label) ||
+            findBatchAnswerForLabel(batchAnswers, field.label, { questionLabels }));
+      if (ans && isCustomCountry && /\+\d+\s*$/.test(ans.trim())) ans = undefined;
       if (ans && !isNaFallbackAnswer(ans)) storeAnswer(answers, field, ans);
     }
   } else {
@@ -1268,22 +1300,40 @@ function attachResolvedAnswersToScanFields<
   };
 
   return fields.map((field) => {
-    const bareKey = field.key.replace(/^gh-/, "");
-    const inputName = (field as { inputName?: string }).inputName?.trim();
+    const bareKey = normalizeStableFieldId(field.key.replace(/^gh-/, ""));
+    const inputName = normalizeStableFieldId(
+      (field as { inputName?: string }).inputName?.trim() || ""
+    );
+    const isCustomCountry =
+      /^question_/i.test(bareKey) &&
+      /\bcountry\b/i.test(questionLabelForMatch(field.label));
+    const rejectDial = (v: string | undefined): string => {
+      const t = v?.trim() || "";
+      if (!t) return "";
+      if (isCustomCountry && /\+\d+\s*$/.test(t)) return "";
+      return t;
+    };
+
     let resolved =
-      answers[field.key]?.trim() ||
-      (bareKey ? answers[bareKey]?.trim() : "") ||
-      (inputName ? answers[inputName]?.trim() : "") ||
-      (inputName ? answers[`lever-${inputName}`]?.trim() : "") ||
+      rejectDial(answers[field.key]) ||
+      rejectDial(bareKey ? answers[bareKey] : "") ||
+      rejectDial(inputName ? answers[inputName] : "") ||
+      rejectDial(inputName ? answers[`lever-${inputName}`] : "") ||
+      rejectDial(findAnswerForInputName(answers, bareKey || inputName || field.key)) ||
       "";
 
     // Prefer a real GPT answer over an accidental "N/A" left on field.key
     if (isNaFallbackAnswer(resolved)) {
       const better =
-        (bareKey ? answers[bareKey]?.trim() : "") ||
-        (inputName ? answers[inputName]?.trim() : "") ||
-        findAnswerForInputName(answers, bareKey || inputName)?.trim() ||
-        findAnswerByLabelVariants(answers, field.label)?.trim() ||
+        rejectDial(bareKey ? answers[bareKey] : "") ||
+        rejectDial(inputName ? answers[inputName] : "") ||
+        rejectDial(findAnswerForInputName(answers, bareKey || inputName)) ||
+        rejectDial(
+          findBatchAnswerForLabel(answers, field.label, {
+            preferNonDial: isCustomCountry,
+          })
+        ) ||
+        rejectDial(findAnswerByLabelVariants(answers, field.label)) ||
         "";
       if (better && !isNaFallbackAnswer(better)) resolved = better;
     }
@@ -1292,33 +1342,45 @@ function attachResolvedAnswersToScanFields<
     if (!resolved && pendingIndex >= 0) {
       const answerKey = gptQuestionLabels[pendingIndex];
       resolved =
-        (inputName ? answers[inputName]?.trim() : "") ||
-        (answerKey ? answers[answerKey]?.trim() : "") ||
-        findBatchAnswerForLabel(answers, answerKey || field.label, {
-          index: pendingIndex,
-          questionLabels: gptQuestionLabels,
-        })?.trim() ||
-        answers[String(pendingIndex + 1)]?.trim() ||
-        answers[String(pendingIndex)]?.trim() ||
+        rejectDial(inputName ? answers[inputName] : "") ||
+        rejectDial(answerKey ? answers[answerKey] : "") ||
+        rejectDial(findAnswerForInputName(answers, answerKey || bareKey)) ||
+        rejectDial(
+          findBatchAnswerForLabel(answers, answerKey || field.label, {
+            index: pendingIndex,
+            questionLabels: gptQuestionLabels,
+            preferNonDial: isCustomCountry,
+          })
+        ) ||
+        rejectDial(answers[String(pendingIndex + 1)]) ||
+        rejectDial(answers[String(pendingIndex)]) ||
         "";
     }
 
     if (!resolved) {
-      resolved = findBatchAnswerForLabel(answers, field.label)?.trim() || "";
+      resolved =
+        rejectDial(
+          findBatchAnswerForLabel(answers, field.label, {
+            preferNonDial: isCustomCountry,
+          })
+        ) || "";
     }
 
     if (!resolved && gptQuestionLabels.length) {
       resolved =
-        findBatchAnswerForLabel(answers, field.label, {
-          questionLabels: gptQuestionLabels,
-        })?.trim() || "";
+        rejectDial(
+          findBatchAnswerForLabel(answers, field.label, {
+            questionLabels: gptQuestionLabels,
+            preferNonDial: isCustomCountry,
+          })
+        ) || "";
     }
 
     if (!resolved && pendingIndex >= 0 && gptQuestionLabels[pendingIndex]) {
       const labelAnswer =
         answers[gptQuestionLabels[pendingIndex].toLowerCase()]?.trim() ||
         answers[normalizeQuestionKey(gptQuestionLabels[pendingIndex])]?.trim();
-      if (labelAnswer) resolved = labelAnswer;
+      if (labelAnswer) resolved = rejectDial(labelAnswer);
     }
 
     if (!resolved && isWorkAuthorizationQuestionLabel(field.label)) {

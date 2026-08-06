@@ -9,6 +9,8 @@ import {
   normalizeQuestionKey,
   questionLabelForMatch,
   isDirectProfileFieldLabel,
+  findAnswerForInputName,
+  normalizeStableFieldId,
 } from "../../../chatgpt-parse";
 import { mapFreeformAnswerToChoiceOptions } from "../../../answer-bank-classify";
 import { isCoverLetterQuestionLabel } from "../../../cover-letter-docx";
@@ -23,14 +25,60 @@ export function workableLocationAnswer(
   info: Pick<BidJobProfileInfo, "location">,
   fallback?: string
 ): string {
-  const raw = (info.location?.trim() || fallback?.trim() || "").replace(/\s+/g, " ");
+  // Always prefer GPT/mapped answer when present. Profile.location is often
+  // "City, Country" (no region) and Workable resume-autofill may have already
+  // written that incomplete value into the field.
+  const raw = (fallback?.trim() || info.location?.trim() || "").replace(/\s+/g, " ");
   if (!raw) return "";
 
-  if (!/^\d/.test(raw) && !/\b(ave|avenue|st\b|street|dr\b|drive|blvd|boulevard|ln\b|lane|way|ct\b|court|rd\b|road)\b/i.test(raw)) {
+  return formatWorkableCityRegionCountry(raw);
+}
+
+/** Convert a street or freeform location into "City, Region, Country". */
+function formatWorkableCityRegionCountry(raw: string): string {
+  const parts = raw.split(",").map((part) => part.trim()).filter(Boolean);
+  if (parts.length === 0) return "";
+
+  // "10603 Revolver Trl, San Antonio, TX 78254" → city=San Antonio, region=TX
+  if (parts.length >= 3) {
+    const streetOrCity = parts[0]!;
+    const looksLikeStreet =
+      /^\d/.test(streetOrCity) ||
+      /\b(ave|avenue|st\b|street|dr\b|drive|blvd|boulevard|ln\b|lane|way|ct\b|court|rd\b|road|trl|trail|pkwy|parkway|hwy|highway)\b/i.test(
+        streetOrCity
+      );
+    if (looksLikeStreet) {
+      const city = parts[parts.length - 2]!;
+      const regionZip = parts[parts.length - 1]!;
+      const region = regionZip.replace(/\d{5}(-\d{4})?/g, "").trim();
+      if (city && region && /^[A-Z]{2}$/i.test(region)) {
+        return workableEnsureCountry(`${city}, ${region.toUpperCase()}`);
+      }
+      if (city && region) {
+        return workableEnsureCountry(`${city}, ${region}`);
+      }
+    }
+  }
+
+  // "San Antonio, TX" or "San Antonio, TX 78254"
+  if (parts.length === 2) {
+    const city = parts[0]!;
+    const region = parts[1]!.replace(/\d{5}(-\d{4})?/g, "").trim();
+    if (city && region && /^[A-Z]{2}$/i.test(region)) {
+      return workableEnsureCountry(`${city}, ${region.toUpperCase()}`);
+    }
+  }
+
+  // Already city/region/country-ish or non-street freeform — keep, ensure country.
+  if (
+    !/^\d/.test(raw) &&
+    !/\b(ave|avenue|st\b|street|dr\b|drive|blvd|boulevard|ln\b|lane|way|ct\b|court|rd\b|road|trl|trail)\b/i.test(
+      raw
+    )
+  ) {
     return workableEnsureCountry(raw);
   }
 
-  const parts = raw.split(",").map((part) => part.trim()).filter(Boolean);
   if (parts.length >= 2) {
     const last = parts[parts.length - 1]!;
     const city = parts[parts.length - 2]!;
@@ -616,11 +664,24 @@ function mergeWorkableDomIntoApiField(existing: BidFormField, dom: BidFormField)
   } else if (dom.groupInputs?.length && !existing.groupInputs?.length) {
     existing.groupInputs = dom.groupInputs;
   }
-  if (dom.customSelect && !existing.customSelect) {
+
+  const existingId = existing.key.replace(/^workable-/, "");
+  const isPhone =
+    existingId === "phone" ||
+    isWorkablePhoneField(existing) ||
+    isWorkablePhoneField(dom);
+
+  if (dom.customSelect && !existing.customSelect && !isPhone) {
     existing.type = "select";
     existing.customSelect = true;
     existing.choiceMode = dom.choiceMode ?? "dropdown";
     if (dom.options?.length) existing.options = dom.options;
+  } else if (isPhone) {
+    // Keep phone as text — DOM country-flag combobox must not become a select.
+    existing.type = "text";
+    existing.customSelect = false;
+    existing.choiceMode = undefined;
+    existing.options = undefined;
   } else if (dom.type === "radio" && existing.type === "text") {
     existing.type = "radio";
     existing.choiceMode = dom.choiceMode ?? "single";
@@ -651,6 +712,14 @@ function mergeWorkableScanSnapshot(
   for (const field of fields) {
     const snap = byKey.get(field.key);
     if (!snap) continue;
+
+    if (isWorkablePhoneField(field) || field.key === "workable-phone") {
+      field.type = "text";
+      field.customSelect = false;
+      field.choiceMode = undefined;
+      field.options = undefined;
+      continue;
+    }
 
     if (snap.type === "radio" || snap.type === "checkbox") {
       field.type = snap.type;
@@ -966,9 +1035,15 @@ function collectWorkableFormFieldsFromDom(): BidFormField[] {
       choiceMode = "single";
     } else if (block.querySelector("textarea")) {
       type = "textarea";
-    } else if (block.querySelector('[role="combobox"]')) {
+    } else if (
+      fieldId !== "phone" &&
+      !block.querySelector('input[type="tel"], .iti__tel-input, [data-ui="phone"]') &&
+      block.querySelector('[role="combobox"]')
+    ) {
+      // intl-tel-input country flag is also role=combobox — never treat Phone as a select.
       type = "select";
       customSelect = true;
+      choiceMode = "dropdown";
     }
 
     const required =
@@ -1038,6 +1113,13 @@ function normalizeWorkableRequiredFields(
   const apiRequired = new Map((apiFields ?? []).map((f) => [f.id, f.required === true]));
   for (const field of fields) {
     const fieldId = field.key.replace(/^workable-/, "");
+    // Core contact fields: keep DOM required even if API omits/false — phone was skipped
+    // when API said optional while the form still showed *.
+    if (/^(firstname|lastname|email|phone|address)$/i.test(fieldId)) {
+      const fromApi = apiRequired.get(fieldId) === true;
+      field.required = fromApi || field.required === true;
+      continue;
+    }
     if (apiRequired.has(fieldId)) {
       field.required = apiRequired.get(fieldId) === true;
       continue;
@@ -1496,23 +1578,59 @@ function stripPhoneCountryCode(phone: string): string {
 }
 
 function workableAnswerForField(field: BidFormField, answers: Record<string, string>): string {
+  const fieldId = normalizeStableFieldId(field.key.replace(/^workable-/, ""));
   const matchLabel = questionLabelForMatch(field.label);
+  const fromId =
+    findAnswerForInputName(answers, fieldId) ||
+    findAnswerForInputName(answers, field.key) ||
+    findAnswerForInputName(answers, `workable-${fieldId}`);
+  if (fromId?.trim()) return fromId.trim();
+
   const variants = [
     field.key,
+    fieldId,
+    `workable-${fieldId}`,
     normalizeQuestionKey(matchLabel),
     normalizeQuestionKey(field.label),
     matchLabel.toLowerCase(),
     field.label.toLowerCase(),
   ];
   for (const key of variants) {
-    if (key && answers[key]) return answers[key];
+    if (key && answers[key]?.trim()) return answers[key].trim();
   }
   const normalized = normalizeQuestionKey(matchLabel);
   const fuzzy = Object.entries(answers).find(([k]) => {
     const nk = normalizeQuestionKey(questionLabelForMatch(k));
     return nk === normalized || nk.includes(normalized) || normalized.includes(nk);
   });
-  return fuzzy?.[1] || "";
+  return fuzzy?.[1]?.trim() || "";
+}
+
+function workableProfileValueForField(
+  field: BidFormField,
+  profile: BidJobProfileInfo
+): string {
+  const fieldId = field.key.replace(/^workable-/, "").toLowerCase();
+  const label = normalizeText(field.label);
+  const name = profile.name?.trim() || "";
+  const parts = name.split(/\s+/).filter(Boolean);
+
+  if (fieldId === "phone" || label === "phone") {
+    return stripPhoneCountryCode(profile.phone?.trim() || "");
+  }
+  if (fieldId === "email" || label === "email") {
+    return profile.email?.trim() || "";
+  }
+  if (fieldId === "firstname" || label === "first name") {
+    return parts[0] || "";
+  }
+  if (fieldId === "lastname" || label === "last name") {
+    return parts.length > 1 ? parts.slice(1).join(" ") : "";
+  }
+  if (fieldId === "address" || label === "address") {
+    return workableLocationAnswer(profile);
+  }
+  return "";
 }
 
 function workableAnswerValue(
@@ -1528,20 +1646,20 @@ function workableAnswerValue(
     return "yes";
   }
 
-  if (fieldId === "address" || normalizeText(field.label) === "address") {
-    const fromProfile = workableLocationAnswer(profile);
-    if (fromProfile) return fromProfile;
-  }
-
   const fromAnswers = workableAnswerForField(field, answers);
   if (fromAnswers) {
-    if (normalizeText(field.label).includes("phone")) return stripPhoneCountryCode(fromAnswers);
+    if (isWorkablePhoneField(field) || normalizeText(field.label).includes("phone")) {
+      return stripPhoneCountryCode(fromAnswers);
+    }
     if (fieldId === "address" || normalizeText(field.label) === "address") {
-      return workableLocationAnswer(profile, fromAnswers);
+      // Prefer GPT address (city, region, country) over incomplete profile.location.
+      return workableLocationAnswer(profile, fromAnswers) || fromAnswers;
     }
     return fromAnswers;
   }
-  return "";
+
+  // GPT may omit standard contact fields; fill from profile (esp. required phone).
+  return workableProfileValueForField(field, profile);
 }
 
 function isWorkableRadioField(field: BidFormField): boolean {
@@ -2056,12 +2174,13 @@ async function fillWorkableAnswerField(
   const value = workableAnswerValue(field, answers, profileInfo);
   if (!value) return false;
 
-  if (field.customSelect) {
-    return setWorkableCustomSelectValue(block, value);
-  }
-
+  // Phone before customSelect — country-flag combobox must not steal the tel fill path.
   if (isWorkablePhoneField(field)) {
     return fillWorkablePhoneField(block, value);
+  }
+
+  if (field.customSelect) {
+    return setWorkableCustomSelectValue(block, value);
   }
 
   if (isWorkableRadioField(field)) {
@@ -2094,8 +2213,16 @@ async function retryWorkableAnswerFields(
 ): Promise<number> {
   let filledCount = 0;
   for (const field of fields) {
-    if (field.type === "file" || !field.required) continue;
-    if (isWorkableFieldFilled(field)) continue;
+    if (field.type === "file") continue;
+    const fieldId = field.key.replace(/^workable-/, "");
+    const isCoreContact =
+      isWorkablePhoneField(field) ||
+      /^(firstname|lastname|email|address)$/i.test(fieldId);
+    if (!field.required && !isCoreContact) continue;
+    const gptValue = workableAnswerForField(field, answers).trim();
+    const mustOverwriteAddress =
+      /^address$/i.test(fieldId) && !!gptValue && isWorkableFieldFilled(field);
+    if (isWorkableFieldFilled(field) && !mustOverwriteAddress) continue;
     const retryValue = workableAnswerValue(field, answers, profileInfo);
     if (isWorkablePhoneField(field)) {
       logWorkablePhone("retry phone", {
@@ -2230,7 +2357,11 @@ export async function fillWorkableBidForm(params: {
 
     if (fillMode === "answers") {
       if (field.type === "file" && !isWorkableCoverLetterField(field)) continue;
-      if (!field.required && !isWorkableCoverLetterField(field)) continue;
+      // Always attempt core contact fields (phone often required in DOM but optional in API).
+      const isCoreContact =
+        isWorkablePhoneField(field) ||
+        /^(firstname|lastname|email|address)$/i.test(fieldId);
+      if (!field.required && !isWorkableCoverLetterField(field) && !isCoreContact) continue;
     }
 
     if (field.type === "file") {
@@ -2260,7 +2391,15 @@ export async function fillWorkableBidForm(params: {
 
     if (fillMode !== "answers") continue;
 
-    if (isWorkableProfileField(field) && isWorkableFieldFilled(field)) continue;
+    // Resume/profile autofill often pre-fills Address with incomplete profile.location
+    // ("City, Country"). Always overwrite when GPT returned an address answer.
+    if (isWorkableProfileField(field) && isWorkableFieldFilled(field)) {
+      const id = field.key.replace(/^workable-/, "");
+      const gptValue = workableAnswerForField(field, answers).trim();
+      const mustOverwriteAddress =
+        (/^address$/i.test(id) || normalizeText(field.label) === "address") && !!gptValue;
+      if (!mustOverwriteAddress) continue;
+    }
 
     const value = workableAnswerValue(field, answers, profileInfo);
     if (isWorkablePhoneField(field)) {
@@ -2281,12 +2420,7 @@ export async function fillWorkableBidForm(params: {
       continue;
     }
 
-    if (field.customSelect) {
-      if (await setWorkableCustomSelectValue(block, value)) filledCount++;
-      else if (field.required) unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
-      continue;
-    }
-
+    // Phone before customSelect — country-flag combobox must not steal the tel fill path.
     if (isWorkablePhoneField(field)) {
       const phoneOk = await fillWorkablePhoneField(block, value);
       const liveTel = workableFieldInput("phone");
@@ -2296,6 +2430,12 @@ export async function fillWorkableBidForm(params: {
         liveTelValue: liveTel instanceof HTMLInputElement ? liveTel.value : null,
       });
       if (phoneOk) filledCount++;
+      else if (field.required) unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+      continue;
+    }
+
+    if (field.customSelect) {
+      if (await setWorkableCustomSelectValue(block, value)) filledCount++;
       else if (field.required) unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
       continue;
     }

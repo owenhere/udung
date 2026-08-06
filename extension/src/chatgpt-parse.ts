@@ -20,6 +20,8 @@ function normalizeJsonText(raw: string): string {
   return raw
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2018\u2019]/g, "'")
+    // GPT markdown-escapes underscores (`question\_123`) — invalid JSON, breaks parse.
+    .replace(/\\_/g, "_")
     .replace(/,\s*([}\]])/g, "$1");
 }
 
@@ -63,30 +65,58 @@ function tryParseJson(raw: string): unknown {
 
 const BATCH_WRAPPER_KEYS = ["answers", "responses", "questions", "data", "results", "application_answers"];
 
+/** GPT often markdown-escapes underscores in ids (`question\_123` → should be `question_123`). */
+export function normalizeStableFieldId(id: string): string {
+  return (id || "")
+    .trim()
+    .replace(/\\+_+/g, "_")
+    .replace(/\\+$/g, "");
+}
+
 function ingestBatchEntry(result: Record<string, string>, question: string, answer: string): void {
   const q = question.trim();
   const a = answer.trim();
   if (!q || !a) return;
   result[q] = a;
-  result[normalizeQuestionKey(q)] = a;
-  result[q.toLowerCase()] = a;
   const match = questionLabelForMatch(q);
+  const shortKey = normalizeQuestionKey(match || q);
+  const isPhoneDialAnswer = /\+\d+\s*$/.test(a);
+  // Phone-country dial answers ("United States +1") must not own the short "country"
+  // key — that collides with address/text Country custom questions.
+  const skipShortAlias =
+    isPhoneDialAnswer && isExactMatchOnlyLabel(shortKey) && /^(country|phone)$/i.test(shortKey);
+
+  if (!skipShortAlias) {
+    result[normalizeQuestionKey(q)] = a;
+    result[q.toLowerCase()] = a;
+  }
   if (match && match !== q) {
     result[match] = a;
-    result[normalizeQuestionKey(match)] = a;
-    result[match.toLowerCase()] = a;
+    if (!skipShortAlias) {
+      result[normalizeQuestionKey(match)] = a;
+      result[match.toLowerCase()] = a;
+    }
   }
 }
 
 /** Store a batch answer under a stable field id (Lever `name`, `cards[uuid][fieldN]`, etc.). */
 function ingestBatchEntryById(result: Record<string, string>, id: string, answer: string): void {
-  const key = id.trim();
+  const key = normalizeStableFieldId(id);
   const a = answer.trim();
   if (!key || !a) return;
   result[key] = a;
   result[`lever-${key}`] = a;
+  result[`gh-${key}`] = a;
+  result[`workable-${key}`] = a;
   result[normalizeQuestionKey(key)] = a;
   result[key.toLowerCase()] = a;
+  // Also keep the raw escaped form so either lookup style works.
+  const raw = id.trim();
+  if (raw && raw !== key) {
+    result[raw] = a;
+    result[`gh-${raw}`] = a;
+    result[`workable-${raw}`] = a;
+  }
 }
 
 function idTextFromRow(row: Record<string, unknown>): string {
@@ -103,11 +133,12 @@ function primaryIdFromRow(row: Record<string, unknown>): string {
     const first = uniqids[0];
     if (first && typeof first === "object") {
       const id = (first as Record<string, unknown>).id;
-      if (typeof id === "string" && id.trim()) return id.trim();
+      if (typeof id === "string" && id.trim()) return normalizeStableFieldId(id);
     }
   }
-  if (typeof row.id === "string" && row.id.trim()) return row.id.trim();
-  return idTextFromRow(row);
+  if (typeof row.id === "string" && row.id.trim()) return normalizeStableFieldId(row.id);
+  const fromKeys = idTextFromRow(row);
+  return fromKeys ? normalizeStableFieldId(fromKeys) : "";
 }
 
 function questionTextFromRow(row: Record<string, unknown>): string {
@@ -142,7 +173,9 @@ function parseBatchFromArray(items: unknown[], result: Record<string, string>): 
     if (id) {
       ingestBatchEntryById(result, id, answer);
       found = true;
-    } else if (question) {
+    }
+    // Always index by question text too — ids alone miss when GPT escapes underscores.
+    if (question) {
       ingestBatchEntry(result, question, answer);
       found = true;
     }
@@ -424,7 +457,7 @@ export function findAnswerInParsedObject(parsed: unknown, label: string): string
 
 /** Look up an answer from parsed GPT JSON by stable field id (`name`, `cards[uuid][fieldN]`, etc.). */
 export function findAnswerInParsedObjectById(parsed: unknown, id: string): string | undefined {
-  const want = id.trim();
+  const want = normalizeStableFieldId(id);
   if (!want || !parsed) return undefined;
 
   if (Array.isArray(parsed)) {
@@ -440,7 +473,10 @@ export function findAnswerInParsedObjectById(parsed: unknown, id: string): strin
 
   if (typeof parsed === "object") {
     const obj = parsed as Record<string, unknown>;
-    const direct = coerceAnswerValue(obj[want]);
+    const direct =
+      coerceAnswerValue(obj[want]) ||
+      coerceAnswerValue(obj[id.trim()]) ||
+      coerceAnswerValue(obj[id.trim().replace(/_/g, "\\_")]);
     if (direct) return direct;
     for (const wrapperKey of BATCH_WRAPPER_KEYS) {
       const nested = obj[wrapperKey];
@@ -535,13 +571,22 @@ function ingestLeverArrayItems(
   });
 }
 
-/** Pull Lever answers from broken GPT JSON by stable `cards[uuid][fieldN]` ids. */
+/** Pull Lever/Greenhouse answers from broken GPT JSON by stable field ids. */
 function extractLeverAnswersByFieldIds(
   raw: string,
   fieldIds: string[]
 ): Record<string, string> {
   const result: Record<string, string> = {};
   const text = stripMarkdownCodeFences(raw);
+  // Also search the markdown-escaped form GPT often emits (`question\_123`).
+  const idSearchForms = (id: string): string[] => {
+    const forms = [id];
+    if (id.includes("_")) {
+      forms.push(id.replace(/_/g, "\\_"));
+      forms.push(id.replace(/_/g, "\\\\_"));
+    }
+    return forms;
+  };
 
   for (const id of fieldIds) {
     if (!id.trim() || result[id]) continue;
@@ -557,9 +602,16 @@ function extractLeverAnswersByFieldIds(
       }
     }
 
-    const idMarker = `"id":"${id}"`;
-    let idIdx = text.indexOf(idMarker);
-    if (idIdx < 0) idIdx = text.indexOf(id);
+    let idIdx = -1;
+    for (const form of idSearchForms(id)) {
+      const markers = [`"id":"${form}"`, `"id": "${form}"`, `"id" : "${form}"`];
+      for (const marker of markers) {
+        idIdx = text.indexOf(marker);
+        if (idIdx >= 0) break;
+      }
+      if (idIdx < 0) idIdx = text.indexOf(form);
+      if (idIdx >= 0) break;
+    }
     if (idIdx < 0) continue;
     // Prefer the "answer" that follows this field id in the same object.
     const slice = text.slice(idIdx, idIdx + 12000);
@@ -581,25 +633,53 @@ function mapLabelKeyedBatchToPendingIds(
   storeId: (id: string, answer: string) => void,
   existing?: Record<string, string>
 ): void {
+  // Short labels like "Country" collide (phone dial vs address country). Count them.
+  const shortLabelCounts = new Map<string, number>();
+  for (const field of pending) {
+    const core = normalizeQuestionKey(questionLabelForMatch(field.label));
+    if (!core || !isExactMatchOnlyLabel(core)) continue;
+    shortLabelCounts.set(core, (shortLabelCounts.get(core) ?? 0) + 1);
+  }
+
   for (const field of pending) {
     if (!field.inputName?.trim()) continue;
     if (findAnswerForInputName(existing ?? {}, field.inputName)) continue;
     const label = field.label.trim();
     const core = questionLabelForMatch(label);
+    const coreKey = normalizeQuestionKey(core);
+    const inputName = field.inputName.trim();
+    const isCustomQuestion = /^question_/i.test(inputName);
+
+    // Prefer the stable id key already present in label-keyed parse output.
+    const byId =
+      labelAnswers[inputName]?.trim() ||
+      labelAnswers[`gh-${inputName}`]?.trim() ||
+      labelAnswers[normalizeStableFieldId(inputName)]?.trim();
+    if (byId) {
+      storeId(inputName, byId);
+      continue;
+    }
+
+    // Ambiguous short labels (two "Country" fields) — never assign via short label alone.
+    if (isCustomQuestion && isExactMatchOnlyLabel(coreKey) && (shortLabelCounts.get(coreKey) ?? 0) > 1) {
+      continue;
+    }
+
     const candidates = [
       label,
       core,
       normalizeQuestionKey(label),
-      normalizeQuestionKey(core),
+      coreKey,
       label.toLowerCase(),
       core.toLowerCase(),
     ];
     for (const key of candidates) {
       const value = labelAnswers[key]?.trim();
-      if (value) {
-        storeId(field.inputName, value);
-        break;
-      }
+      if (!value) continue;
+      // Phone dial codes must not fill custom text Country questions.
+      if (isCustomQuestion && /\bcountry\b/i.test(core) && /\+\d+\s*$/.test(value)) continue;
+      storeId(inputName, value);
+      break;
     }
   }
 }
@@ -753,24 +833,38 @@ export function findAnswerForInputName(
   inputName?: string
 ): string | undefined {
   if (!inputName?.trim()) return undefined;
-  const name = inputName.trim();
+  const name = normalizeStableFieldId(inputName);
   const bare = name.replace(/^(gh|ashby|lever|workable|gem|jobdiva|applytojob|rippling)-/, "");
-  const direct =
-    answers[name]?.trim() ||
-    answers[`lever-${name}`]?.trim() ||
-    answers[`gh-${name}`]?.trim() ||
-    (bare !== name ? answers[bare]?.trim() : "") ||
-    (bare ? answers[`gh-${bare}`]?.trim() : "");
-  return direct || undefined;
+  const candidates = [
+    answers[name],
+    answers[`lever-${name}`],
+    answers[`gh-${name}`],
+    answers[`workable-${name}`],
+    bare !== name ? answers[bare] : "",
+    bare ? answers[`gh-${bare}`] : "",
+    bare ? answers[`workable-${bare}`] : "",
+    // GPT markdown-escaped underscore variants
+    answers[inputName.trim()],
+    answers[inputName.trim().replace(/_/g, "\\_")],
+    answers[`gh-${inputName.trim().replace(/_/g, "\\_")}`],
+    answers[`workable-${inputName.trim().replace(/_/g, "\\_")}`],
+  ];
+  for (const value of candidates) {
+    const trimmed = value?.trim();
+    if (trimmed) return trimmed;
+  }
+  return undefined;
 }
 
-/** Find a batch answer by exact, numbered, or fuzzy question label match. */
+/** Safer exact-label lookup: when multiple keys normalize to the same short label
+ *  (e.g. two "Country" questions), prefer the value that is not a phone dial code
+ *  when `preferNonDial` is set, otherwise return the first match. */
 export function findBatchAnswerForLabel(
   batchAnswers: Record<string, string>,
   label: string,
-  options?: { index?: number; questionLabels?: string[] }
+  options?: { index?: number; questionLabels?: string[]; preferNonDial?: boolean }
 ): string | undefined {
-  if (isStableFieldId(label)) {
+  if (isStableFieldId(label) || /^question_/i.test(normalizeStableFieldId(label))) {
     return findAnswerForInputName(batchAnswers, label);
   }
 
@@ -784,7 +878,9 @@ export function findBatchAnswerForLabel(
     batchAnswers[coreLabel.toLowerCase()] ||
     batchAnswers[label.toLowerCase()] ||
     batchAnswers[label];
-  if (direct) return direct;
+  if (direct?.trim()) {
+    if (!(options?.preferNonDial && /\+\d+\s*$/.test(direct.trim()))) return direct;
+  }
 
   if (options?.index !== undefined) {
     const idx = options.index;
@@ -798,12 +894,26 @@ export function findBatchAnswerForLabel(
 
   if (isExactMatchOnlyLabel(label)) {
     const want = normalized;
+    let dialFallback = "";
     for (const [key, value] of Object.entries(batchAnswers)) {
       if (!value?.trim()) continue;
+      // Prefer id-scoped custom answers over colliding short profile keys.
+      if (/^(country|gh-country|phone)$/i.test(key.trim()) && options?.preferNonDial) {
+        if (/\+\d+\s*$/.test(value.trim())) {
+          if (!dialFallback) dialFallback = value;
+          continue;
+        }
+      }
       const keyNorm = normalizeQuestionKey(questionLabelForMatch(stripPromptDecorations(key)));
-      if (keyNorm === want || normalizeLabelForLookup(key) === want) return value;
+      if (keyNorm === want || normalizeLabelForLookup(key) === want) {
+        if (options?.preferNonDial && /\+\d+\s*$/.test(value.trim())) {
+          if (!dialFallback) dialFallback = value;
+          continue;
+        }
+        return value;
+      }
     }
-    return undefined;
+    return options?.preferNonDial ? undefined : dialFallback || undefined;
   }
 
   let best: { score: number; value: string } | null = null;
@@ -829,10 +939,21 @@ export function applyBatchAnswersToFields(
   fields.forEach((field, index) => {
     if (answers[field.key]) return;
     const promptLabel = questionLabels[index] ?? field.label;
+    const bareKey = field.key.replace(/^(gh|ashby|lever|workable|gem|jobdiva|applytojob|rippling)-/, "");
     const ans =
       findAnswerForInputName(batchAnswers, field.inputName) ||
+      findAnswerForInputName(batchAnswers, bareKey) ||
+      findAnswerForInputName(batchAnswers, promptLabel) ||
       findBatchAnswerForLabel(batchAnswers, promptLabel, { index, questionLabels });
     if (!ans) return;
+    // Custom Country must not receive phone dial codes via short-label fallback.
+    if (
+      /^question_/i.test(bareKey) &&
+      /\bcountry\b/i.test(questionLabelForMatch(field.label)) &&
+      /\+\d+\s*$/.test(ans.trim())
+    ) {
+      return;
+    }
     answers[field.key] = ans;
     if (field.inputName) {
       answers[field.inputName] = ans;
@@ -840,13 +961,27 @@ export function applyBatchAnswersToFields(
       return;
     }
     const matchLabel = questionLabelForMatch(field.label);
-    const bareKey = field.key.replace(/^gh-/, "");
     if (bareKey) answers[bareKey] = ans;
-    answers[field.label.toLowerCase()] = ans;
-    answers[normalizeQuestionKey(field.label)] = ans;
-    answers[normalizeQuestionKey(matchLabel)] = ans;
-    answers[normalizeQuestionKey(stripPromptDecorations(field.label))] = ans;
-    answers[matchLabel.toLowerCase()] = ans;
+    // Avoid clobbering phone-country keys with custom Country text answers (and vice versa).
+    const isCustomQuestion = /^question_/i.test(bareKey);
+    const profileCollision = (alias: string) =>
+      isCustomQuestion &&
+      /^(country|phone|email|first name|last name|first_name|last_name)$/i.test(alias.trim());
+    if (!profileCollision(field.label.toLowerCase())) {
+      answers[field.label.toLowerCase()] = ans;
+    }
+    if (!profileCollision(normalizeQuestionKey(field.label))) {
+      answers[normalizeQuestionKey(field.label)] = ans;
+    }
+    if (!profileCollision(normalizeQuestionKey(matchLabel))) {
+      answers[normalizeQuestionKey(matchLabel)] = ans;
+    }
+    if (!profileCollision(normalizeQuestionKey(stripPromptDecorations(field.label)))) {
+      answers[normalizeQuestionKey(stripPromptDecorations(field.label))] = ans;
+    }
+    if (!profileCollision(matchLabel.toLowerCase())) {
+      answers[matchLabel.toLowerCase()] = ans;
+    }
   });
 
   return answers;
@@ -1214,7 +1349,10 @@ export function formatQuestionForPrompt(q: {
     (q.type === "select" ? "dropdown" : q.type === "radio" ? "single" : undefined);
 
   let base: string;
-  if (q.type === "checkbox" && opts.length === 1) {
+  if (isPhoneQuestionForPrompt(q.label) && mode !== "single" && mode !== "multi") {
+    // Phone country flag is a combobox, but the answer is always a national number.
+    base = `${q.label} [phone — national number only, no country code or +1]`;
+  } else if (q.type === "checkbox" && opts.length === 1) {
     base = `${q.label} [required acknowledgment checkbox — answer with exactly: ${opts[0]}]`;
   } else if (mode === "multi") {
     base = opts.length
@@ -1234,9 +1372,6 @@ export function formatQuestionForPrompt(q: {
     base = `${q.label} [write a complete tailored cover letter — plain text, 250-400 words, multiple paragraphs]`;
   } else {
     base = q.label;
-    if (isPhoneQuestionForPrompt(q.label)) {
-      base += " [phone — national number only, no country code or +1]";
-    }
   }
 
   if (q.preferredAnswer?.trim()) {

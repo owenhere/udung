@@ -6,6 +6,7 @@ import { mapFreeformAnswerToChoiceOptions, matchPersonalAnswerToOptions, profile
 import {
   findAnswerByLabelVariants,
   findBatchAnswerForLabel,
+  findAnswerForInputName,
   findVisaSponsorshipAnswer,
   isAnswerEchoOfFieldLabel,
   isDirectProfileFieldLabel,
@@ -13,6 +14,7 @@ import {
   isVisaSponsorshipQuestionLabel,
   isWorkAuthorizationWithoutSponsorshipLabel,
   normalizeQuestionKey,
+  normalizeStableFieldId,
   questionLabelForMatch,
   questionLabelsMatchForFuzzy,
 } from "../../../chatgpt-parse";
@@ -223,9 +225,21 @@ function remixAnswerByScanField(
   answers: Record<string, string>,
   gptQuestionLabels?: string[]
 ): string {
-  const id = snap.key.replace(/^gh-/, "");
+  const id = normalizeStableFieldId(snap.key.replace(/^gh-/, ""));
   const isNa = (v: string) => /^n\/?a$/i.test(v.trim()) || /^n\.?a\.?$/i.test(v.trim());
+  const isPhoneDialForCustomCountry = (v: string): boolean =>
+    /^question_/i.test(id) &&
+    /\bcountry\b/i.test(questionLabelForMatch(snap.label)) &&
+    /\+\d+\s*$/.test(v.trim());
+
   let naFallback = "";
+
+  const fromId = findAnswerForInputName(answers, id)?.trim();
+  if (fromId && !isPhoneDialForCustomCountry(fromId)) {
+    if (!isNa(fromId)) return fromId;
+    naFallback = fromId;
+  }
+
   for (const key of [
     snap.key,
     id,
@@ -236,33 +250,47 @@ function remixAnswerByScanField(
     normalizeQuestionKey(questionLabelForMatch(snap.label)),
   ]) {
     const value = answers[key]?.trim();
-    if (!value || isAnswerEchoOfFieldLabel(value, snap.label)) continue;
+    if (!value || isAnswerEchoOfFieldLabel(value, snap.label) || isPhoneDialForCustomCountry(value)) {
+      continue;
+    }
+    // Avoid phone-country profile key colliding with custom "Country" text questions.
+    if (/^question_/i.test(id) && /^(country|phone|gh-country)$/i.test(key)) continue;
     if (!isNa(value)) return value;
     if (!naFallback) naFallback = value;
   }
 
   const fromVariants = findAnswerByLabelVariants(answers, snap.label);
-  if (fromVariants && !isNa(fromVariants)) return fromVariants;
+  if (fromVariants && !isNa(fromVariants) && !isPhoneDialForCustomCountry(fromVariants)) {
+    return fromVariants;
+  }
 
   const pendingIndex = remixPendingIndexForSnap(snap, gptQuestionLabels);
   if (pendingIndex >= 0) {
     const numeric =
       answers[String(pendingIndex + 1)]?.trim() ||
       answers[String(pendingIndex)]?.trim();
-    if (numeric && !isNa(numeric)) return numeric;
+    if (numeric && !isNa(numeric) && !isPhoneDialForCustomCountry(numeric)) return numeric;
 
     const fromBatch = findBatchAnswerForLabel(answers, snap.label, {
       index: pendingIndex,
       questionLabels: gptQuestionLabels,
+      preferNonDial:
+        /^question_/i.test(id) && /\bcountry\b/i.test(questionLabelForMatch(snap.label)),
     });
-    if (fromBatch?.trim() && !isNa(fromBatch)) return fromBatch.trim();
+    if (
+      fromBatch?.trim() &&
+      !isNa(fromBatch) &&
+      !isPhoneDialForCustomCountry(fromBatch)
+    ) {
+      return fromBatch.trim();
+    }
   }
 
   const fromKeywords = remixKeywordAnswerFromMap(snap, answers);
-  if (fromKeywords) return fromKeywords;
+  if (fromKeywords && !isPhoneDialForCustomCountry(fromKeywords)) return fromKeywords;
 
   const fromAny = remixAnswerFromAnyEntry(snap, answers);
-  if (fromAny) return fromAny;
+  if (fromAny && !isPhoneDialForCustomCountry(fromAny)) return fromAny;
 
   const eeocDefault = remixDefaultEeocAnswer(snap, answers);
   if (eeocDefault) return eeocDefault;
@@ -271,14 +299,17 @@ function remixAnswerByScanField(
   let best: { score: number; value: string } | null = null;
   for (const [rawKey, value] of Object.entries(answers)) {
     if (!value.trim() || isAnswerEchoOfFieldLabel(value, snap.label)) continue;
-    if (isNa(value.trim())) continue;
+    if (isNa(value.trim()) || isPhoneDialForCustomCountry(value)) continue;
+    if (/^question_/i.test(id) && /^(country|phone|gh-country)$/i.test(rawKey.trim())) continue;
     const keyNorm = normalizeQuestionKey(questionLabelForMatch(rawKey));
     if (!keyNorm || !questionLabelsMatchForFuzzy(keyNorm, snapNorm)) continue;
     const score = Math.min(keyNorm.length, snapNorm.length);
     if (!best || score > best.score) best = { score, value: value.trim() };
   }
   if (best?.value) return best.value;
-  if (fromVariants?.trim()) return fromVariants.trim();
+  if (fromVariants?.trim() && !isPhoneDialForCustomCountry(fromVariants)) {
+    return fromVariants.trim();
+  }
   return naFallback;
 }
 
@@ -351,10 +382,16 @@ function remixResolveAnswer(
   answers: Record<string, string>,
   gptQuestionLabels?: string[]
 ): string {
+  const id = normalizeStableFieldId(snap.key.replace(/^gh-/, ""));
+  const isPhoneDialForCustomCountry = (v: string): boolean =>
+    /^question_/i.test(id) &&
+    /\bcountry\b/i.test(questionLabelForMatch(snap.label)) &&
+    /\+\d+\s*$/.test(v.trim());
+
   if (snap.resolvedAnswer?.trim() && !isAnswerEchoOfFieldLabel(snap.resolvedAnswer, snap.label)) {
     const resolved = snap.resolvedAnswer.trim();
     const looksLikeNa = /^n\/?a$/i.test(resolved) || /^n\.?a\.?$/i.test(resolved);
-    if (!looksLikeNa) {
+    if (!looksLikeNa && !isPhoneDialForCustomCountry(resolved)) {
       remixLog("answer: resolvedAnswer", {
         id: snap.key,
         label: remixFieldLabel(snap),
@@ -362,7 +399,7 @@ function remixResolveAnswer(
       });
       return resolved;
     }
-    // Fall through — "N/A" on resolvedAnswer may be a stale overwrite; try id/label maps.
+    // Fall through — "N/A" or phone-dial bleed on resolvedAnswer; try id/label maps.
   }
 
   const fromScan = remixAnswerByScanField(snap, answers, gptQuestionLabels);
@@ -376,8 +413,10 @@ function remixResolveAnswer(
   }
   const fromBatch = findBatchAnswerForLabel(answers, snap.label, {
     questionLabels: gptQuestionLabels,
+    preferNonDial:
+      /^question_/i.test(id) && /\bcountry\b/i.test(questionLabelForMatch(snap.label)),
   });
-  if (fromBatch?.trim()) {
+  if (fromBatch?.trim() && !isPhoneDialForCustomCountry(fromBatch)) {
     remixLog("answer: findBatchAnswerForLabel", {
       id: snap.key,
       label: remixFieldLabel(snap),
@@ -386,7 +425,7 @@ function remixResolveAnswer(
     return fromBatch.trim();
   }
   const fromAny = remixAnswerFromAnyEntry(snap, answers);
-  if (fromAny) {
+  if (fromAny && !isPhoneDialForCustomCountry(fromAny)) {
     remixLog("answer: keyword fallback", {
       id: snap.key,
       label: remixFieldLabel(snap),
@@ -984,16 +1023,32 @@ function remixSnapForField(
   field: BidFormField,
   scanFields?: RemixScanField[]
 ): RemixScanField {
-  const id = field.input?.id || field.key.replace(/^gh-/, "");
+  const id = normalizeStableFieldId(field.input?.id || field.key.replace(/^gh-/, ""));
   const labelKey = normalizeQuestionKey(questionLabelForMatch(field.label));
-  const fromScan = scanFields?.find(
+
+  const byId = scanFields?.find(
     (snap) =>
       snap.key === field.key ||
-      snap.key.replace(/^gh-/, "") === id ||
-      normalizeQuestionKey(questionLabelForMatch(snap.label)) === labelKey
+      normalizeStableFieldId(snap.key.replace(/^gh-/, "")) === id
   );
+  if (byId) return byId;
+
+  // Label-only match is unsafe for colliding labels (phone Country vs text Country).
+  // Only use it when the candidate snap shares the same id class (both custom or both not).
+  const byLabel = scanFields?.find((snap) => {
+    if (normalizeQuestionKey(questionLabelForMatch(snap.label)) !== labelKey) return false;
+    const snapId = normalizeStableFieldId(snap.key.replace(/^gh-/, ""));
+    const fieldIsCustom = /^question_/i.test(id);
+    const snapIsCustom = /^question_/i.test(snapId);
+    if (fieldIsCustom !== snapIsCustom) return false;
+    // Never bind the phone dial select (id=country) to a custom question.
+    if (fieldIsCustom && (snapId === "country" || snapId === "phone")) return false;
+    if ((id === "country" || id === "phone") && snapIsCustom) return false;
+    return true;
+  });
+
   return (
-    fromScan ?? {
+    byLabel ?? {
       key: field.key,
       label: field.label,
       type: field.type,
@@ -1019,48 +1074,70 @@ function remixAnswerForLiveField(
   profileInfo?: BidJobProfileInfo,
   scanFields?: RemixScanField[]
 ): string {
-  const id = field.input?.id || field.key.replace(/^gh-/, "");
+  const id = normalizeStableFieldId(field.input?.id || field.key.replace(/^gh-/, ""));
   const isNa = (v: string) => /^n\/?a$/i.test(v.trim()) || /^n\.?a\.?$/i.test(v.trim());
+  const isPhoneDialForCustomCountry = (v: string): boolean =>
+    /^question_/i.test(id) &&
+    /\bcountry\b/i.test(questionLabelForMatch(field.label)) &&
+    /\+\d+\s*$/.test(v.trim());
+
   let naFallback = "";
   for (const key of [field.key, `gh-${id}`, id].filter(Boolean)) {
     const direct = answers[key]?.trim();
-    if (!direct || isAnswerEchoOfFieldLabel(direct, field.label)) continue;
+    if (!direct || isAnswerEchoOfFieldLabel(direct, field.label) || isPhoneDialForCustomCountry(direct)) {
+      continue;
+    }
     if (!isNa(direct)) return direct;
     if (!naFallback) naFallback = direct;
   }
 
   // Stable Greenhouse question ids must win before fuzzy label overlap
   // (e.g. "country of residence" inside a work-authorization question).
+  const byStableId = findAnswerForInputName(answers, id)?.trim();
+  if (byStableId && !isPhoneDialForCustomCountry(byStableId)) {
+    if (!isNa(byStableId)) return byStableId;
+    if (!naFallback) naFallback = byStableId;
+  }
   if (id.startsWith("question_") && answers[id]?.trim()) {
     const byId = answers[id].trim();
-    if (!isNa(byId)) return byId;
-    if (!naFallback) naFallback = byId;
+    if (!isPhoneDialForCustomCountry(byId)) {
+      if (!isNa(byId)) return byId;
+      if (!naFallback) naFallback = byId;
+    }
   }
   if (id && answers[`gh-${id}`]?.trim()) {
     const byGh = answers[`gh-${id}`].trim();
-    if (!isNa(byGh)) return byGh;
-    if (!naFallback) naFallback = byGh;
+    if (!isPhoneDialForCustomCountry(byGh)) {
+      if (!isNa(byGh)) return byGh;
+      if (!naFallback) naFallback = byGh;
+    }
   }
 
   const snap = remixSnapForField(field, scanFields);
   const fromSnap = remixResolveAnswer(snap, answers, gptQuestionLabels);
-  if (fromSnap && !isNa(fromSnap)) return fromSnap;
+  if (fromSnap && !isNa(fromSnap) && !isPhoneDialForCustomCountry(fromSnap)) return fromSnap;
 
   const fromField = greenhouseAnswerForField(field, answers).trim();
-  if (fromField && !isNa(fromField)) return fromField;
+  if (fromField && !isNa(fromField) && !isPhoneDialForCustomCountry(fromField)) return fromField;
 
   if (gptQuestionLabels?.length) {
     const labelIndex = remixPendingIndexForSnap(snap, gptQuestionLabels);
+    const preferNonDial =
+      /^question_/i.test(id) && /\bcountry\b/i.test(questionLabelForMatch(field.label));
     const fromBatch = findBatchAnswerForLabel(answers, field.label, {
       index: labelIndex >= 0 ? labelIndex : undefined,
       questionLabels: gptQuestionLabels,
+      preferNonDial,
     });
-    if (fromBatch?.trim()) return fromBatch.trim();
+    if (fromBatch?.trim() && !isPhoneDialForCustomCountry(fromBatch)) return fromBatch.trim();
     const fromSnapLabel = findBatchAnswerForLabel(answers, snap.label, {
       index: labelIndex >= 0 ? labelIndex : undefined,
       questionLabels: gptQuestionLabels,
+      preferNonDial,
     });
-    if (fromSnapLabel?.trim()) return fromSnapLabel.trim();
+    if (fromSnapLabel?.trim() && !isPhoneDialForCustomCountry(fromSnapLabel)) {
+      return fromSnapLabel.trim();
+    }
   }
 
   const fromKeywords = remixKeywordAnswerFromMap(snap, answers);

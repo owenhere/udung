@@ -129,6 +129,212 @@ function collectAddressField(group: HTMLElement): BidFormField | null {
   };
 }
 
+/** Multi-select questionnaire: checkbox options + hidden answer field (JazzHR / ApplyToJob). */
+function collectQuestionnaireCheckboxField(group: HTMLElement): BidFormField | null {
+  const checkboxes = Array.from(
+    group.querySelectorAll<HTMLInputElement>(
+      "input.resumator-questionnaire-checkbox[type='checkbox'], label.checkbox input[type='checkbox']"
+    )
+  ).filter((cb) => isVisible(cb) || isVisible(cb.closest("label") || cb));
+  if (checkboxes.length < 2) return null;
+
+  const hidden =
+    group.querySelector<HTMLInputElement>(
+      "input.resumator-questionnaire-checkbox-answer[type='hidden'], input[name^='resumator-questionnaire['][type='hidden']"
+    ) || null;
+  const controlLabel = group.querySelector<HTMLElement>(
+    "label.control-label, .resumator-label, label[id*='questionnaire']"
+  );
+  const label = cleanFieldLabel(controlLabel?.textContent || "") || "Question";
+  const key = fieldKeyFromInput(
+    hidden ||
+      ({
+        id: controlLabel?.id || "",
+        name: checkboxes[0]?.name?.replace(/-\d+$/, "") || "",
+      } as HTMLInputElement)
+  );
+  // Prefer visible label text (e.g. "None") over raw value (e.g. "N/A") for GPT.
+  const options = checkboxes
+    .map((cb) => {
+      const lab = group.querySelector(`label[for="${CSS.escape(cb.id)}"]`);
+      const fromLabel = cleanFieldLabel(lab?.textContent || "");
+      const fromValue = (cb.value || "").trim();
+      return fromLabel || fromValue;
+    })
+    .filter(Boolean);
+
+  return {
+    key,
+    label,
+    type: "checkbox",
+    required: isFieldRequired(group, label, hidden || checkboxes[0]),
+    element: group,
+    input: hidden || checkboxes[0]!,
+    options,
+    groupInputs: checkboxes,
+    choiceMode: "multi",
+    inputName: hidden?.name || checkboxes[0]?.name,
+  };
+}
+
+/** Single-select questionnaire radios in a form-group. */
+function collectQuestionnaireRadioField(group: HTMLElement): BidFormField | null {
+  const radios = Array.from(
+    group.querySelectorAll<HTMLInputElement>("input[type='radio']")
+  ).filter((r) => r.name && (isVisible(r) || isVisible(r.closest("label") || r)));
+  if (radios.length < 2) return null;
+  const name = radios[0]!.name;
+  const sameName = radios.filter((r) => r.name === name);
+  if (sameName.length < 2) return null;
+
+  const controlLabel = group.querySelector<HTMLElement>(
+    "label.control-label, .resumator-label, label[id*='questionnaire']"
+  );
+  const label = cleanFieldLabel(controlLabel?.textContent || "") || "Question";
+  const key =
+    name.match(/questionnaire[^\d]*(\d+)/i)?.[1]
+      ? `applytojob-questionnaire-${name.match(/(\d+)/)?.[1]}`
+      : fieldKeyFromInput(sameName[0]!);
+  const options = sameName
+    .map((r) => {
+      const fromValue = (r.value || "").trim();
+      if (fromValue) return fromValue;
+      const lab = group.querySelector(`label[for="${CSS.escape(r.id)}"]`);
+      return cleanFieldLabel(lab?.textContent || "");
+    })
+    .filter(Boolean);
+
+  return {
+    key,
+    label,
+    type: "radio",
+    required: isFieldRequired(group, label, sameName[0]),
+    element: group,
+    input: sameName[0]!,
+    options,
+    groupInputs: sameName,
+    choiceMode: "single",
+    inputName: name,
+  };
+}
+
+function checkboxOptionMatches(optionValue: string, optionLabel: string, target: string): boolean {
+  const want = normalizeText(target);
+  if (!want) return false;
+  const value = normalizeText(optionValue);
+  const label = normalizeText(optionLabel);
+  if (value === want || label === want) return true;
+  if (value.includes(want) || want.includes(value)) return true;
+  if (label.includes(want) || want.includes(label)) return true;
+  // "None" option often has value "N/A"
+  if (/^(none|n\/?a|not applicable)$/i.test(want) && /^(none|n\/?a)$/i.test(value || label)) {
+    return true;
+  }
+  return false;
+}
+
+function parseMultiSelectTargets(answer: string): string[] {
+  const cleaned = answer.trim();
+  if (!cleaned) return [];
+  const parts = cleaned
+    .split(/\s*(?:,|;|\||\band\b)\s*/i)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return parts.length ? parts : [cleaned];
+}
+
+async function fillQuestionnaireCheckboxes(
+  field: BidFormField,
+  answer: string
+): Promise<boolean> {
+  const checkboxes =
+    field.groupInputs?.filter((c) => c.isConnected) ||
+    Array.from(
+      field.element?.querySelectorAll<HTMLInputElement>(
+        "input.resumator-questionnaire-checkbox[type='checkbox'], label.checkbox input[type='checkbox']"
+      ) || []
+    );
+  if (checkboxes.length === 0) return false;
+
+  const targets = parseMultiSelectTargets(answer);
+  if (targets.length === 0) return false;
+
+  // Prefer real tools over "None"/"N/A" when both appear in the answer.
+  const concrete = targets.filter((t) => !/^(none|n\/?a|not applicable)$/i.test(t.trim()));
+  const useTargets = concrete.length ? concrete : targets;
+
+  let checked = 0;
+  for (const cb of checkboxes) {
+    const optionValue = (cb.value || "").trim();
+    const lab = field.element?.querySelector(`label[for="${CSS.escape(cb.id)}"]`);
+    const optionLabel = cleanFieldLabel(lab?.textContent || optionValue);
+    const shouldCheck = useTargets.some((t) =>
+      checkboxOptionMatches(optionValue, optionLabel, t)
+    );
+    if (shouldCheck === cb.checked) {
+      if (shouldCheck) checked++;
+      continue;
+    }
+    clickElement(cb);
+    await sleep(40);
+    if (cb.checked !== shouldCheck) {
+      cb.checked = shouldCheck;
+      cb.dispatchEvent(new Event("input", { bubbles: true }));
+      cb.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    if (cb.checked) checked++;
+  }
+
+  const hidden =
+    field.input instanceof HTMLInputElement && field.input.type === "hidden"
+      ? field.input
+      : field.element?.querySelector<HTMLInputElement>(
+          "input.resumator-questionnaire-checkbox-answer[type='hidden']"
+        );
+  if (hidden) {
+    const selected = checkboxes
+      .filter((cb) => cb.checked)
+      .map((cb) => (cb.value || "").trim())
+      .filter(Boolean);
+    setInputValue(hidden, selected.join(","));
+  }
+
+  return checked > 0;
+}
+
+async function fillQuestionnaireRadios(field: BidFormField, answer: string): Promise<boolean> {
+  const radios =
+    field.groupInputs?.filter((r) => r.isConnected) ||
+    Array.from(field.element?.querySelectorAll<HTMLInputElement>("input[type='radio']") || []);
+  if (radios.length === 0) return false;
+
+  const mapped =
+    field.options?.length
+      ? mapFreeformAnswerToChoiceOptions(field.label, answer, field.options) || answer
+      : answer;
+  const target = normalizeText(mapped);
+
+  for (const radio of radios) {
+    const optionValue = (radio.value || "").trim();
+    const lab = field.element?.querySelector(`label[for="${CSS.escape(radio.id)}"]`);
+    const optionLabel = cleanFieldLabel(lab?.textContent || optionValue);
+    if (!checkboxOptionMatches(optionValue, optionLabel, mapped) && normalizeText(optionValue) !== target) {
+      continue;
+    }
+    if (!radio.checked) {
+      clickElement(radio);
+      await sleep(40);
+      if (!radio.checked) {
+        radio.checked = true;
+        radio.dispatchEvent(new Event("input", { bubbles: true }));
+        radio.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+    return radio.checked;
+  }
+  return false;
+}
+
 function parseProfileLocation(location: string): { city: string; state: string; postal: string } {
   const raw = (location || "").trim();
   if (!raw) return { city: "", state: "", postal: "" };
@@ -374,8 +580,22 @@ export function collectApplytojobFormFields(): BidFormField[] {
       continue;
     }
 
+    // Multi-select / radio questionnaire groups (must run before per-checkbox text fields).
+    const checkboxField = collectQuestionnaireCheckboxField(group);
+    if (checkboxField && !seen.has(checkboxField.key)) {
+      seen.add(checkboxField.key);
+      fields.push(checkboxField);
+      continue;
+    }
+    const radioField = collectQuestionnaireRadioField(group);
+    if (radioField && !seen.has(radioField.key)) {
+      seen.add(radioField.key);
+      fields.push(radioField);
+      continue;
+    }
+
     const inputs = [
-      ...group.querySelectorAll<HTMLInputElement>("input:not([type='hidden'])"),
+      ...group.querySelectorAll<HTMLInputElement>("input:not([type='hidden']):not([type='checkbox']):not([type='radio'])"),
       ...group.querySelectorAll<HTMLTextAreaElement>("textarea"),
       ...group.querySelectorAll<HTMLSelectElement>("select"),
     ].filter((input) => !SKIP_INPUT_IDS.has(input.id));
@@ -521,12 +741,23 @@ async function fillField(
 
   if (!value.trim()) return false;
 
+  if (field.type === "checkbox" && (field.groupInputs?.length || field.choiceMode === "multi")) {
+    return fillQuestionnaireCheckboxes(field, value);
+  }
+
+  if (field.type === "radio" && (field.groupInputs?.length || field.choiceMode === "single")) {
+    return fillQuestionnaireRadios(field, value);
+  }
+
   if (field.type === "select" && field.input instanceof HTMLSelectElement) {
     await fillSelect(field.input, value, field.label, field.options);
     return true;
   }
 
   if (field.input instanceof HTMLInputElement || field.input instanceof HTMLTextAreaElement) {
+    if (field.input.type === "checkbox" || field.input.type === "radio" || field.input.type === "hidden") {
+      return false;
+    }
     setInputValue(field.input, value);
     return true;
   }
@@ -774,6 +1005,7 @@ export async function fillApplytojobBidForm(params: {
     type?: string;
     required?: boolean;
     options?: string[];
+    choiceMode?: "single" | "multi" | "dropdown";
     resolvedAnswer?: string;
   }>;
 }): Promise<BidFillResult> {
@@ -809,12 +1041,14 @@ export async function fillApplytojobBidForm(params: {
     };
   }
 
-  let fields = collectApplytojobFormFields();
+  const fields = collectApplytojobFormFields();
   if (scanFields?.length && fillMode === "answers") {
     const byKey = new Map(scanFields.map((f) => [f.key, f]));
     for (const field of fields) {
       const snap = byKey.get(field.key);
       if (snap?.options?.length) field.options = snap.options;
+      if (snap?.choiceMode) field.choiceMode = snap.choiceMode;
+      if (snap?.type === "checkbox" || snap?.type === "radio") field.type = snap.type;
     }
   }
 

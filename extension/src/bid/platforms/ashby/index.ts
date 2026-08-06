@@ -1850,10 +1850,9 @@ function setAshbyCheckboxFromAnswer(input: HTMLInputElement, answer: string, opt
 }
 
 function isAshbyYesNoChoiceField(field: BidFormField): boolean {
-  if (field.ashbyBoolean) return true;
-  if (field.type !== "radio") return false;
-  const options = field.options ?? [];
-  return options.length >= 2 && options.every((option) => /^(yes|no)$/i.test(option.trim()));
+  // Only true Ashby Yes/No *button* widgets. Native radio Yes/No (ValueSelect)
+  // must use the radio click path — button fill finds no `_yesno_` / buttons and no-ops.
+  return field.ashbyBoolean === true;
 }
 
 function ashbyResolvedFieldValue(
@@ -2014,6 +2013,12 @@ async function retryAshbyAnswerFields(
 
     if (field.type === "radio" && isAshbyYesNoChoiceField(field) && block) {
       if (setAshbyBooleanFromAnswer(block, value)) filledCount++;
+      else {
+        const radios = resolveAshbyRadioInputs(field);
+        if (await setAshbyRadioFromAnswer(radios, value, field.label, field.element, clickOpts)) {
+          filledCount++;
+        }
+      }
       await settleAfterAshbyField(block);
       continue;
     }
@@ -2200,6 +2205,16 @@ export async function fillAshbyBidForm(params: {
         filled = blocks.every((block) => setAshbyBooleanFromAnswer(block, value));
         if (!filled) {
           filled = blocks.every((block) => isAshbyBooleanFilledForAnswer(block, value));
+        }
+      }
+      // Fallback: some Ashby Yes/No UIs are native radios with Yes/No labels.
+      if (!filled && value) {
+        const radios = resolveAshbyRadioInputs(field);
+        if (radios.length > 0) {
+          filled = await setAshbyRadioFromAnswer(radios, value, field.label, field.element);
+          if (!filled) {
+            filled = isAshbyRadioFilledForAnswer(radios, value, field.label, field.element);
+          }
         }
       }
       if (filled || isAshbyFieldFilledLive(field)) filledCount++;
