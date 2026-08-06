@@ -115,6 +115,7 @@ export function isBidApplicationSubmitted(platform?: BidPlatform): boolean {
     if (isAshbyApplicationSubmitted()) return true;
   }
   const body = document.body.innerText || "";
+  if (isAlreadySubmittedApplicationText(body)) return true;
   if (
     /application (has been )?submitted|thanks for applying|thank you for applying|we received your application|successfully applied|application received|your application was successfully submitted|you'?ve applied.*good luck/i.test(
       body
@@ -130,6 +131,19 @@ export function isBidApplicationSubmitted(platform?: BidPlatform): boolean {
     return true;
   }
   return /thank|success|confirm|applied/i.test(location.href);
+}
+
+/** True when the ATS says this application was already submitted (treat as success). */
+export function isAlreadySubmittedApplicationText(text: string): boolean {
+  const t = (text || "").replace(/\s+/g, " ").trim();
+  if (!t) return false;
+  return (
+    /your application was already submitted/i.test(t) ||
+    /application (has )?already (been )?submitted/i.test(t) ||
+    /you have already (applied|submitted)/i.test(t) ||
+    /already applied (for|to) this (job|position|role)/i.test(t) ||
+    /you'?ve already applied/i.test(t)
+  );
 }
 
 /** Platform-aware submit button lookup — used by auto-submit on every ATS adapter. */

@@ -32,6 +32,7 @@ export type { BidPlatformStrategy } from "./shared/platform";
 export { prepareBidPage } from "./shared/navigate";
 export {
   isBidApplicationSubmitted,
+  isAlreadySubmittedApplicationText,
   maybeAutoSubmitBidApplication,
   findBidSubmitButton,
   waitForBidApplicationSubmitted,

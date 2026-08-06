@@ -63,6 +63,7 @@ import {
 import { isConnectionError, sendTabMessage } from "./tab-messaging";
 import {
   bidSubmitConfirmationTimeoutMs,
+  isAlreadySubmittedApplicationText,
   isBidSubmitConfirmationUrl,
   isGreenhouseSubmitConfirmationUrl,
 } from "./bid/shared/submit";
@@ -1447,6 +1448,29 @@ async function removeJobFilesAfterSubmit(
   }
 }
 
+async function finishAlreadySubmitted(
+  job: BidJob,
+  status: (msg: string) => void,
+  finish: (result: { status: string; error?: string }) => Promise<{ status: string; error?: string; pdfLog?: string }>
+): Promise<{ status: string; error?: string; pdfLog?: string }> {
+  status("Already submitted — treating as success.");
+  await removeJobFilesAfterSubmit(job, status);
+  return finish({ status: "submitted" });
+}
+
+async function tabLooksAlreadySubmitted(
+  tabId: number,
+  platform: BidPlatform,
+  errorText?: string
+): Promise<boolean> {
+  if (errorText && isAlreadySubmittedApplicationText(errorText)) return true;
+  const recheck = await sendTabMessage<{ submitted?: boolean }>(tabId, {
+    action: "checkBidSubmitted",
+    platform,
+  }).catch(() => null);
+  return recheck?.submitted === true;
+}
+
 async function fetchProfileBidPromptConditions(profileId: string): Promise<string> {
   const id = profileId.trim();
   if (!id) return "";
@@ -1522,6 +1546,14 @@ async function applySingleJob(
     await ensureContentScript(tab.id);
     await sleep(2000);
 
+    const alreadySubmitted = await sendTabMessage<{ ok?: boolean; submitted?: boolean }>(
+      tab.id,
+      { action: "checkBidSubmitted", platform: job.platform }
+    ).catch(() => null);
+    if (alreadySubmitted?.submitted) {
+      return finishAlreadySubmitted(job, status, finish);
+    }
+
     status("Loading resume PDF...");
     let pdfBytes: ArrayBuffer | null = null;
     try {
@@ -1554,6 +1586,7 @@ async function applySingleJob(
         Array<{ label: string; type: string; options?: string[] }>
       >;
       greenhouseRemixEmbed?: boolean;
+      alreadySubmitted?: boolean;
       error?: string;
     };
 
@@ -1573,6 +1606,9 @@ async function applySingleJob(
         platform: job.platform,
       });
       if (!prep?.ok) {
+        if (await tabLooksAlreadySubmitted(tab.id, job.platform, prep?.error)) {
+          return finishAlreadySubmitted(job, status, finish);
+        }
         return finish({
           status: "failed",
           error: prep?.error || "Could not reach application form",
@@ -1599,6 +1635,9 @@ async function applySingleJob(
 
       if (!profileFillRes?.ok) {
         const err = profileFillRes?.error || "Failed to fill profile/resume";
+        if (await tabLooksAlreadySubmitted(tab.id, job.platform, err)) {
+          return finishAlreadySubmitted(job, status, finish);
+        }
         return finish({ status: "failed", error: err });
       }
 
@@ -1616,6 +1655,12 @@ async function applySingleJob(
       });
 
       if (!scanRes?.ok || !scanRes.fields?.length) {
+        if (
+          scanRes?.alreadySubmitted ||
+          (await tabLooksAlreadySubmitted(tab.id, job.platform, scanRes?.error))
+        ) {
+          return finishAlreadySubmitted(job, status, finish);
+        }
         return finish({
           status: "failed",
           error: scanRes?.error || "Could not scan application form",
@@ -1642,6 +1687,9 @@ async function applySingleJob(
 
       if (!profileFillRes?.ok) {
         const err = profileFillRes?.error || "Failed to fill profile/resume";
+        if (await tabLooksAlreadySubmitted(tab.id, job.platform, err)) {
+          return finishAlreadySubmitted(job, status, finish);
+        }
         return finish({ status: "failed", error: err });
       }
 
@@ -1693,6 +1741,12 @@ async function applySingleJob(
     }
 
     if (!scanRes?.ok || !scanRes.fields?.length) {
+      if (
+        scanRes?.alreadySubmitted ||
+        (await tabLooksAlreadySubmitted(tab.id, job.platform, scanRes?.error))
+      ) {
+        return finishAlreadySubmitted(job, status, finish);
+      }
       return finish({ status: "failed", error: scanRes?.error || "Could not scan application form" });
     }
 
@@ -1967,6 +2021,9 @@ async function applySingleJob(
         return finish({ status: "submitted" });
       }
       const err = fillRes?.error || "Fill failed";
+      if (await tabLooksAlreadySubmitted(tab.id, job.platform, err)) {
+        return finishAlreadySubmitted(job, status, finish);
+      }
       return finish({ status: "failed", error: err });
     }
 

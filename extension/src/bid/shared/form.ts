@@ -8,6 +8,7 @@ import {
   setCustomSelectValue,
 } from "./custom-select";
 import { prepareBidPage } from "./navigate";
+import { isBidApplicationSubmitted } from "./submit";
 import { getBidPlatformHandlers } from "./handlers";
 import { getBidPlatformStrategy, shouldFillFieldInAnswersPass } from "./platform";
 import { maybeAutoSubmitBidApplication } from "./submit";
@@ -758,6 +759,16 @@ export async function fillBidForm(params: {
     leverCardAnswers,
     cardTemplates,
   } = params;
+
+  if (isBidApplicationSubmitted(platform)) {
+    return {
+      ok: true,
+      platform,
+      filledCount: 0,
+      unanswered: [],
+      submitted: true,
+    };
+  }
 
   const handlers = getBidPlatformHandlers(platform);
   if (handlers) {

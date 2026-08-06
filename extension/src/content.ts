@@ -108,6 +108,7 @@ type ContentResponse =
       steps?: number;
       formReady?: boolean;
       greenhouseRemixEmbed?: boolean;
+      alreadySubmitted?: boolean;
       cardTemplates?: Record<
         string,
         Array<{ label: string; type: string; options?: string[] }>
@@ -1607,6 +1608,15 @@ function registerMessageListener(): void {
     if (msg.action === "scanBidForm") {
       try {
         const platform = msg.platform ?? detectPlatformFromUrl(window.location.href);
+        if (isBidApplicationSubmitted(platform)) {
+          sendResponse({
+            ok: true,
+            fields: [],
+            alreadySubmitted: true,
+            greenhouseRemixEmbed: platform === "greenhouse" && isGreenhouseRemixEmbedForm(),
+          });
+          return;
+        }
         let scanned;
         let prep;
 
