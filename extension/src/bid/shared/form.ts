@@ -529,12 +529,16 @@ function isCurrentLocationLabel(label: string): boolean {
   if (/relocation|relocate|willing to relocate|open for relocation|on-?site|hybrid|remote work|work remotely/i.test(key)) {
     return false;
   }
+  if (/time\s*zone|timezone|utc\s*offset|\butc[+\-−]?\s*\d/i.test(key)) {
+    return false;
+  }
   return (
     key === "location" ||
     key === "current location" ||
     key.startsWith("current location") ||
     key.includes("where are you located") ||
-    key.includes("your location") ||
+    key === "your location" ||
+    key.startsWith("your location ") ||
     (key.includes("city") && !key.includes("capacity"))
   );
 }

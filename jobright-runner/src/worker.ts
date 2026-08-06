@@ -1,7 +1,7 @@
 import type { Browser, BrowserContext } from "puppeteer";
 import { config } from "./config.js";
 import { loadSession } from "./sessions.js";
-import { storeJob } from "./mindung-api.js";
+import { storeJob } from "./herex-api.js";
 import {
   collectJobUrls,
   extractJobFromPage,

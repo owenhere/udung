@@ -4,10 +4,10 @@ import { fileURLToPath } from "url";
 import puppeteer, { type Browser } from "puppeteer";
 import { assertConfig, config } from "./config.js";
 import {
-  clearMindungSessionCookie,
+  clearHerexSessionCookie,
   fetchProfiles,
-  setMindungSessionCookie,
-} from "./mindung-api.js";
+  setHerexSessionCookie,
+} from "./herex-api.js";
 import { deleteSession, listSessionMeta, normalizeProfileId } from "./sessions.js";
 import {
   cancelJobRightConnect,
@@ -60,25 +60,29 @@ async function getSharedBrowser(): Promise<Browser> {
 }
 
 app.get("/api/health", async (_req, res) => {
-  let mindungAuthOk = false;
-  let mindungAuthError = "";
+  let herexAuthOk = false;
+  let herexAuthError = "";
   try {
     await fetchProfiles();
-    mindungAuthOk = true;
+    herexAuthOk = true;
   } catch (err) {
-    mindungAuthError = err instanceof Error ? err.message : "Mindung auth failed";
+    herexAuthError = err instanceof Error ? err.message : "HereX auth failed";
   }
   res.json({
     ok: true,
-    mindungBaseUrl: config.mindungBaseUrl,
-    userEmail: config.mindungUserEmail,
+    herexBaseUrl: config.herexBaseUrl,
+    userEmail: config.herexUserEmail,
     hasSecret: Boolean(config.runnerSecret),
-    mindungAuthOk,
-    mindungAuthError: mindungAuthOk ? undefined : mindungAuthError,
+    herexAuthOk,
+    herexAuthError: herexAuthOk ? undefined : herexAuthError,
+    // Legacy aliases
+    mindungBaseUrl: config.herexBaseUrl,
+    mindungAuthOk: herexAuthOk,
+    mindungAuthError: herexAuthOk ? undefined : herexAuthError,
   });
 });
 
-/** Session meta only — used by extension dashboard (profiles come from Mindung cookies). */
+/** Session meta only — used by extension dashboard (profiles come from HereX cookies). */
 app.get("/api/sessions", async (_req, res) => {
   try {
     const sessions = await listSessionMeta();
@@ -185,8 +189,12 @@ app.post("/api/run/start", async (req, res) => {
   }
 
   const jobs = Array.isArray(req.body?.jobs) ? req.body.jobs : [];
-  const mindungCookie =
-    typeof req.body?.mindungCookie === "string" ? req.body.mindungCookie.trim() : "";
+  const herexCookie =
+    typeof req.body?.herexCookie === "string"
+      ? req.body.herexCookie.trim()
+      : typeof req.body?.mindungCookie === "string"
+        ? req.body.mindungCookie.trim()
+        : "";
   type JobSpec = { profileId: string; profileName?: string; targetSaves?: number; delaySeconds?: number };
   const specs: JobSpec[] = jobs
     .map((j: JobSpec) => ({
@@ -202,11 +210,11 @@ app.post("/api/run/start", async (req, res) => {
     return;
   }
 
-  // Prefer the extension's logged-in Mindung session for /api/extension/store.
-  if (mindungCookie) {
-    setMindungSessionCookie(mindungCookie);
+  // Prefer the extension's logged-in HereX session for /api/extension/store.
+  if (herexCookie) {
+    setHerexSessionCookie(herexCookie);
   } else {
-    clearMindungSessionCookie();
+    clearHerexSessionCookie();
   }
 
   const runId = `run_${Date.now()}`;
@@ -257,7 +265,7 @@ app.post("/api/run/start", async (req, res) => {
     } catch (err) {
       console.error("Run failed:", err);
     } finally {
-      clearMindungSessionCookie();
+      clearHerexSessionCookie();
       if (currentRun) {
         currentRun.running = false;
         for (const w of Object.values(currentRun.workers)) {
@@ -281,5 +289,5 @@ app.get("/", (_req, res) => {
 
 app.listen(config.port, () => {
   console.log(`JobRight multi-profile runner: http://localhost:${config.port}`);
-  console.log(`Mindung API: ${config.mindungBaseUrl} as ${config.mindungUserEmail}`);
+  console.log(`HereX API: ${config.herexBaseUrl} as ${config.herexUserEmail}`);
 });

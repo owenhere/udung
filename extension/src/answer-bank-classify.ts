@@ -189,10 +189,20 @@ export function profileTextAnswerFromJob(
   return null;
 }
 
-/** Location (City) loads options from the server after typing — skip GPT option scan. */
+/**
+ * City / “current location” typeaheads (options load after typing).
+ *
+ * Keep this STRICT — never match loose phrases like “matches your location”
+ * (timezone dropdowns). Prefer known input ids + open-menu probing in
+ * `collectGreenhouseFormFieldsAsync` over expanding this heuristic.
+ */
 export function isGreenhouseAsyncLocationLabel(label: string): boolean {
   const key = normalizeQuestionKey(label);
   if (/relocation|relocate|willing to relocate|open for relocation|on-?site|hybrid|remote work|work remotely/i.test(key)) {
+    return false;
+  }
+  // Static UTC/timezone selects often say "matches your location" — not city typeaheads.
+  if (/time\s*zone|timezone|utc\s*offset|\butc[+\-−]?\s*\d/i.test(key)) {
     return false;
   }
   return (
@@ -200,7 +210,8 @@ export function isGreenhouseAsyncLocationLabel(label: string): boolean {
     key === "current location" ||
     key.startsWith("current location") ||
     key.includes("where are you located") ||
-    key.includes("your location") ||
+    key === "your location" ||
+    key.startsWith("your location ") ||
     (key.includes("city") && key.includes("location"))
   );
 }

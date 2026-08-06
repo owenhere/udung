@@ -1,6 +1,6 @@
 import { config } from "./config.js";
 
-export type MindungProfile = {
+export type HerexProfile = {
   _id: string;
   roles?: string[];
   useForJobSave?: boolean;
@@ -13,37 +13,42 @@ export type MindungProfile = {
 };
 
 /** Optional NextAuth cookie from the extension (preferred over runner secret alone). */
-let activeMindungCookie = "";
+let activeHerexCookie = "";
 
-export function setMindungSessionCookie(cookie: string): void {
-  activeMindungCookie = (cookie || "").trim();
+export function setHerexSessionCookie(cookie: string): void {
+  activeHerexCookie = (cookie || "").trim();
 }
 
-export function clearMindungSessionCookie(): void {
-  activeMindungCookie = "";
+export function clearHerexSessionCookie(): void {
+  activeHerexCookie = "";
 }
+
+/** @deprecated Use setHerexSessionCookie */
+export const setMindungSessionCookie = setHerexSessionCookie;
+/** @deprecated Use clearHerexSessionCookie */
+export const clearMindungSessionCookie = clearHerexSessionCookie;
 
 function runnerHeaders(): HeadersInit {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "X-Runner-Secret": config.runnerSecret,
-    "X-Runner-User-Email": config.mindungUserEmail,
+    "X-Runner-User-Email": config.herexUserEmail,
   };
-  if (activeMindungCookie) {
-    headers.Cookie = activeMindungCookie;
+  if (activeHerexCookie) {
+    headers.Cookie = activeHerexCookie;
   }
   return headers;
 }
 
-export async function fetchProfiles(): Promise<MindungProfile[]> {
-  const res = await fetch(`${config.mindungBaseUrl}/api/profiles`, {
+export async function fetchProfiles(): Promise<HerexProfile[]> {
+  const res = await fetch(`${config.herexBaseUrl}/api/profiles`, {
     headers: runnerHeaders(),
   });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`Failed to load profiles (${res.status}): ${text}`);
   }
-  const data = (await res.json()) as MindungProfile[] | { error?: string };
+  const data = (await res.json()) as HerexProfile[] | { error?: string };
   if (!Array.isArray(data)) {
     throw new Error((data as { error?: string }).error || "Invalid profiles response");
   }
@@ -69,7 +74,7 @@ export async function storeJob(params: {
   error?: string;
   savedCount?: number;
 }> {
-  const res = await fetch(`${config.mindungBaseUrl}/api/extension/store`, {
+  const res = await fetch(`${config.herexBaseUrl}/api/extension/store`, {
     method: "POST",
     headers: runnerHeaders(),
     body: JSON.stringify({
@@ -102,7 +107,7 @@ export async function storeJob(params: {
       typeof body.error === "string"
         ? body.error
         : res.status === 401
-          ? "Unauthorized (Mindung auth — restart Next.js after setting JOBRIGHT_RUNNER_SECRET, or stay logged in)"
+          ? "Unauthorized (HereX auth — restart Next.js after setting JOBRIGHT_RUNNER_SECRET, or stay logged in)"
           : undefined,
     savedCount: typeof body.savedCount === "number" ? body.savedCount : undefined,
   };

@@ -14,8 +14,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "herex",
-  description: "herex — JobRight, resume, and auto-bid workflow",
+  title: "HereX",
+  description: "HereX — JobRight, resume, and auto-bid workflow",
 };
 
 export default function RootLayout({

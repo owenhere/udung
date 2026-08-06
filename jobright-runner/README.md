@@ -10,15 +10,15 @@ Opens a **separate Chrome** per Connect, saves cookies to `data/sessions/`, then
    ```
 2. Copy `.env.example` → `.env` and set:
    - same `JOBRIGHT_RUNNER_SECRET`
-   - `MINDUNG_USER_EMAIL` = your Mindung admin email
-   - `MINDUNG_BASE_URL=http://localhost:3000`
+   - `HEREX_USER_EMAIL` = your HereX admin email
+   - `HEREX_BASE_URL=http://localhost:3000`
 3. Install and start:
    ```bash
    cd jobright-runner
    npm install
    npm start
    ```
-4. Dashboard: http://localhost:3847 (API). Prefer **herex → JobRight save**.
+4. Dashboard: http://localhost:3847 (API). Prefer **HereX → JobRight save**.
 
 ## Daily use
 

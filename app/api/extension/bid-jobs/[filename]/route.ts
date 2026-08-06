@@ -18,7 +18,7 @@ export async function POST(
     const status = typeof body.status === "string" ? body.status.trim() : "";
     const error = typeof body.error === "string" ? body.error.trim() : undefined;
 
-    const allowed = ["pending", "in_progress", "filled", "submitted", "skipped", "failed"];
+    const allowed = ["pending", "submitted", "failed"];
     if (!runFolder || !allowed.includes(status)) {
       return NextResponse.json({ success: false, error: "Invalid parameters" }, { status: 400 });
     }
@@ -26,7 +26,7 @@ export async function POST(
     await updateBidJobStatus(
       runFolder,
       filename,
-      status as "pending" | "in_progress" | "filled" | "submitted" | "skipped" | "failed",
+      status as "pending" | "submitted" | "failed",
       error
     );
 

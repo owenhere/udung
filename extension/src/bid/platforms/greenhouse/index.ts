@@ -402,15 +402,40 @@ function isGreenhouseResumeField(field: BidFormField): boolean {
   return /resume|cv/.test(inputName);
 }
 
-/** Options load from the server only after typing (location, school). */
-function isGreenhouseAsyncTypeaheadSelect(field: BidFormField): boolean {
-  if (!field.customSelect) return false;
-  const inputId = field.input?.id || "";
+/**
+ * Greenhouse React-Select fields that only load options after the user types
+ * (city location, school). NOT the same as a static dropdown (timezone, Yes/No,
+ * country lists) — those show a full option list on open without typing.
+ *
+ * Detection order (do not invert):
+ * 1. Already have a fixed option list (remix JSON or prior menu probe) → dropdown
+ * 2. Known async input ids → typeahead
+ * 3. Strict label hints (school / city location) → typeahead
+ *
+ * Scan path also probes the open menu when remix has no values — see
+ * `collectGreenhouseFormFieldsAsync`. Never skip that probe based only on a
+ * loose label substring.
+ */
+function isKnownGreenhouseAsyncTypeaheadId(inputId: string): boolean {
+  if (!inputId) return false;
   if (inputId === "candidate-location") return true;
   if (/^school(--\d+|-\d+)?$/i.test(inputId)) return true;
-  if (isGreenhouseAsyncLocationLabel(field.label)) return true;
+  return false;
+}
+
+function isGreenhouseAsyncTypeaheadSelect(field: BidFormField): boolean {
+  if (!field.customSelect) return false;
+  // Fixed option list ⇒ static dropdown (timezone, Yes/No, country, etc.)
+  if (field.options?.length) return false;
+  const remixOptions = greenhouseRemixOptionsForField(field);
+  if (remixOptions?.length) return false;
+
+  const inputId = field.input?.id || "";
+  if (isKnownGreenhouseAsyncTypeaheadId(inputId)) return true;
+
   const key = normalizeText(field.label);
-  return key === "school";
+  if (key === "school") return true;
+  return isGreenhouseAsyncLocationLabel(field.label);
 }
 
 function isGreenhouseMonthSelectField(field: BidFormField): boolean {
@@ -2992,19 +3017,30 @@ export async function collectGreenhouseFormFieldsAsync(options?: {
       continue;
     }
     field.element = selectContainer;
-    if (isGreenhouseAsyncTypeaheadSelect(field)) {
-      field.options = undefined;
-      continue;
-    }
-    if (isGreenhouseMonthSelectField(field)) {
-      field.options = field.options?.length ? field.options : greenhouseMonthOptions();
-      continue;
-    }
+
+    // 1) Remix / loader JSON already lists choices → static dropdown
     const remixOptions = sanitizeGreenhouseFieldOptions(field, greenhouseRemixOptionsForField(field));
     if (remixOptions?.length) {
       field.options = remixOptions;
       continue;
     }
+
+    // 2) Known autofill ids (city location, school) — options only after typing
+    const inputId = field.input?.id || "";
+    if (isKnownGreenhouseAsyncTypeaheadId(inputId)) {
+      field.options = undefined;
+      continue;
+    }
+
+    if (isGreenhouseMonthSelectField(field)) {
+      field.options = field.options?.length ? field.options : greenhouseMonthOptions();
+      continue;
+    }
+
+    // 3) Probe: open menu without typing.
+    //    Options appear → static dropdown (timezone, Yes/No, custom lists).
+    //    Empty menu + location/school label → async typeahead.
+    //    Do NOT skip this probe based only on a loose label match.
     await scrollGreenhouseSelectIntoView(selectContainer);
     const clickedOptions = sanitizeGreenhouseFieldOptions(
       field,
@@ -3012,6 +3048,8 @@ export async function collectGreenhouseFormFieldsAsync(options?: {
     );
     if (clickedOptions?.length) {
       field.options = clickedOptions;
+    } else if (isGreenhouseAsyncLocationLabel(field.label) || normalizeText(field.label) === "school") {
+      field.options = undefined;
     } else {
       const standard = greenhouseStandardEeocOptionsForField(field);
       if (standard?.length) field.options = standard;
@@ -3170,12 +3208,16 @@ function isCurrentLocationLabel(label: string): boolean {
   if (/relocation|relocate|willing to relocate|open for relocation|on-?site|hybrid|remote work|work remotely/i.test(key)) {
     return false;
   }
+  if (/time\s*zone|timezone|utc\s*offset|\butc[+\-−]?\s*\d/i.test(key)) {
+    return false;
+  }
   return (
     key === "location" ||
     key === "current location" ||
     key.startsWith("current location") ||
     key.includes("where are you located") ||
-    key.includes("your location") ||
+    key === "your location" ||
+    key.startsWith("your location ") ||
     (key.includes("city") && !key.includes("capacity"))
   );
 }

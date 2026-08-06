@@ -809,12 +809,14 @@ function ripplingFieldIsLocation(block: HTMLElement, label: string): boolean {
   if (ripplingPlaceIdInput(block)) return true;
   if (ripplingIsNumberedQuestionLabel(label)) return false;
   const key = normalizeText(label);
+  if (/time\s*zone|timezone|utc\s*offset|\butc[+\-−]?\s*\d/i.test(key)) return false;
   return (
     key === "location" ||
     key.startsWith("location ") ||
     key.includes("location city") ||
     key.includes("city only") ||
-    key.includes("your location") ||
+    key === "your location" ||
+    key.startsWith("your location ") ||
     key.includes("where are you located") ||
     key.includes("current location")
   );

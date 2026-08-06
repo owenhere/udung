@@ -65,7 +65,8 @@ export interface BidJobRecord {
   summary: string;
   platform: BidPlatform;
   pdfFilename: string | null;
-  bidStatus: "pending" | "in_progress" | "filled" | "submitted" | "skipped" | "failed";
+  /** Queue = pending only. Terminal: submitted (success) or failed (needs manual / did not submit). */
+  bidStatus: "pending" | "submitted" | "failed";
   bidError?: string;
 }
 
@@ -379,11 +380,22 @@ export async function loadBidJobs(options?: {
     const link = typeof job.link === "string" ? job.link.trim() : "";
     if (!link || isLinkedInJobLink(link)) continue;
 
-    const bidStatus =
-      typeof job._bidStatus === "string"
-        ? (job._bidStatus as BidJobRecord["bidStatus"])
-        : "pending";
-    if (skipSubmitted && (bidStatus === "submitted" || bidStatus === "skipped")) continue;
+    const rawStatus = typeof job._bidStatus === "string" ? job._bidStatus.trim() : "";
+    let bidStatus: BidJobRecord["bidStatus"] = "pending";
+    if (rawStatus === "submitted") {
+      bidStatus = "submitted";
+    } else if (
+      rawStatus === "failed" ||
+      rawStatus === "filled" ||
+      rawStatus === "skipped"
+    ) {
+      // Legacy filled/skipped count as failed — leave the apply queue.
+      bidStatus = "failed";
+    }
+    // Pending only. Submitted + failed are excluded so Apply-all does not loop one job forever.
+    if (skipSubmitted && (bidStatus === "submitted" || bidStatus === "failed")) {
+      continue;
+    }
 
     let profileInfo = readProfileInfo(job.profile);
     if (!profileInfo?.email) continue;
@@ -431,6 +443,9 @@ export async function updateBidJobStatus(
   status: BidJobRecord["bidStatus"],
   error?: string
 ): Promise<void> {
+  if (status !== "pending" && status !== "submitted" && status !== "failed") {
+    throw new Error(`Invalid bid status: ${status}`);
+  }
   const filePath = getBidJobJsonPath(runFolder, filename);
   const raw = await fs.readFile(filePath, "utf8");
   const job = JSON.parse(raw) as Record<string, unknown>;
