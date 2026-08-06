@@ -1397,6 +1397,15 @@ async function submitPromptAndGetCode(
   let lastSeenLen = -1;
   let stableTicks = 0;
 
+  /** ChatGPT often reuses the same turn; new reply can be shorter than the previous one. */
+  const isNewReplyText = (text: string): boolean => {
+    if (!text || text === baselineText) return false;
+    if (Math.abs(text.length - baselineLen) >= 30) return true;
+    if (text.slice(0, 160) !== baselineText.slice(0, 160)) return true;
+    if (text.slice(-160) !== baselineText.slice(-160)) return true;
+    return false;
+  };
+
   const replyStarted = (): boolean => {
     if (isGenerating()) {
       return true;
@@ -1408,8 +1417,7 @@ async function submitPromptAndGetCode(
     ) {
       return true;
     }
-    const now = getLastAssistantRawText();
-    return now.length > baselineLen + 40 && now !== baselineText;
+    return isNewReplyText(getLastAssistantRawText());
   };
 
   const replyFinished = (): boolean => {
@@ -1419,7 +1427,7 @@ async function submitPromptAndGetCode(
       countAssistantTurns() > turnsBeforeSend ||
       document.querySelectorAll('[data-message-author-role="assistant"]').length >
         assistantNodesBefore;
-    const grew = text.length > baselineLen + 20 && text !== baselineText;
+    const changed = isNewReplyText(text);
     const hasActions = turnHasFinishedActions(last);
     const stop = hasVisibleStopButton();
     const streaming = turnIsStreaming(last);
@@ -1437,8 +1445,8 @@ async function submitPromptAndGetCode(
       return false;
     }
 
-    // Must be a new/changed reply — ignore previous turn's copy/thumbs row.
-    if (!newTurn && !grew) {
+    // Must see a new turn OR different reply text (may be shorter than previous).
+    if (!newTurn && !changed) {
       const now = Date.now();
       if (now - lastDiagEmit > 1500) {
         lastDiagEmit = now;
@@ -1455,10 +1463,10 @@ async function submitPromptAndGetCode(
       lastSeenLen = text.length;
     }
 
-    // Ground truth: finished action row on the new turn.
+    // Ground truth: finished action row on the new/changed turn.
     if (hasActions) return true;
 
-    // Fallback: streaming/Stop ended and text stopped growing.
+    // Fallback: streaming/Stop ended and text stopped changing.
     if (
       hasMeaningfulAssistantResponse(text) &&
       !stop &&
