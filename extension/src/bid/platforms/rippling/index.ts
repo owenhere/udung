@@ -1194,7 +1194,8 @@ function collectRipplingFormFieldsFromDom(): BidFormField[] {
 }
 
 export function filterRipplingScanFields(fields: BidFormField[]): BidFormField[] {
-  return filterGptScanFields(fields);
+  // Rippling EEO / pronouns / LinkedIn / cover letter are usually optional — GPT only for required.
+  return filterGptScanFields(fields).filter((field) => field.required === true);
 }
 
 type RipplingApiQuestion = {
@@ -1443,7 +1444,8 @@ function collectRipplingSmsField(): BidFormField | null {
     key: "rippling-sms_opt_in",
     label,
     type: "radio",
-    required: true,
+    // Not GPT-scanned unless the form marks it required; fill still forces No via fillRipplingSmsConsentNo.
+    required: ripplingFieldRequiredFromBlock(fieldEl) || ripplingCustomQuestionRequired(fieldEl),
     element: fieldEl,
     input: radios[0] as unknown as HTMLInputElement,
     groupInputs: radios as unknown as HTMLInputElement[],

@@ -3,7 +3,7 @@
  * JobRight save uses the local Puppeteer runner (parallel BrowserContexts per profile).
  */
 
-import { getMindungSessionCookieHeader } from "./api";
+import { getHerexSessionCookieHeader } from "./api";
 import { isBidBatchRunning, runBidBatch, stopBidBatch } from "./background-bid";
 import {
   getResumeStatus,
@@ -97,7 +97,7 @@ export async function refreshJobRightStatusFromRunner(): Promise<JrRunState> {
 
 export async function stopJobRightRun(): Promise<void> {
   jrRun.stopRequested = true;
-  (globalThis as { __udungBulkStop?: boolean }).__udungBulkStop = true;
+  (globalThis as { __herexBulkStop?: boolean }).__herexBulkStop = true;
   try {
     await runnerFetch("/api/run/stop", { method: "POST", body: "{}" });
   } catch {
@@ -122,16 +122,16 @@ export function noteBidProgress(progress: Record<string, unknown>): void {
 export async function startJobRightRun(jobs: JrJob[]): Promise<void> {
   if (!jobs.length) throw new Error("Select at least one profile");
 
-  const mindungCookie = await getMindungSessionCookieHeader();
-  if (!mindungCookie) {
+  const herexCookie = await getHerexSessionCookieHeader();
+  if (!herexCookie) {
     throw new Error(
-      "Not logged into Mindung in this browser. Open http://localhost:3000 and sign in, then Start again."
+      "Not logged into HereX in this browser. Open http://localhost:3000 and sign in, then Start again."
     );
   }
 
   await runnerFetch("/api/run/start", {
     method: "POST",
-    body: JSON.stringify({ jobs, mindungCookie }),
+    body: JSON.stringify({ jobs, herexCookie }),
   });
 
   jrRun = {

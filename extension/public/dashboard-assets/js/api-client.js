@@ -3,7 +3,7 @@ const DEFAULT_BASE = "http://localhost:3000";
 
 let cachedBase = null;
 
-export async function getMindungBaseUrl() {
+export async function getHerexBaseUrl() {
   if (cachedBase) return cachedBase;
   try {
     const stored = await chrome.storage.local.get(BASE_URL_KEY);
@@ -14,14 +14,19 @@ export async function getMindungBaseUrl() {
   return cachedBase;
 }
 
-export async function setMindungBaseUrl(url) {
+export async function setHerexBaseUrl(url) {
   cachedBase = String(url || DEFAULT_BASE).replace(/\/$/, "");
   await chrome.storage.local.set({ [BASE_URL_KEY]: cachedBase });
   return cachedBase;
 }
 
+/** @deprecated Use getHerexBaseUrl */
+export const getMindungBaseUrl = getHerexBaseUrl;
+/** @deprecated Use setHerexBaseUrl */
+export const setMindungBaseUrl = setHerexBaseUrl;
+
 async function getSessionCookie() {
-  const baseUrl = await getMindungBaseUrl();
+  const baseUrl = await getHerexBaseUrl();
   const origin = new URL(baseUrl).origin;
   const cookies = await chrome.cookies.getAll({ url: origin });
   const sessionCookie = cookies.find(
@@ -32,9 +37,9 @@ async function getSessionCookie() {
   return sessionCookie ? `${sessionCookie.name}=${sessionCookie.value}` : "";
 }
 
-/** Call Mindung (Next.js) APIs with the user's session cookie. */
-export async function mindungApi(path, opts = {}) {
-  const base = await getMindungBaseUrl();
+/** Call HereX (Next.js) APIs with the user's session cookie. */
+export async function herexApi(path, opts = {}) {
+  const base = await getHerexBaseUrl();
   const url = path.startsWith("http") ? path : `${base}${path.startsWith("/") ? path : `/${path}`}`;
   const cookie = await getSessionCookie();
   const headers = new Headers(opts.headers || {});
@@ -48,7 +53,7 @@ export async function mindungApi(path, opts = {}) {
     res = await fetch(url, { ...opts, headers, credentials: "include" });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`Cannot reach herex at ${base}. Start the Next.js app. (${msg})`);
+    throw new Error(`Cannot reach HereX at ${base}. Start the Next.js app. (${msg})`);
   }
 
   const data = await res.json().catch(() => ({}));
@@ -58,9 +63,12 @@ export async function mindungApi(path, opts = {}) {
   return data;
 }
 
-/** @deprecated Use mindungApi — kept so older imports keep working during cutover. */
+/** @deprecated Use herexApi */
+export const mindungApi = herexApi;
+
+/** @deprecated Use herexApi — kept so older imports keep working during cutover. */
 export async function api(path, opts = {}) {
-  return mindungApi(path, opts);
+  return herexApi(path, opts);
 }
 
 /** Call the extension service worker. */

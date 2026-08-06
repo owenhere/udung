@@ -1439,7 +1439,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 function leverLog(...args: unknown[]): void {
-  console.log("[Udung Lever]", ...args);
+  console.log("[HereX Lever]", ...args);
 }
 
 function leverPersonalInfoCardId(inputName?: string | null): string | null {

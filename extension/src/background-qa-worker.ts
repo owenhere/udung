@@ -161,7 +161,7 @@ export async function runQaWorkerLoop(options: {
             ? (ctx!.questionLabels as string[])
             : undefined;
           const batchAnswers = parseBatchQaJsonResponse(raw, { questionLabels });
-          console.log("[Udung Worker] GPT batch response", {
+          console.log("[HereX Worker] GPT batch response", {
             jobId: job.id,
             company: (ctx?.company as string) || "",
             questionCount: questionLabels?.length ?? 0,

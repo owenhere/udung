@@ -124,7 +124,7 @@ async function sendToFrame(
 
 /**
  * Drive ChatGPT via the content script inside the iframe (no chrome.debugger).
- * Keep the herex dashboard Resume tab focused while workers run.
+ * Keep the HereX dashboard Resume tab focused while workers run.
  */
 export async function sendTabMessage<T extends Record<string, unknown>>(
   tabId: number,

@@ -54,7 +54,7 @@ export function ChatGptFramesApp() {
     <div className="layout">
       <div className="main">
         <header className="header">
-          <h1>herex — ChatGPT</h1>
+          <h1>HereX — ChatGPT</h1>
           <p>Each Listen / worker uses a frame. Keep this page open in the background.</p>
         </header>
         <div className="frames">

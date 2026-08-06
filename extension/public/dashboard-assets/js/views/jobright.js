@@ -1,4 +1,4 @@
-import { mindungApi, bg, escapeHtml, showFlash } from "../api-client.js";
+import { herexApi, bg, escapeHtml, showFlash } from "../api-client.js";
 import { createStatusPoll } from "../components/status-poll.js";
 import { jobRightProgressHtml } from "../components/progress-card.js";
 
@@ -17,7 +17,7 @@ export function mount(root) {
   root.innerHTML = `
     <h1>JobRight save</h1>
     <p class="sub">
-      Each Mindung profile uses its <strong>own JobRight account</strong> in a
+      Each HereX profile uses its <strong>own JobRight account</strong> in a
       <strong>separate Chrome window</strong> (Puppeteer runner).
       Connect → log in → Save session, then Start selected runs
       <strong>in parallel</strong> (one browser context per account).
@@ -41,7 +41,7 @@ export function mount(root) {
     <p class="hint">
       Requires <code>jobright-runner</code> on <code>http://localhost:3847</code>
       (<code>cd jobright-runner && npm start</code>).
-      Profiles load from Mindung (you must be logged in at localhost:3000).
+      Profiles load from HereX (you must be logged in at localhost:3000).
       Connect opens a new Chrome — not your extension browser tab.
     </p>
   `;
@@ -69,8 +69,8 @@ export function mount(root) {
     if (!el) return;
     if (state.runnerOk === true) {
       el.textContent = state.runnerAuthOk
-        ? "Runner: online · Mindung auth OK"
-        : "Runner: online · Mindung auth FAIL (check jobright-runner/.env email+secret)";
+        ? "Runner: online · HereX auth OK"
+        : "Runner: online · HereX auth FAIL (check jobright-runner/.env email+secret)";
     } else if (state.runnerOk === false) {
       el.textContent = "Runner: offline — npm start in jobright-runner";
     } else {
@@ -151,14 +151,14 @@ export function mount(root) {
     const health = await bg("jobRightRunnerHealth").catch((e) => ({
       ok: false,
       error: e.message,
-      mindungAuthOk: false,
+      herexAuthOk: false,
     }));
     state.runnerOk = health.ok === true;
-    state.runnerAuthOk = health.mindungAuthOk === true;
+    state.runnerAuthOk = health.herexAuthOk === true;
     renderHealth();
 
-    // Profiles from Mindung (browser NextAuth cookie) — not via runner secret.
-    const data = await mindungApi("/api/profiles");
+    // Profiles from HereX (browser NextAuth cookie) — not via runner secret.
+    const data = await herexApi("/api/profiles");
     if (!alive) return;
     const list = Array.isArray(data) ? data : data.profiles || [];
     await loadSessions();
@@ -175,11 +175,11 @@ export function mount(root) {
 
     if (!health.ok) {
       showFlash("err", health.error || "JobRight runner offline (Connect/Start need it)");
-    } else if (!health.mindungAuthOk) {
+    } else if (!health.herexAuthOk) {
       showFlash(
         "err",
-        health.mindungAuthError ||
-          "Runner cannot auth to Mindung — set MINDUNG_USER_EMAIL to your admin login in jobright-runner/.env (same JOBRIGHT_RUNNER_SECRET as Next.js)"
+        health.herexAuthError ||
+          "Runner cannot auth to HereX — set HEREX_USER_EMAIL to your admin login in jobright-runner/.env (same JOBRIGHT_RUNNER_SECRET as Next.js)"
       );
     }
   }

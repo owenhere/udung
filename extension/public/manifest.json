@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "herex",
+  "name": "HereX",
   "version": "1.3.0",
-  "description": "herex — JobRight, resume, and auto-bid workflow",
+  "description": "HereX — JobRight, resume, and auto-bid workflow",
   "permissions": [
     "storage",
     "cookies",
@@ -30,7 +30,7 @@
   },
   "options_page": "options.html",
   "action": {
-    "default_title": "Open herex"
+    "default_title": "Open HereX"
   },
   "background": {
     "service_worker": "background.js"

@@ -52,20 +52,30 @@ export async function runnerFetch<T = Record<string, unknown>>(
 export async function runnerHealth(): Promise<{
   ok: boolean;
   error?: string;
+  herexAuthOk?: boolean;
+  herexAuthError?: string;
+  /** @deprecated Use herexAuthOk */
   mindungAuthOk?: boolean;
+  /** @deprecated Use herexAuthError */
   mindungAuthError?: string;
 }> {
   try {
     const data = await runnerFetch<{
       ok?: boolean;
+      herexAuthOk?: boolean;
+      herexAuthError?: string;
       mindungAuthOk?: boolean;
       mindungAuthError?: string;
       userEmail?: string;
     }>("/api/health");
+    const herexAuthOk = data.herexAuthOk === true || data.mindungAuthOk === true;
+    const herexAuthError = data.herexAuthError || data.mindungAuthError;
     return {
       ok: true,
-      mindungAuthOk: data.mindungAuthOk === true,
-      mindungAuthError: data.mindungAuthError,
+      herexAuthOk,
+      herexAuthError,
+      mindungAuthOk: herexAuthOk,
+      mindungAuthError: herexAuthError,
     };
   } catch (err) {
     return {

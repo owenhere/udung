@@ -45,10 +45,13 @@ async function getSessionCookie(): Promise<string> {
   return sessionCookie ? `${sessionCookie.name}=${sessionCookie.value}` : "";
 }
 
-/** Mindung NextAuth cookie string for the local JobRight runner to call store APIs. */
-export async function getMindungSessionCookieHeader(): Promise<string> {
+/** HereX NextAuth cookie string for the local JobRight runner to call store APIs. */
+export async function getHerexSessionCookieHeader(): Promise<string> {
   return getSessionCookie();
 }
+
+/** @deprecated Use getHerexSessionCookieHeader */
+export const getMindungSessionCookieHeader = getHerexSessionCookieHeader;
 
 export async function fetchWithAuth(
   path: string,

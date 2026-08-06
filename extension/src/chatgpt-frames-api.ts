@@ -215,7 +215,7 @@ export async function resolveChatGptFrameId(
   const frames = await listChatGptFrames(tabId);
   if (frames.length === 0) {
     throw new Error(
-      "No chatgpt.com iframes found. Open herex dashboard → Resume, wait until both sessions show ready, and log in."
+      "No chatgpt.com iframes found. Open HereX dashboard → Resume, wait until both sessions show ready, and log in."
     );
   }
 

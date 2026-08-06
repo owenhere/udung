@@ -71,7 +71,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 function logWorkablePhone(step: string, data?: Record<string, unknown>): void {
-  console.log("[Udung Workable Phone]", step, data ?? "");
+  console.log("[HereX Workable Phone]", step, data ?? "");
 }
 
 function normalizeText(value: string): string {
@@ -1048,7 +1048,7 @@ function normalizeWorkableRequiredFields(
 
 export function filterWorkableScanFields(fields: BidFormField[]): BidFormField[] {
   const filtered = filterGptScanFields(fields).filter((field) => !isWorkablePhotoField(field));
-  console.log("[Udung Workable] scan filter", {
+  console.log("[HereX Workable] scan filter", {
     inputCount: fields.length,
     outputCount: filtered.length,
     phoneIncluded: filtered.some(isWorkablePhoneField),
@@ -1212,7 +1212,7 @@ function collectWorkableFieldsForFill(scanFields: WorkableScanSnapshot[]): BidFo
   const merged = Array.from(byKey.values());
   normalizeWorkableRequiredFields(merged);
   enrichWorkableChoiceFields(merged);
-  console.log("[Udung Workable] fill from snapshot", {
+  console.log("[HereX Workable] fill from snapshot", {
     snapshotCount: scanFields.length,
     domCount: domFields.length,
     mergedCount: byKey.size,

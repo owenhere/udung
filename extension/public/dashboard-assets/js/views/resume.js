@@ -1,4 +1,4 @@
-import { mindungApi, bg, escapeHtml, showFlash } from "../api-client.js";
+import { herexApi, bg, escapeHtml, showFlash } from "../api-client.js";
 import { createStatusPoll } from "../components/status-poll.js";
 import { simpleProgressCard } from "../components/progress-card.js";
 
@@ -147,7 +147,7 @@ export function mount(root) {
   }
 
   async function loadPrompts() {
-    const list = await mindungApi("/api/extension/prompts");
+    const list = await herexApi("/api/extension/prompts");
     if (!alive) return;
     prompts = Array.isArray(list) ? list : [];
     renderPromptOptions();

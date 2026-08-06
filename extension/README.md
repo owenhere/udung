@@ -1,4 +1,4 @@
-# herex Chrome Extension
+# HereX Chrome Extension
 
 Workflow dashboard + side panel for JobRight save, ChatGPT resume generate/update, and auto-bid.
 

@@ -1,4 +1,4 @@
-import { mindungApi, bg, escapeHtml, showFlash, chatGptFramesReady, getMindungBaseUrl } from "./api-client.js";
+import { herexApi, bg, escapeHtml, showFlash, chatGptFramesReady, getHerexBaseUrl } from "./api-client.js";
 import { mount as mountJobRight } from "./views/jobright.js";
 import { mount as mountResume } from "./views/resume.js";
 import { mount as mountSettings } from "./views/settings.js";
@@ -117,13 +117,13 @@ function render() {
 async function loadHealth() {
   const el = document.getElementById("health");
   try {
-    const base = await getMindungBaseUrl();
-    await mindungApi("/api/profiles");
+    const base = await getHerexBaseUrl();
+    await herexApi("/api/profiles");
     el.className = "health ok";
-    el.textContent = `herex OK · ${base}`;
+    el.textContent = `HereX OK · ${base}`;
   } catch (e) {
     el.className = "health bad";
-    el.textContent = e.message || "herex unreachable — log in at the app URL";
+    el.textContent = e.message || "HereX unreachable — log in at the app URL";
   }
 }
 

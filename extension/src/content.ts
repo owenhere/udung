@@ -115,8 +115,8 @@ type ContentResponse =
     }
   | { ok: false; error: string };
 
-const HIGHLIGHT_CLASS_NEGATIVE = "mindung-highlight-negative";
-const HIGHLIGHT_CLASS_POSITIVE = "mindung-highlight-positive";
+const HIGHLIGHT_CLASS_NEGATIVE = "herex-highlight-negative";
+const HIGHLIGHT_CLASS_POSITIVE = "herex-highlight-positive";
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -730,13 +730,13 @@ async function setProseMirrorValue(el: HTMLElement, prompt: string): Promise<boo
     if (composerHasPromptText(promptVerifyLength(prompt))) {
       return true;
     }
-    console.warn("[Udung] setProseMirrorValue: insertText failed", {
+    console.warn("[HereX] setProseMirrorValue: insertText failed", {
       promptLen: prompt.length,
       composerLen: getComposerPromptText().length,
     });
     return false;
   } catch (err) {
-    console.warn("[Udung] setProseMirrorValue error", err);
+    console.warn("[HereX] setProseMirrorValue error", err);
     return false;
   }
 }
@@ -744,7 +744,7 @@ async function setProseMirrorValue(el: HTMLElement, prompt: string): Promise<boo
 async function setPromptValue(prompt: string): Promise<boolean> {
   const inputEl = getPromptInput();
   if (!inputEl) {
-    console.warn("[Udung] setPromptValue: prompt input not found");
+    console.warn("[HereX] setPromptValue: prompt input not found");
     return false;
   }
 
@@ -1512,9 +1512,9 @@ async function submitPromptAndGetCode(
 }
 
 function registerMessageListener(): void {
-  const scope = globalThis as typeof globalThis & { __mindungContentListener?: boolean };
-  if (scope.__mindungContentListener) return;
-  scope.__mindungContentListener = true;
+  const scope = globalThis as typeof globalThis & { __herexContentListener?: boolean };
+  if (scope.__herexContentListener) return;
+  scope.__herexContentListener = true;
 
   chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse: (response: ContentResponse) => void) => {
   (async () => {
@@ -1658,7 +1658,7 @@ function registerMessageListener(): void {
             remix && loaderIds.length === 0
               ? "loader JSON not in DOM (normal after React hydration — using DOM scan)"
               : undefined;
-          console.log("[Udung] scanBidForm greenhouse", {
+          console.log("[HereX] scanBidForm greenhouse", {
             remix,
             url: location.href,
             scannedTotal: scanned.length,
@@ -1705,7 +1705,7 @@ function registerMessageListener(): void {
       try {
         const remixOnPage =
           msg.platform === "greenhouse" && isGreenhouseRemixEmbedForm();
-        console.log("[Udung] fillBidForm received", {
+        console.log("[HereX] fillBidForm received", {
           platform: msg.platform,
           fillMode: msg.fillMode ?? "all",
           url: location.href,
@@ -1988,4 +1988,4 @@ function registerMessageListener(): void {
 }
 
 registerMessageListener();
-console.log("[Udung] content script ready", location.href);
+console.log("[HereX] content script ready", location.href);

@@ -44,12 +44,12 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: "openSidePanel",
-      title: "Open herex side panel",
+      title: "Open HereX side panel",
       contexts: ["all"],
     });
     chrome.contextMenus.create({
       id: "openWorkflowDashboard",
-      title: "Open herex dashboard",
+      title: "Open HereX dashboard",
       contexts: ["all"],
     });
   });
@@ -221,8 +221,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       sendResponse({
         ok: h.ok,
         error: h.error,
-        mindungAuthOk: h.mindungAuthOk,
-        mindungAuthError: h.mindungAuthError,
+        herexAuthOk: h.herexAuthOk,
+        herexAuthError: h.herexAuthError,
+        mindungAuthOk: h.herexAuthOk ?? h.mindungAuthOk,
+        mindungAuthError: h.herexAuthError ?? h.mindungAuthError,
       })
     );
     return true;
@@ -674,7 +676,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         };
 
         while (successCount < targetSaves && processed < MAX_PROCESSED_ATTEMPTS) {
-          if ((globalThis as { __udungBulkStop?: boolean }).__udungBulkStop) {
+          if ((globalThis as { __herexBulkStop?: boolean }).__herexBulkStop) {
             stopReason = "stopped";
             break;
           }

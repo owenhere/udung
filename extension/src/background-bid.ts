@@ -505,7 +505,7 @@ function logGreenhouseGptPipeline<
   T extends { key: string; label: string; required?: boolean; options?: string[] }
 >(stage: string, fields: T[], extra?: Record<string, unknown>): void {
   const custom = greenhouseCustomScanFields(fields);
-  console.log(`[Udung BG] greenhouse GPT pipeline — ${stage}`, {
+  console.log(`[HereX BG] greenhouse GPT pipeline — ${stage}`, {
     totalFields: fields.length,
     customQuestionCount: custom.length,
     customQuestions: custom.map((field) => ({
@@ -710,7 +710,7 @@ async function resolveBatchQuestionAnswers(
     const customExcluded = excluded.filter((entry) =>
       isGreenhouseCustomQuestionKey(entry.field.key.replace(/^gh-/, ""))
     );
-    console.log("[Udung BG] greenhouse GPT pipeline — pending filter", {
+    console.log("[HereX BG] greenhouse GPT pipeline — pending filter", {
       uniqueFieldCount: uniqueFields.length,
       filteredPendingCount: filteredPending.length,
       customPendingCount: greenhouseCustomScanFields(filteredPending).length,
@@ -773,7 +773,7 @@ async function resolveBatchQuestionAnswers(
   }
 
   if (pending.length === 0 || !useChatGpt) {
-    console.log("[Udung BG] resolveBatchQuestionAnswers early return", {
+    console.log("[HereX BG] resolveBatchQuestionAnswers early return", {
       useChatGpt,
       pendingCount: pending.length,
       answerKeyCount: Object.keys(answers).length,
@@ -860,7 +860,7 @@ async function resolveBatchQuestionAnswers(
       },
     });
 
-    console.log("[Udung BG] waiting for GPT QA job", {
+    console.log("[HereX BG] waiting for GPT QA job", {
       qaJobId: qaJob.id,
       chunkIndex: chunkIndex + 1,
       chunkTotal,
@@ -884,7 +884,7 @@ async function resolveBatchQuestionAnswers(
       Object.keys(chunkAnswers).filter((k) => k.startsWith("cards[") || k === "name" || k === "email" || k === "phone")
     );
 
-    console.log("[Udung BG] GPT raw response from QA job", {
+    console.log("[HereX BG] GPT raw response from QA job", {
       qaJobId: qaJob.id,
       chunkIndex: chunkIndex + 1,
       chunkTotal,
@@ -905,7 +905,7 @@ async function resolveBatchQuestionAnswers(
     });
 
     if (parsedIds.size < Math.min(chunk.length, 3)) {
-      console.warn("[Udung BG] GPT batch chunk under-filled", {
+      console.warn("[HereX BG] GPT batch chunk under-filled", {
         chunkIndex: chunkIndex + 1,
         expected: chunk.length,
         parsed: parsedIds.size,
@@ -934,7 +934,7 @@ async function resolveBatchQuestionAnswers(
       profileInfo: job.profileInfo,
       profileRecord: job.profile,
     });
-    console.log("[Udung BG] lever template card answers applied", {
+    console.log("[HereX BG] lever template card answers applied", {
       templateCardCount: Object.keys(opts.cardTemplates).length,
       mappedCount: Object.keys(templateMap).length,
       street: templateMap["cards[2ff575bd-e7c8-4226-b10c-3ee208d63806][field2]"]?.slice(0, 80) || "",
@@ -1057,7 +1057,7 @@ async function resolveBatchQuestionAnswers(
       if (ans) storeLeverFieldAnswer(answers, field, ans);
     }
     const personalLabels = ["Street", "City", "State", "Zip Code", "Country"];
-    console.log("[Udung BG] lever personal info answer keys after map", {
+    console.log("[HereX BG] lever personal info answer keys after map", {
       personalFields: uniqueFields
         .filter((f) => personalLabels.includes(f.label) && f.inputName?.startsWith("cards["))
         .map((f) => ({
@@ -1087,7 +1087,7 @@ async function resolveBatchQuestionAnswers(
     fromBatch: findAnswerForInputName(batchAnswers, gptAnswerKey(field))?.slice(0, 80),
   }));
 
-  console.log("[Udung BG] GPT answers mapped", {
+  console.log("[HereX BG] GPT answers mapped", {
     batchKeyCount: Object.keys(batchAnswers).length,
     answerKeyCount: Object.keys(answers).length,
     pendingCount: pending.length,
@@ -1349,13 +1349,13 @@ async function removeJobFilesAfterSubmit(
   onStatus?.("Submit succeeded — removing job JSON + PDF…");
   try {
     const result = await deleteBidJobApi(job.runFolder, job.filename, job.pdfFilename);
-    console.log("[Udung BG] deleted submitted job files", {
+    console.log("[HereX BG] deleted submitted job files", {
       filename: job.filename,
       pdfFilename: job.pdfFilename,
       ...result,
     });
   } catch (err) {
-    console.warn("[Udung BG] delete after submit failed; marking submitted instead", err);
+    console.warn("[HereX BG] delete after submit failed; marking submitted instead", err);
     await updateBidJobStatusApi(job.runFolder, job.filename, "submitted").catch(() => {});
   }
 }
@@ -1575,7 +1575,7 @@ async function applySingleJob(
                 : mergeScanFields(scanRes.fields ?? [], rescan.fields),
             cardTemplates: pickRicherCardTemplates(scanRes.cardTemplates, rescan.cardTemplates),
           };
-          console.log("[Udung BG] lever rescan after resume", {
+          console.log("[HereX BG] lever rescan after resume", {
             beforeCardFields: before,
             afterCardFields: after,
             totalFields: scanRes.fields?.length ?? 0,
@@ -1596,7 +1596,7 @@ async function applySingleJob(
             fields: mergeScanFields(scanRes.fields ?? [], rescan.fields),
             greenhouseRemixEmbed: true,
           };
-          console.log("[Udung BG] greenhouse rescan after profile", {
+          console.log("[HereX BG] greenhouse rescan after profile", {
             beforeFieldCount: before,
             afterFieldCount: scanRes.fields?.length ?? 0,
             addedRace: scanRes.fields?.some((f) => f.key === "gh-race") ?? false,
@@ -1646,7 +1646,7 @@ async function applySingleJob(
       shouldResolveField(field, job.platform, options.useChatGpt, { greenhouseRemixEmbed })
     );
     const gptFieldsStillEmpty = gptResolvableFields.filter((field) => !answers[field.key]?.trim());
-    console.log("[Udung BG] answers pass prep", {
+    console.log("[HereX BG] answers pass prep", {
       useChatGpt: options.useChatGpt,
       greenhouseRemixEmbed,
       resolveMeta,
@@ -1665,7 +1665,7 @@ async function applySingleJob(
           "No application questions were queued for ChatGPT (form scan may be incomplete). Wait for the full form to load, then re-run the bid.";
       } else if (resolveMeta.waitedForGpt && resolveMeta.parsedKeyCount === 0) {
         err =
-          "ChatGPT responded but the answer JSON could not be parsed. Check the service worker console for [Udung BG] GPT raw response, then re-run.";
+          "ChatGPT responded but the answer JSON could not be parsed. Check the service worker console for [HereX BG] GPT raw response, then re-run.";
       } else if (!resolveMeta.waitedForGpt) {
         err =
           "ChatGPT was not consulted for this bid (no pending questions). Re-run after the apply form fully loads.";
@@ -1692,7 +1692,7 @@ async function applySingleJob(
         : undefined;
 
     if (job.platform === "lever" && leverCardAnswers) {
-      console.log("[Udung BG] leverCardAnswers built", {
+      console.log("[HereX BG] leverCardAnswers built", {
         count: Object.keys(leverCardAnswers).length,
         street:
           leverCardAnswers["cards[2ff575bd-e7c8-4226-b10c-3ee208d63806][field2]"]?.slice(0, 80) ||
@@ -1719,16 +1719,16 @@ async function applySingleJob(
         try {
           const docxBuf = await buildCoverLetterDocx(coverText);
           coverLetterDocxBytes = Array.from(new Uint8Array(docxBuf));
-          console.log("[Udung BG] cover letter docx built", {
+          console.log("[HereX BG] cover letter docx built", {
             label: coverLetterScanField.label.slice(0, 60),
             textChars: coverText.length,
             docxBytes: docxBuf.byteLength,
           });
         } catch (err) {
-          console.warn("[Udung BG] cover letter docx build failed", err);
+          console.warn("[HereX BG] cover letter docx build failed", err);
         }
       } else {
-        console.warn("[Udung BG] cover letter required but GPT returned no text", {
+        console.warn("[HereX BG] cover letter required but GPT returned no text", {
           label: coverLetterScanField.label.slice(0, 60),
         });
       }
@@ -1739,7 +1739,7 @@ async function applySingleJob(
       const unresolved = required.filter(
         (f) => !(f as { resolvedAnswer?: string }).resolvedAnswer?.trim()
       );
-      console.log("[Udung BG] lever resolvedAnswer audit", {
+      console.log("[HereX BG] lever resolvedAnswer audit", {
         requiredCount: required.length,
         resolvedCount: required.length - unresolved.length,
         unresolvedSample: unresolved.slice(0, 12).map((f) => ({
@@ -1755,7 +1755,7 @@ async function applySingleJob(
     }
 
     if (job.platform === "workable") {
-      console.log("[Udung Workable Phone] answers pass payload", {
+      console.log("[HereX Workable Phone] answers pass payload", {
         profileInfoPhone: job.profileInfo?.phone?.slice(0, 30) || "",
         phoneAnswerKeys: Object.keys(answers).filter((k) => /phone/i.test(k)),
         phoneAnswers: Object.fromEntries(
@@ -1772,7 +1772,7 @@ async function applySingleJob(
       });
     }
 
-    console.log("[Udung BG] sending fillBidForm answers pass", {
+    console.log("[HereX BG] sending fillBidForm answers pass", {
       answerKeyCount: Object.keys(answers).length,
       gptQuestionLabelCount: gptQuestionLabels.length,
       cardTemplateCardCount: Object.keys(scanRes.cardTemplates ?? {}).length,

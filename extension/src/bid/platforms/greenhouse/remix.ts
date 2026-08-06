@@ -82,7 +82,7 @@ const REMIX_GH = {
   micro: 35,
 } as const;
 
-const REMIX_LOG = "[Udung Remix]";
+const REMIX_LOG = "[HereX Remix]";
 
 function remixLog(msg: string, data?: Record<string, unknown>): void {
   if (data) console.log(REMIX_LOG, msg, data);

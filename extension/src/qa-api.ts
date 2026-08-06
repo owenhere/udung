@@ -9,7 +9,7 @@ async function readApiJson<T>(res: Response): Promise<T> {
   if (trimmed.startsWith("<!DOCTYPE") || trimmed.startsWith("<html")) {
     throw new Error(
       `Server returned HTML instead of JSON (HTTP ${res.status}). ` +
-        "Check Base URL, log in to Udung in this browser, and restart the app server with the latest code."
+        "Check Base URL, log in to HereX in this browser, and restart the app server with the latest code."
     );
   }
   try {

@@ -1408,7 +1408,7 @@ export default function App() {
   if (!baseUrl || !loggedIn) {
     return (
       <div>
-        <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>herex</h2>
+        <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>HereX</h2>
         <label>App URL</label>
         <input
           type="url"
@@ -1439,7 +1439,7 @@ export default function App() {
 
   return (
     <div>
-      <h2 style={{ margin: "0 0 6px", fontSize: "13px" }}>herex</h2>
+      <h2 style={{ margin: "0 0 6px", fontSize: "13px" }}>HereX</h2>
       <p style={{ margin: "0 0 8px", fontSize: "11px", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
         <button
           type="button"
@@ -1449,7 +1449,7 @@ export default function App() {
             chrome.tabs.create({ url });
           }}
         >
-          Open herex dashboard
+          Open HereX dashboard
         </button>
         <span style={{ color: "#71717a" }}>·</span>
         <button type="button" className="link-style" onClick={clearForm}>
@@ -1904,7 +1904,7 @@ export default function App() {
         </div>
         {!loggedIn && (
           <p style={{ margin: "0 0 6px", fontSize: "11px", color: "#b91c1c" }}>
-            Log in to herex (Base URL) to enable apply buttons.
+            Log in to HereX (Base URL) to enable apply buttons.
           </p>
         )}
         {loggedIn && bidPreviewJobs.length === 0 && (

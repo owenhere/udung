@@ -57,7 +57,7 @@ const GH = {
   staticMenuPollMax: 18,
 } as const;
 
-const GH_LOG = "[Udung Greenhouse]";
+const GH_LOG = "[HereX Greenhouse]";
 
 function ghLog(msg: string, data?: Record<string, unknown>): void {
   if (data) console.log(GH_LOG, msg, data);
