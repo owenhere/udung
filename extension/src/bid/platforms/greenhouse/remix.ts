@@ -224,6 +224,8 @@ function remixAnswerByScanField(
   gptQuestionLabels?: string[]
 ): string {
   const id = snap.key.replace(/^gh-/, "");
+  const isNa = (v: string) => /^n\/?a$/i.test(v.trim()) || /^n\.?a\.?$/i.test(v.trim());
+  let naFallback = "";
   for (const key of [
     snap.key,
     id,
@@ -234,24 +236,26 @@ function remixAnswerByScanField(
     normalizeQuestionKey(questionLabelForMatch(snap.label)),
   ]) {
     const value = answers[key]?.trim();
-    if (value && !isAnswerEchoOfFieldLabel(value, snap.label)) return value;
+    if (!value || isAnswerEchoOfFieldLabel(value, snap.label)) continue;
+    if (!isNa(value)) return value;
+    if (!naFallback) naFallback = value;
   }
 
   const fromVariants = findAnswerByLabelVariants(answers, snap.label);
-  if (fromVariants) return fromVariants;
+  if (fromVariants && !isNa(fromVariants)) return fromVariants;
 
   const pendingIndex = remixPendingIndexForSnap(snap, gptQuestionLabels);
   if (pendingIndex >= 0) {
     const numeric =
       answers[String(pendingIndex + 1)]?.trim() ||
       answers[String(pendingIndex)]?.trim();
-    if (numeric) return numeric;
+    if (numeric && !isNa(numeric)) return numeric;
 
     const fromBatch = findBatchAnswerForLabel(answers, snap.label, {
       index: pendingIndex,
       questionLabels: gptQuestionLabels,
     });
-    if (fromBatch?.trim()) return fromBatch.trim();
+    if (fromBatch?.trim() && !isNa(fromBatch)) return fromBatch.trim();
   }
 
   const fromKeywords = remixKeywordAnswerFromMap(snap, answers);
@@ -267,12 +271,15 @@ function remixAnswerByScanField(
   let best: { score: number; value: string } | null = null;
   for (const [rawKey, value] of Object.entries(answers)) {
     if (!value.trim() || isAnswerEchoOfFieldLabel(value, snap.label)) continue;
+    if (isNa(value.trim())) continue;
     const keyNorm = normalizeQuestionKey(questionLabelForMatch(rawKey));
     if (!keyNorm || !questionLabelsMatchForFuzzy(keyNorm, snapNorm)) continue;
     const score = Math.min(keyNorm.length, snapNorm.length);
     if (!best || score > best.score) best = { score, value: value.trim() };
   }
-  return best?.value ?? "";
+  if (best?.value) return best.value;
+  if (fromVariants?.trim()) return fromVariants.trim();
+  return naFallback;
 }
 
 const GREENHOUSE_EEOC_DECLINE_OPTIONS = [
@@ -345,12 +352,17 @@ function remixResolveAnswer(
   gptQuestionLabels?: string[]
 ): string {
   if (snap.resolvedAnswer?.trim() && !isAnswerEchoOfFieldLabel(snap.resolvedAnswer, snap.label)) {
-    remixLog("answer: resolvedAnswer", {
-      id: snap.key,
-      label: remixFieldLabel(snap),
-      answer: snap.resolvedAnswer.trim().slice(0, 80),
-    });
-    return snap.resolvedAnswer.trim();
+    const resolved = snap.resolvedAnswer.trim();
+    const looksLikeNa = /^n\/?a$/i.test(resolved) || /^n\.?a\.?$/i.test(resolved);
+    if (!looksLikeNa) {
+      remixLog("answer: resolvedAnswer", {
+        id: snap.key,
+        label: remixFieldLabel(snap),
+        answer: resolved.slice(0, 80),
+      });
+      return resolved;
+    }
+    // Fall through — "N/A" on resolvedAnswer may be a stale overwrite; try id/label maps.
   }
 
   const fromScan = remixAnswerByScanField(snap, answers, gptQuestionLabels);
@@ -1008,26 +1020,34 @@ function remixAnswerForLiveField(
   scanFields?: RemixScanField[]
 ): string {
   const id = field.input?.id || field.key.replace(/^gh-/, "");
+  const isNa = (v: string) => /^n\/?a$/i.test(v.trim()) || /^n\.?a\.?$/i.test(v.trim());
+  let naFallback = "";
   for (const key of [field.key, `gh-${id}`, id].filter(Boolean)) {
     const direct = answers[key]?.trim();
-    if (direct && !isAnswerEchoOfFieldLabel(direct, field.label)) return direct;
+    if (!direct || isAnswerEchoOfFieldLabel(direct, field.label)) continue;
+    if (!isNa(direct)) return direct;
+    if (!naFallback) naFallback = direct;
   }
 
   // Stable Greenhouse question ids must win before fuzzy label overlap
   // (e.g. "country of residence" inside a work-authorization question).
   if (id.startsWith("question_") && answers[id]?.trim()) {
-    return answers[id].trim();
+    const byId = answers[id].trim();
+    if (!isNa(byId)) return byId;
+    if (!naFallback) naFallback = byId;
   }
   if (id && answers[`gh-${id}`]?.trim()) {
-    return answers[`gh-${id}`].trim();
+    const byGh = answers[`gh-${id}`].trim();
+    if (!isNa(byGh)) return byGh;
+    if (!naFallback) naFallback = byGh;
   }
 
   const snap = remixSnapForField(field, scanFields);
   const fromSnap = remixResolveAnswer(snap, answers, gptQuestionLabels);
-  if (fromSnap) return fromSnap;
+  if (fromSnap && !isNa(fromSnap)) return fromSnap;
 
   const fromField = greenhouseAnswerForField(field, answers).trim();
-  if (fromField) return fromField;
+  if (fromField && !isNa(fromField)) return fromField;
 
   if (gptQuestionLabels?.length) {
     const labelIndex = remixPendingIndexForSnap(snap, gptQuestionLabels);
@@ -1066,7 +1086,9 @@ function remixAnswerForLiveField(
     }
   }
 
-  return "";
+  if (fromSnap?.trim()) return fromSnap.trim();
+  if (fromField) return fromField;
+  return naFallback;
 }
 
 async function fillRemixLiveSelectField(

@@ -3,6 +3,11 @@ import type { BidJobProfileInfo } from "../../shared/api";
 import { normalizeQuestionKey } from "../../../chatgpt-parse";
 import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
 import { maybeAutoSubmitBidApplication } from "../../shared/submit";
+import {
+  COVER_LETTER_DOCX_FILENAME,
+  COVER_LETTER_DOCX_MIME,
+  isCoverLetterFileFieldLabel,
+} from "../../../cover-letter-docx";
 
 /** Gem (jobs.gem.com) bid policy — GPT for all non-file fields. */
 export const GEM_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;
@@ -199,6 +204,28 @@ async function uploadGemFile(input: HTMLInputElement, pdfBytes: ArrayBuffer): Pr
   return (input.files?.length ?? 0) > 0;
 }
 
+async function uploadGemBytes(
+  input: HTMLInputElement,
+  bytes: ArrayBuffer,
+  filename: string,
+  mime: string
+): Promise<boolean> {
+  const file = new File([bytes], filename, { type: mime });
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  input.files = dt.files;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  await sleep(400);
+  return (input.files?.length ?? 0) > 0;
+}
+
+function isGemCoverLetterField(field: BidFormField): boolean {
+  if (field.type !== "file") return false;
+  if (field.key === "gem-cover-letter") return true;
+  return isCoverLetterFileFieldLabel(field.label);
+}
+
 async function fillGemField(
   field: BidFormField,
   value: string,
@@ -282,6 +309,7 @@ export async function fillGemBidForm(params: {
   profileInfo: BidJobProfileInfo;
   answers: Record<string, string>;
   pdfBytes?: ArrayBuffer | null;
+  coverLetterDocxBytes?: ArrayBuffer | null;
   autoSubmit?: boolean;
   skipNavigate?: boolean;
   fillMode?: "all" | "profile" | "answers";
@@ -300,6 +328,7 @@ export async function fillGemBidForm(params: {
     profileInfo,
     answers,
     pdfBytes,
+    coverLetterDocxBytes,
     autoSubmit,
     skipNavigate,
     fillMode = "all",
@@ -352,7 +381,28 @@ export async function fillGemBidForm(params: {
 
   for (const field of fields) {
     if (field.type === "file") {
-      if (field.key === "gem-cover-letter") continue;
+      if (isGemCoverLetterField(field)) {
+        if (!shouldFillAnswers || !coverLetterDocxBytes) continue;
+        if (!(field.input instanceof HTMLInputElement)) continue;
+        if (field.input.files?.length) {
+          filledCount++;
+          continue;
+        }
+        if (
+          await uploadGemBytes(
+            field.input,
+            coverLetterDocxBytes,
+            COVER_LETTER_DOCX_FILENAME,
+            COVER_LETTER_DOCX_MIME
+          )
+        ) {
+          filledCount++;
+        } else if (field.required && !unansweredSeen.has(field.key)) {
+          unansweredSeen.add(field.key);
+          unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
+        }
+        continue;
+      }
       if (!shouldFillProfile || !pdfBytes) continue;
       if (await fillGemField(field, "resume.pdf", pdfBytes)) filledCount++;
       continue;

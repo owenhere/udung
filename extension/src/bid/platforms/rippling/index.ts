@@ -11,6 +11,11 @@ import {
 } from "../../../chatgpt-parse";
 import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
 import { maybeAutoSubmitBidApplication } from "../../shared/submit";
+import {
+  COVER_LETTER_DOCX_FILENAME,
+  COVER_LETTER_DOCX_MIME,
+  isCoverLetterFileFieldLabel,
+} from "../../../cover-letter-docx";
 
 /** Rippling bid policy — GPT for all non-file fields. */
 export const RIPPLING_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;
@@ -1884,6 +1889,50 @@ async function uploadRipplingFile(input: HTMLInputElement, pdfBytes: ArrayBuffer
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+async function uploadRipplingBytes(
+  input: HTMLInputElement,
+  bytes: ArrayBuffer,
+  filename: string,
+  mime: string
+): Promise<void> {
+  const file = new File([bytes], filename, { type: mime });
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  input.files = dt.files;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function isRipplingCoverLetterField(field: BidFormField): boolean {
+  if (field.type !== "file") return false;
+  const block = findRipplingFieldBlockForField(field);
+  if (block.querySelector('input[data-testid="input-cover_letter"]')) return true;
+  return isCoverLetterFileFieldLabel(field.label);
+}
+
+async function uploadRipplingCoverLetterDocx(docxBytes: ArrayBuffer): Promise<boolean> {
+  const coverInput =
+    document.querySelector<HTMLInputElement>('input[data-testid="input-cover_letter"]') ||
+    null;
+  if (coverInput) {
+    if (coverInput.files?.length) return true;
+    await uploadRipplingBytes(coverInput, docxBytes, COVER_LETTER_DOCX_FILENAME, COVER_LETTER_DOCX_MIME);
+    await sleep(600);
+    return Boolean(coverInput.files?.length);
+  }
+  for (const field of collectRipplingFormFields()) {
+    if (!isRipplingCoverLetterField(field) || field.required !== true) continue;
+    const block = findRipplingFieldBlockForField(field);
+    const input = block.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!input) continue;
+    if (input.files?.length) return true;
+    await uploadRipplingBytes(input, docxBytes, COVER_LETTER_DOCX_FILENAME, COVER_LETTER_DOCX_MIME);
+    await sleep(600);
+    return Boolean(input.files?.length);
+  }
+  return false;
+}
+
 function ripplingLiveRadioInputs(field: BidFormField): HTMLElement[] {
   const block = findRipplingFieldBlockForField(field);
   const radioGroup = block.querySelector<HTMLElement>('[role="radiogroup"]');
@@ -2163,6 +2212,7 @@ export async function fillRipplingBidForm(params: {
   answers: Record<string, string>;
   pdfBytes?: ArrayBuffer | null;
   pdfFilename?: string | null;
+  coverLetterDocxBytes?: ArrayBuffer | null;
   autoSubmit?: boolean;
   skipNavigate?: boolean;
   fillMode?: "all" | "profile" | "answers";
@@ -2173,6 +2223,7 @@ export async function fillRipplingBidForm(params: {
     answers,
     pdfBytes,
     pdfFilename,
+    coverLetterDocxBytes,
     autoSubmit,
     skipNavigate,
     fillMode = "all",
@@ -2231,6 +2282,12 @@ export async function fillRipplingBidForm(params: {
 
   let filledCount = 0;
   const unanswered: BidFillResult["unanswered"] = [];
+
+  if (fillMode === "answers" && coverLetterDocxBytes) {
+    if (await uploadRipplingCoverLetterDocx(coverLetterDocxBytes)) {
+      filledCount++;
+    }
+  }
 
   for (const field of fields) {
     const block = findRipplingFieldBlockForField(field);

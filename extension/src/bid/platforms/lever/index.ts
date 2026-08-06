@@ -25,14 +25,19 @@ import {
   isStableFieldId,
 } from "../../../chatgpt-parse";
 
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
+import {
+  COVER_LETTER_DOCX_FILENAME,
+  COVER_LETTER_DOCX_MIME,
+  isCoverLetterFileFieldLabel,
+} from "../../../cover-letter-docx";
+
 export type LeverQuestionGroup = {
   question: string;
   inputName: string;
   type: "text" | "textarea" | "radio" | "checkbox" | "select" | "file";
   uniqids: Array<{ id: string; option?: string }>;
 };
-
-import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
 
 /** Lever bid policy — GPT for all non-file fields. */
 export const LEVER_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;
@@ -2126,6 +2131,35 @@ async function uploadLeverResume(input: HTMLInputElement, pdfBytes: ArrayBuffer)
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+async function uploadLeverBytes(
+  input: HTMLInputElement,
+  bytes: ArrayBuffer,
+  filename: string,
+  mime: string
+): Promise<void> {
+  const file = new File([bytes], filename, { type: mime });
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  input.files = dt.files;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function isLeverResumeFileField(field: BidFormField): boolean {
+  if (field.type !== "file") return false;
+  const name = (field.inputName || field.input?.name || field.key || "").toLowerCase();
+  if (/resume|cv/.test(name)) return true;
+  return /resume|cv\b/i.test(field.label) && !isCoverLetterFileFieldLabel(field.label);
+}
+
+function isLeverCoverLetterField(field: BidFormField): boolean {
+  if (field.type !== "file") return false;
+  if (isLeverResumeFileField(field)) return false;
+  const name = (field.inputName || field.input?.name || field.key || "").toLowerCase();
+  if (/cover.?letter|coverletter|motivation/.test(name)) return true;
+  return isCoverLetterFileFieldLabel(field.label);
+}
+
 function isLeverFieldFilled(field: BidFormField): boolean {
   if (field.type === "radio" && field.groupInputs?.length) {
     return field.groupInputs.some((r) => r.checked);
@@ -2225,6 +2259,7 @@ export async function fillLeverBidForm(params: {
   answers: Record<string, string>;
   pdfBytes?: ArrayBuffer | null;
   pdfFilename?: string | null;
+  coverLetterDocxBytes?: ArrayBuffer | null;
   autoSubmit?: boolean;
   skipNavigate?: boolean;
   fillMode?: "all" | "profile" | "answers";
@@ -2247,6 +2282,7 @@ export async function fillLeverBidForm(params: {
     answers,
     pdfBytes,
     pdfFilename,
+    coverLetterDocxBytes,
     autoSubmit,
     skipNavigate,
     fillMode = "all",
@@ -2438,7 +2474,13 @@ export async function fillLeverBidForm(params: {
     }
 
     if (fillMode === "profile") {
-      if (field.type === "file" && pdfBytes && pdfFilename && field.input instanceof HTMLInputElement) {
+      if (
+        field.type === "file" &&
+        isLeverResumeFileField(field) &&
+        pdfBytes &&
+        pdfFilename &&
+        field.input instanceof HTMLInputElement
+      ) {
         await uploadLeverResume(field.input, pdfBytes);
         filledCount++;
       }
@@ -2446,7 +2488,26 @@ export async function fillLeverBidForm(params: {
     }
 
     if (fillMode === "answers" || fillMode === "all") {
-      if (field.type === "file") continue;
+      if (field.type === "file") {
+        if (
+          isLeverCoverLetterField(field) &&
+          coverLetterDocxBytes &&
+          field.input instanceof HTMLInputElement
+        ) {
+          if (!field.input.files?.length) {
+            await uploadLeverBytes(
+              field.input,
+              coverLetterDocxBytes,
+              COVER_LETTER_DOCX_FILENAME,
+              COVER_LETTER_DOCX_MIME
+            );
+            await sleep(500);
+          }
+          if (field.input.files?.length) filledCount++;
+          else if (field.required) pushLeverUnanswered(unanswered, field, unansweredKeys);
+        }
+        continue;
+      }
       if (!field.required) continue;
     } else {
       continue;

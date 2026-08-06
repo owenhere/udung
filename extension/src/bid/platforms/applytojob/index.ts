@@ -3,10 +3,13 @@ import type { BidJobProfileInfo } from "../../shared/api";
 import { mapFreeformAnswerToChoiceOptions } from "../../../answer-bank-classify";
 import { normalizeQuestionKey } from "../../../chatgpt-parse";
 
-import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY, type BidPlatformStrategy } from "../../shared/gpt-policy";
 
-/** ApplyToJob (JazzHR / Resumator) bid policy — GPT for all non-file fields. */
-export const APPLYTOJOB_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;
+/** ApplyToJob — GPT + fill only required fields (skip optional address / EEOC). */
+export const APPLYTOJOB_BID_STRATEGY: BidPlatformStrategy = {
+  ...GPT_ONLY_BID_STRATEGY,
+  fillScope: "required_only",
+};
 
 const SKIP_INPUT_IDS = new Set([
   "dv_deputy",
@@ -119,7 +122,7 @@ function collectAddressField(group: HTMLElement): BidFormField | null {
     key: "applytojob-address",
     label,
     type: "text",
-    required: isFieldRequired(group, label),
+    required: isFieldRequired(group, label, addressInput),
     element: group,
     input: addressInput,
     inputName: "resumator-address-composite",
@@ -226,13 +229,54 @@ function labelForInput(input: HTMLElement, group: HTMLElement): string {
   return cleanFieldLabel(input.getAttribute("name") || input.id || "Field");
 }
 
-function isFieldRequired(group: HTMLElement, label: string): boolean {
-  if (group.querySelector(".asterisk, .required")) return true;
-  if (/[\*✱]/.test(label)) return true;
-  const input = group.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-    "input, textarea, select"
+function isFieldRequired(
+  group: HTMLElement,
+  label: string,
+  input?: HTMLElement | null
+): boolean {
+  // Prefer the field's own label asterisk — never treat "Required*" help text or
+  // sibling fields as making this input required.
+  if (input?.id) {
+    const forLabel = group.querySelector<HTMLElement>(`label[for="${CSS.escape(input.id)}"]`);
+    if (forLabel?.querySelector(".asterisk, .required")) return true;
+    if (/[\*✱]/.test(forLabel?.textContent || "")) return true;
+  }
+  const controlLabel = group.querySelector<HTMLElement>(
+    ":scope > label.control-label, :scope > .resumator-label, label.control-label"
   );
-  return !!input?.required;
+  if (controlLabel?.querySelector(".asterisk, .required")) return true;
+  if (/[\*✱]/.test(controlLabel?.textContent || "")) return true;
+  if (/[\*✱]/.test(label)) return true;
+  if (
+    input instanceof HTMLInputElement ||
+    input instanceof HTMLTextAreaElement ||
+    input instanceof HTMLSelectElement
+  ) {
+    if (input.required || input.getAttribute("aria-required") === "true") return true;
+  }
+  return false;
+}
+
+/** Optional EEOC / diversity self-ID blocks — never send to GPT or fill. */
+function isApplytojobOptionalEeocField(field: BidFormField): boolean {
+  const key = (field.key || "").toLowerCase();
+  const id = (field.input?.id || field.input?.name || "").toLowerCase();
+  if (/eeo|eeoc|veteran|disability|race|ethnicity|gender/.test(key)) return true;
+  if (/eeo|eeoc|veteran|disability/.test(id)) return true;
+  if (
+    field.element?.closest(
+      "#eeoc-fields, #resumator-eeo_gender, #resumator-eeo_race, #resumator-eeo-new-veteran, #resumator-new-disability-message, #resumator-new-veteran-message"
+    )
+  ) {
+    return true;
+  }
+  const label = normalizeText(field.label);
+  return (
+    /^(gender|race|race\/ethnicity|veteran status|disability)\b/.test(label) ||
+    label.includes("decline to answer") ||
+    label.includes("protected veteran") ||
+    label.includes("i have a disability")
+  );
 }
 
 function readSelectOptions(select: HTMLSelectElement): string[] {
@@ -250,7 +294,18 @@ function inputToBidField(
 
   const label = labelForInput(input, group);
   const key = fieldKeyFromInput(input);
-  const required = isFieldRequired(group, label);
+  const required = isFieldRequired(group, label, input);
+
+  // Skip optional EEOC / demographic widgets even if required detection mis-fires.
+  if (
+    /eeo|eeoc|veteran|disability/i.test(input.id || "") ||
+    /eeo|eeoc|veteran|disability/i.test((input as HTMLInputElement).name || "") ||
+    input.closest(
+      "#eeoc-fields, #resumator-eeo_gender, #resumator-eeo_race, #resumator-eeo-new-veteran, #resumator-new-disability-message"
+    )
+  ) {
+    return null;
+  }
 
   if (input instanceof HTMLSelectElement) {
     return {
@@ -341,9 +396,11 @@ export async function collectApplytojobFormFieldsAsync(): Promise<BidFormField[]
 }
 
 export function filterApplytojobScanFields(fields: BidFormField[]): BidFormField[] {
-  return filterGptScanFields(fields).filter(
-    (field) => !/recaptcha|human check/i.test(field.label)
-  );
+  // Required application questions only — skip Address / EEOC / recaptcha.
+  return filterGptScanFields(fields)
+    .filter((field) => field.required === true)
+    .filter((field) => !isApplytojobOptionalEeocField(field))
+    .filter((field) => !/recaptcha|human check/i.test(field.label));
 }
 
 export function applytojobShouldSendToGpt(field: { type: string }): boolean {
@@ -774,6 +831,10 @@ export async function fillApplytojobBidForm(params: {
       }
       continue;
     }
+
+    // Required-only answers pass — never fill optional Address / EEOC.
+    if (shouldFillAnswers && field.required !== true) continue;
+    if (isApplytojobOptionalEeocField(field)) continue;
 
     if (field.key === "applytojob-address") {
       if (!shouldFillAnswers) continue;

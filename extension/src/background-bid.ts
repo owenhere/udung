@@ -322,7 +322,7 @@ function truncateAnswer(value: string, maxLength?: number): string {
 
 const EMPTY_REQUIRED_FALLBACK = "N/A";
 const NA_FOLLOWUP_LABEL_RE =
-  /if you selected|please specify|if other|specify below|if applicable|if none of the above|not applicable/i;
+  /if you selected|please specify|if other|specify below|if applicable|if none of the above|not applicable|if yes.? please|if you were referred|please elaborate|please explain|if applicable/i;
 
 function isChoiceAnswerField(field: {
   type?: string;
@@ -350,7 +350,56 @@ function isCoreIdentityField(field: {
   );
 }
 
-/** Required / conditional text left blank by GPT — forms reject empty; use N/A. */
+function isNaFallbackAnswer(value: string | undefined): boolean {
+  const v = value?.trim();
+  if (!v) return true;
+  return /^n\/?a$/i.test(v) || /^n\.?a\.?$/i.test(v);
+}
+
+/** Essays / URLs / salary — never invent "N/A" when GPT mapping missed field.key. */
+function shouldNeverAutofillNA(field: { label: string; type?: string }): boolean {
+  const label = field.label || "";
+  if (isLinkedInProfileLabel(label)) return true;
+  const key = label.toLowerCase();
+  if (/\b(linkedin|website|portfolio|github|personal site|url)\b/.test(key)) return true;
+  if (/\b(salary|compensation|pay expectation|minimum salary)\b/.test(key)) return true;
+  if (field.type === "textarea" && label.length > 80) return true;
+  if (label.length > 160) return true;
+  return false;
+}
+
+/** Resolve a GPT answer already stored under any alias of this field. */
+function existingAnswerForField(
+  field: { key: string; label: string; inputName?: string },
+  answers: Record<string, string>
+): string {
+  const bareKey = field.key.replace(/^(gh|ashby|lever|workable|gem|jobdiva|applytojob|rippling)-/, "");
+  const candidates = [
+    answers[field.key],
+    field.inputName ? answers[field.inputName] : "",
+    field.inputName ? answers[`lever-${field.inputName}`] : "",
+    bareKey ? answers[bareKey] : "",
+    bareKey ? answers[`gh-${bareKey}`] : "",
+    findAnswerForInputName(answers, field.inputName || bareKey),
+    findAnswerByLabelVariants(answers, field.label),
+    findBatchAnswerForLabel(answers, field.label),
+  ];
+  for (const value of candidates) {
+    const trimmed = value?.trim();
+    if (trimmed && !isNaFallbackAnswer(trimmed)) return trimmed;
+  }
+  for (const value of candidates) {
+    const trimmed = value?.trim();
+    if (trimmed) return trimmed;
+  }
+  return "";
+}
+
+/**
+ * Required / conditional text left blank by GPT — forms reject empty; use N/A.
+ * Never overwrite a real GPT answer that was stored under a stable id / label alias
+ * when only `field.key` is missing (that bug filled LinkedIn / essays with "N/A").
+ */
 function fillEmptyRequiredTextWithNA(
   fields: Array<{
     key: string;
@@ -365,9 +414,19 @@ function fillEmptyRequiredTextWithNA(
   answers: Record<string, string>
 ): void {
   for (const field of fields) {
-    if (answers[field.key]?.trim()) continue;
     if (field.type === "file") continue;
     if (isChoiceAnswerField(field)) continue;
+
+    const existing = existingAnswerForField(field, answers);
+    if (existing && !isNaFallbackAnswer(existing)) {
+      if (!answers[field.key]?.trim() || isNaFallbackAnswer(answers[field.key])) {
+        storeAnswer(answers, field, existing);
+      }
+      continue;
+    }
+    if (answers[field.key]?.trim() && !isNaFallbackAnswer(answers[field.key])) continue;
+    if (shouldNeverAutofillNA(field)) continue;
+
     const followUp = NA_FOLLOWUP_LABEL_RE.test(field.label);
     const requiredFreeText =
       field.required === true &&
@@ -758,12 +817,17 @@ async function resolveBatchQuestionAnswers(
   );
   if (useChatGpt && coverLetterFileField) {
     const coverLabel = coverLetterFileField.label.trim() || "Cover Letter";
-    const hasCoverInPending = pending.some((f) => isCoverLetterQuestionLabel(f.label));
+    const hasCoverInPending = pending.some(
+      (f) =>
+        f.key === "cover_letter_text" ||
+        f.key === "gh-cover_letter_text" ||
+        isCoverLetterQuestionLabel(f.label)
+    );
     if (!hasCoverInPending) {
       pending = dedupeFieldsByQuestionLabel([
         ...pending,
         {
-          key: "gh-cover_letter_text",
+          key: "cover_letter_text",
           label: coverLabel,
           type: "textarea",
           required: true,
@@ -973,6 +1037,18 @@ async function resolveBatchQuestionAnswers(
       const inputName = gptAnswerKey(field);
       const ans = findAnswerForInputName(batchAnswers, inputName);
       if (ans) storeAnswer(answers, field, ans);
+    }
+    // Map every scanned field by stable id / label — pending-only mapping can miss
+    // field.key while the bare question_* id still holds the real GPT answer.
+    for (const field of uniqueFields) {
+      if (answers[field.key]?.trim() && !isNaFallbackAnswer(answers[field.key])) continue;
+      const stable = platformStableGptKey(platform, field) || field.inputName?.trim();
+      const ans =
+        findAnswerForInputName(batchAnswers, stable) ||
+        findAnswerForInputName(answers, stable) ||
+        findAnswerByLabelVariants(batchAnswers, field.label) ||
+        findBatchAnswerForLabel(batchAnswers, field.label, { questionLabels });
+      if (ans && !isNaFallbackAnswer(ans)) storeAnswer(answers, field, ans);
     }
   } else {
     Object.assign(answers, applyBatchAnswersToFields(pending, batchAnswers, answers, { questionLabels }));
@@ -1199,6 +1275,17 @@ function attachResolvedAnswersToScanFields<
       (inputName ? answers[inputName]?.trim() : "") ||
       (inputName ? answers[`lever-${inputName}`]?.trim() : "") ||
       "";
+
+    // Prefer a real GPT answer over an accidental "N/A" left on field.key
+    if (isNaFallbackAnswer(resolved)) {
+      const better =
+        (bareKey ? answers[bareKey]?.trim() : "") ||
+        (inputName ? answers[inputName]?.trim() : "") ||
+        findAnswerForInputName(answers, bareKey || inputName)?.trim() ||
+        findAnswerByLabelVariants(answers, field.label)?.trim() ||
+        "";
+      if (better && !isNaFallbackAnswer(better)) resolved = better;
+    }
 
     const pendingIndex = pendingIndexForField(field);
     if (!resolved && pendingIndex >= 0) {

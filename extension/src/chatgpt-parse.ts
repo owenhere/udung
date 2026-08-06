@@ -458,11 +458,30 @@ export function findAnswerInParsedObjectById(parsed: unknown, id: string): strin
 export function isStableFieldId(key: string): boolean {
   const k = key.trim();
   if (!k) return false;
-  if (k === "name" || k === "email" || k === "phone" || k === "location" || k === "org") {
+  if (
+    k === "name" ||
+    k === "email" ||
+    k === "phone" ||
+    k === "location" ||
+    k === "org" ||
+    k === "first_name" ||
+    k === "last_name" ||
+    k === "preferred_name" ||
+    k === "race" ||
+    k === "gender" ||
+    k === "veteran_status" ||
+    k === "disability_status" ||
+    k === "hispanic_ethnicity"
+  ) {
     return true;
   }
   if (k === "candidate-location") return true;
-  return k.startsWith("cards[") || k.startsWith("urls[") || /^question_\d+$/i.test(k);
+  // Greenhouse custom questions: question_123 or multi-select question_123[]
+  return (
+    k.startsWith("cards[") ||
+    k.startsWith("urls[") ||
+    /^question_\d+(?:\[\])?$/i.test(k)
+  );
 }
 
 function matchPendingInputNameByQuestion(
@@ -538,12 +557,17 @@ function extractLeverAnswersByFieldIds(
       }
     }
 
-    const idIdx = text.indexOf(id);
+    const idMarker = `"id":"${id}"`;
+    let idIdx = text.indexOf(idMarker);
+    if (idIdx < 0) idIdx = text.indexOf(id);
     if (idIdx < 0) continue;
-    const slice = text.slice(idIdx, idIdx + 2500);
-    const answerMatch = slice.match(/"answer"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    // Prefer the "answer" that follows this field id in the same object.
+    const slice = text.slice(idIdx, idIdx + 12000);
+    const answerMatch =
+      slice.match(/"answer"\s*:\s*"((?:[^"\\]|\\.)*)"/) ||
+      slice.match(/"answer"\s*:\s*'((?:[^'\\]|\\.)*)'/);
     if (answerMatch?.[1]) {
-      const val = answerMatch[1].replace(/\\"/g, '"').trim();
+      const val = answerMatch[1].replace(/\\"/g, '"').replace(/\\'/g, "'").trim();
       if (val) result[id] = val;
     }
   }
@@ -723,14 +747,20 @@ export function questionLabelsMatchForFuzzy(a: string, b: string): boolean {
   return beforeOk && afterOk;
 }
 
-/** Find a batch answer by stable HTML input `name` (Lever cards, etc.). */
+/** Find a batch answer by stable HTML input `name` (Lever cards, Greenhouse question ids, etc.). */
 export function findAnswerForInputName(
   answers: Record<string, string>,
   inputName?: string
 ): string | undefined {
   if (!inputName?.trim()) return undefined;
   const name = inputName.trim();
-  const direct = answers[name]?.trim() || answers[`lever-${name}`]?.trim();
+  const bare = name.replace(/^(gh|ashby|lever|workable|gem|jobdiva|applytojob|rippling)-/, "");
+  const direct =
+    answers[name]?.trim() ||
+    answers[`lever-${name}`]?.trim() ||
+    answers[`gh-${name}`]?.trim() ||
+    (bare !== name ? answers[bare]?.trim() : "") ||
+    (bare ? answers[`gh-${bare}`]?.trim() : "");
   return direct || undefined;
 }
 

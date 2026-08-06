@@ -7,13 +7,21 @@ import {
   setCustomSelectValue,
 } from "../../shared/custom-select";
 import { mapFreeformAnswerToChoiceOptions } from "../../../answer-bank-classify";
+import {
+  COVER_LETTER_DOCX_FILENAME,
+  COVER_LETTER_DOCX_MIME,
+  isCoverLetterFileFieldLabel,
+} from "../../../cover-letter-docx";
 import { prepareBidPage } from "../../shared/navigate";
 import { findBidSubmitButton, maybeAutoSubmitBidApplication } from "../../shared/submit";
 
-import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
+import { filterGptScanFields, GPT_ONLY_BID_STRATEGY, type BidPlatformStrategy } from "../../shared/gpt-policy";
 
-/** Ashby bid policy — GPT for all non-file fields including name/email. */
-export const ASHBY_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;
+/** Ashby — GPT + fill only required application fields (skip optional diversity / EEOC surveys). */
+export const ASHBY_BID_STRATEGY: BidPlatformStrategy = {
+  ...GPT_ONLY_BID_STRATEGY,
+  fillScope: "required_only",
+};
 
 /** Resume file path — uploaded in profile pass, not sent to GPT. */
 export const ASHBY_RESUME_FIELD_PATH = "_systemfield_resume";
@@ -26,8 +34,54 @@ export function isAshbyResumeFieldPath(keyOrPath: string): boolean {
   return ashbyFieldPathFromKey(keyOrPath) === ASHBY_RESUME_FIELD_PATH;
 }
 
+export function isAshbyCoverLetterField(field: {
+  type: string;
+  label: string;
+  key?: string;
+  ashbyFieldPath?: string;
+}): boolean {
+  if (field.type !== "file") return false;
+  if (isAshbyResumeFieldPath(field.ashbyFieldPath || field.key || "")) return false;
+  return isCoverLetterFileFieldLabel(field.label);
+}
+
+/** Optional diversity survey / EEOC self-ID — never send to GPT; if required, auto-decline. */
+export function isAshbyDemographicSelfIdField(field: {
+  label: string;
+  key?: string;
+  ashbyFieldPath?: string;
+  element?: HTMLElement | null;
+}): boolean {
+  const path = ashbyFieldPathFromKey(field.ashbyFieldPath || field.key || "").toLowerCase();
+  if (/_systemfield_eeoc_|eeoc_gender|eeoc_race|eeoc_veteran|eeoc_disability/.test(path)) {
+    return true;
+  }
+  if (field.element?.closest(".ashby-survey-form-container, [class*='survey-form']")) {
+    return true;
+  }
+  const key = normalizeText(field.label);
+  if (!key) return false;
+  if (/diversity survey|equal employment opportunity|self-identification of veteran/i.test(key)) {
+    return true;
+  }
+  return (
+    /^(gender|race|ethnicity|veteran status|disability status|disability)\b/.test(key) ||
+    key.includes("gender identity") ||
+    key.includes("sexual orientation") ||
+    key.includes("identify as transgender") ||
+    key.includes("current age") ||
+    (key.includes("ethnicity") && key.includes("identify")) ||
+    (key.includes("communities") && key.includes("belong")) ||
+    (key.includes("veteran") && !key.includes("military experience for the role")) ||
+    (key.includes("disability") && !key.includes("accommodate"))
+  );
+}
+
 export function filterAshbyScanFields(fields: BidFormField[]): BidFormField[] {
-  return filterGptScanFields(fields);
+  // Required application questions only — skip optional LinkedIn / portfolio / diversity / EEOC.
+  return filterGptScanFields(fields)
+    .filter((field) => field.required === true)
+    .filter((field) => !isAshbyDemographicSelfIdField(field));
 }
 
 function sleep(ms: number): Promise<void> {
@@ -1402,6 +1456,50 @@ async function uploadAshbyResume(input: HTMLInputElement, pdfBytes: ArrayBuffer)
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+async function uploadAshbyFileBytes(
+  input: HTMLInputElement,
+  bytes: ArrayBuffer,
+  filename: string,
+  mime: string
+): Promise<void> {
+  const file = new File([bytes], filename, { type: mime });
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  input.files = dt.files;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function isAshbyFileFilled(field: BidFormField): boolean {
+  const block = findAshbyFieldBlock(field) ?? field.element;
+  if (!block) return false;
+  if (block.querySelector('[class*="_file_"], [class*="_name_"] span')) {
+    const name = block.querySelector('[class*="_name_"] span, [class*="_file_"] span');
+    if (name?.textContent?.trim()) return true;
+  }
+  const input =
+    (field.input instanceof HTMLInputElement && field.input.type === "file"
+      ? field.input
+      : null) || block.querySelector<HTMLInputElement>('input[type="file"]');
+  return Boolean(input?.files && input.files.length > 0);
+}
+
+async function uploadAshbyCoverLetterDocx(docxBytes: ArrayBuffer): Promise<boolean> {
+  for (const field of collectAshbyFormFields()) {
+    if (!isAshbyCoverLetterField(field) || field.required !== true) continue;
+    if (isAshbyFileFilled(field)) return true;
+    const block = findAshbyFieldBlock(field) ?? field.element;
+    const input =
+      (field.input instanceof HTMLInputElement ? field.input : null) ||
+      block?.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!input) continue;
+    await uploadAshbyFileBytes(input, docxBytes, COVER_LETTER_DOCX_FILENAME, COVER_LETTER_DOCX_MIME);
+    await sleep(800);
+    return isAshbyFileFilled(field);
+  }
+  return false;
+}
+
 function isDeclineIntent(answer: string): boolean {
   return /decline|do not wish|don't wish|prefer not|choose not|wish to answer|wish to self/i.test(answer);
 }
@@ -1414,6 +1512,54 @@ function findDeclineRadioOption(groupInputs: HTMLInputElement[]): HTMLInputEleme
     }
   }
   return null;
+}
+
+function findDeclineCheckboxOption(groupInputs: HTMLInputElement[]): HTMLInputElement | null {
+  for (const input of groupInputs) {
+    const label = ashbyOptionLabel(input);
+    if (/decline|do not wish|don't wish|prefer not|choose not|wish to answer|wish to self/i.test(label)) {
+      return input;
+    }
+  }
+  return null;
+}
+
+/** Prefer "Decline to self-identify" / "I prefer not to answer" on EEOC / diversity radios & checkboxes. */
+async function fillAshbyDemographicDecline(field: BidFormField): Promise<boolean> {
+  const clickOpts = { force: true };
+  if (field.type === "radio") {
+    const radios = resolveAshbyRadioInputs(field);
+    const decline = findDeclineRadioOption(radios);
+    if (decline) return clickAshbyRadio(decline, clickOpts);
+    if (/veteran/i.test(field.label)) {
+      const notVeteran = findVeteranNoRadioOption(radios);
+      // Prefer explicit decline over "not a veteran" when both exist
+      const declineLabel = radios.find((input) =>
+        /decline/i.test(ashbyOptionLabel(input))
+      );
+      if (declineLabel) return clickAshbyRadio(declineLabel, clickOpts);
+      if (notVeteran) return clickAshbyRadio(notVeteran, clickOpts);
+    }
+    return false;
+  }
+  if (field.type === "checkbox") {
+    const boxes = resolveAshbyCheckboxGroupInputs(field);
+    if (boxes.length <= 1) return false;
+    const decline = findDeclineCheckboxOption(boxes);
+    if (!decline) return false;
+    let ok = true;
+    for (const box of boxes) {
+      if (box === decline) continue;
+      if (isAshbyCheckboxSelected(box)) {
+        if (!(await clickAshbyCheckbox(box, clickOpts))) ok = false;
+      }
+    }
+    if (!isAshbyCheckboxSelected(decline)) {
+      if (!(await clickAshbyCheckbox(decline, clickOpts))) ok = false;
+    }
+    return ok && isAshbyCheckboxSelected(decline);
+  }
+  return false;
 }
 
 function findVeteranNoRadioOption(groupInputs: HTMLInputElement[]): HTMLInputElement | null {
@@ -1794,9 +1940,10 @@ function isAshbyFieldFilled(field: BidFormField): boolean {
   return false;
 }
 
-function shouldFillAshbyAnswerField(field: BidFormField, value: string): boolean {
+function shouldFillAshbyAnswerField(field: BidFormField, _value: string): boolean {
   if (field.type === "file") return false;
-  return !!value.trim() || field.required === true;
+  // Required-only: never fill optional LinkedIn / portfolio / diversity / EEOC from leftover answers.
+  return field.required === true;
 }
 
 function reconcileAshbyUnanswered(
@@ -1811,6 +1958,10 @@ function reconcileAshbyUnanswered(
       continue;
     }
     if (isAshbyFieldFilledLive(field)) continue;
+    if (isAshbyDemographicSelfIdField(field)) {
+      pushAshbyUnanswered(result, field, seen);
+      continue;
+    }
     const answer =
       ashbyResolvedFieldValue(field, answers, profileInfo);
     if (field.type === "radio" || field.type === "checkbox" || field.customSelect) {
@@ -1847,10 +1998,19 @@ async function retryAshbyAnswerFields(
     if (field.type === "file") continue;
     const value = ashbyResolvedFieldValue(field, answers, profileInfo);
     if (!shouldFillAshbyAnswerField(field, value)) continue;
-    if (!value) continue;
-    if (!ashbyChoiceNeedsFill(field, value)) continue;
 
     const block = resolveAshbyChoiceBlock(field) ?? findAshbyFieldBlock(field) ?? field.element;
+
+    if (isAshbyDemographicSelfIdField(field)) {
+      if (!isAshbyFieldFilledLive(field) && (await fillAshbyDemographicDecline(field))) {
+        filledCount++;
+      }
+      await settleAfterAshbyField(block);
+      continue;
+    }
+
+    if (!value) continue;
+    if (!ashbyChoiceNeedsFill(field, value)) continue;
 
     if (field.type === "radio" && isAshbyYesNoChoiceField(field) && block) {
       if (setAshbyBooleanFromAnswer(block, value)) filledCount++;
@@ -1914,6 +2074,8 @@ async function fillAshbyProfilePass(params: {
   let filledCount = 0;
   for (const field of collectAshbyFormFields()) {
     if (field.type !== "file") continue;
+    if (isAshbyCoverLetterField(field)) continue;
+    if (!isAshbyResumeFieldPath(field.key) && !/resume|cv\b/i.test(field.label)) continue;
     if (!params.pdfBytes || !params.pdfFilename || !(field.input instanceof HTMLInputElement)) {
       continue;
     }
@@ -1930,13 +2092,22 @@ export async function fillAshbyBidForm(params: {
   answers: Record<string, string>;
   pdfBytes?: ArrayBuffer | null;
   pdfFilename?: string | null;
+  coverLetterDocxBytes?: ArrayBuffer | null;
   autoSubmit?: boolean;
   skipNavigate?: boolean;
   fillMode?: "all" | "profile" | "answers";
   scanFields?: Array<{ key: string; label: string; type?: string; options?: string[] }>;
 }): Promise<BidFillResult> {
-  const { profileInfo, answers, pdfBytes, pdfFilename, autoSubmit, skipNavigate, fillMode = "all" } =
-    params;
+  const {
+    profileInfo,
+    answers,
+    pdfBytes,
+    pdfFilename,
+    coverLetterDocxBytes,
+    autoSubmit,
+    skipNavigate,
+    fillMode = "all",
+  } = params;
 
   if (!skipNavigate) {
     const prep = await prepareBidPage("ashby");
@@ -1991,6 +2162,15 @@ export async function fillAshbyBidForm(params: {
     };
   }
 
+  if (fillMode === "answers" && coverLetterDocxBytes) {
+    if (await uploadAshbyCoverLetterDocx(coverLetterDocxBytes)) {
+      filledCount++;
+    } else {
+      const clField = fields.find((f) => isAshbyCoverLetterField(f) && f.required);
+      if (clField) pushAshbyUnanswered(unanswered, clField, unansweredKeys);
+    }
+  }
+
   for (const field of fields) {
     const fromAnswers = ashbyAnswerForField(field, answers);
     const value = ashbyResolvedFieldValue(field, answers, profileInfo);
@@ -2001,6 +2181,17 @@ export async function fillAshbyBidForm(params: {
 
     const fieldBlock =
       resolveAshbyChoiceBlock(field) ?? findAshbyFieldBlock(field) ?? field.element;
+
+    // Required EEOC / demographic self-ID → always pick decline / prefer-not-to-answer.
+    if (isAshbyDemographicSelfIdField(field)) {
+      if (await fillAshbyDemographicDecline(field) || isAshbyFieldFilledLive(field)) {
+        filledCount++;
+      } else {
+        pushAshbyUnanswered(unanswered, field, unansweredKeys);
+      }
+      await settleAfterAshbyField(fieldBlock);
+      continue;
+    }
 
     if (field.type === "radio" && isAshbyYesNoChoiceField(field)) {
       const blocks = getAshbyFieldBlocksForFill(field);

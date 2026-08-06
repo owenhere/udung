@@ -1026,7 +1026,7 @@ function isWorkableOptionalField(field: BidFormField): boolean {
 const WORKABLE_OPTIONAL_FIELD_IDS = new Set([
   "summary",
   "headline",
-  "cover_letter",
+  // cover_letter: keep DOM/API required — do not force optional
   "education",
   "experience",
 ]);
@@ -1310,8 +1310,9 @@ function isWorkablePhoneField(field: BidFormField): boolean {
 
 function isWorkableCoverLetterField(field: BidFormField): boolean {
   if (field.type !== "file") return false;
-  if (isCoverLetterQuestionLabel(field.label)) return true;
   const fieldId = field.key.replace(/^workable-/, "");
+  if (fieldId === "cover_letter") return true;
+  if (isCoverLetterQuestionLabel(field.label)) return true;
   return fieldId.startsWith("CA_") && isCoverLetterQuestionLabel(field.label);
 }
 
@@ -2221,14 +2222,15 @@ export async function fillWorkableBidForm(params: {
   });
 
   for (const field of fields) {
-    if (isWorkableOptionalField(field)) continue;
+    // Optional Workable extras — but never skip a required cover-letter file upload.
+    if (isWorkableOptionalField(field) && !isWorkableCoverLetterField(field)) continue;
 
     const fieldId = field.key.replace(/^workable-/, "");
     const block = findWorkableFieldBlock(fieldId, field.label) ?? field.element;
 
     if (fillMode === "answers") {
       if (field.type === "file" && !isWorkableCoverLetterField(field)) continue;
-      if (!field.required) continue;
+      if (!field.required && !isWorkableCoverLetterField(field)) continue;
     }
 
     if (field.type === "file") {
@@ -2236,7 +2238,6 @@ export async function fillWorkableBidForm(params: {
       if (
         fillMode === "answers" &&
         isWorkableCoverLetterField(field) &&
-        field.required &&
         coverLetterDocxBytes
       ) {
         const fileInput = workableCoverLetterFileInput(field);
