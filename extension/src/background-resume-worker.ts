@@ -368,9 +368,25 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
           resumeProgress.processed += 1;
         }
         const message = err instanceof Error ? err.message : "Resume job failed";
+        // Persist failure so the job leaves the queue until Reset.
+        try {
+          await fetchWithAuth("/api/extension/job-json/mark-failed", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              storedAt: storedAt || undefined,
+              filename: next.filename || undefined,
+              filePath: next.file || undefined,
+              error: message,
+              phase: options.mode === "update" ? "update" : "generate",
+            }),
+          });
+        } catch {
+          // best-effort; exclusion still skips this run
+        }
         // Next job should start in a fresh chat (same recovery as Stop → Start).
         if (
-          /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response/i.test(
+          /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response|hit your limit|try again later/i.test(
             message
           )
         ) {

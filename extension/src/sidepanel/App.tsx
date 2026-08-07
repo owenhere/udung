@@ -41,6 +41,8 @@ interface AutoNextResponse {
   remaining: number;
   data: Record<string, unknown> | null;
   error?: string;
+  file?: string | null;
+  filename?: string | null;
 }
 
 interface AutoUpdateResponse {
@@ -99,6 +101,9 @@ export default function App() {
   const [autoLastCodePreview, setAutoLastCodePreview] = useState("");
   const [autoCurrentJsonPreview, setAutoCurrentJsonPreview] = useState("");
   const [autoChatTabId, setAutoChatTabId] = useState<number | null>(null);
+  const [jobJsonFailedCount, setJobJsonFailedCount] = useState<number | null>(null);
+  const [jobJsonResetStatus, setJobJsonResetStatus] = useState("");
+  const [jobJsonResetting, setJobJsonResetting] = useState(false);
   const [jdNegativeCount, setJdNegativeCount] = useState(0);
   const [jdPositiveCount, setJdPositiveCount] = useState(0);
   const [storedNegativeKeywords, setStoredNegativeKeywords] = useState<string[]>([]);
@@ -812,6 +817,74 @@ export default function App() {
     setAutoUpdateStatus("Stopping...");
   }, []);
 
+  const refreshFailedJobJsonCount = useCallback(async () => {
+    try {
+      const res = await fetchWithAuth("/api/extension/job-json/reset-failed");
+      const data = (await res.json()) as { success?: boolean; count?: number };
+      if (res.ok && data.success) {
+        setJobJsonFailedCount(typeof data.count === "number" ? data.count : 0);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const markJobJsonFailed = useCallback(
+    async (opts: {
+      storedAt?: string;
+      filename?: string;
+      filePath?: string;
+      error: string;
+      phase: "generate" | "update";
+    }) => {
+      try {
+        await fetchWithAuth("/api/extension/job-json/mark-failed", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(opts),
+        });
+        await refreshFailedJobJsonCount();
+      } catch {
+        // best-effort
+      }
+    },
+    [refreshFailedJobJsonCount]
+  );
+
+  const resetFailedJobJson = useCallback(async () => {
+    setJobJsonResetting(true);
+    setJobJsonResetStatus("Resetting failed job-json files…");
+    try {
+      const res = await fetchWithAuth("/api/extension/job-json/reset-failed", {
+        method: "POST",
+      });
+      const data = (await res.json()) as {
+        success?: boolean;
+        resetCount?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Reset failed");
+      }
+      const n = data.resetCount ?? 0;
+      setJobJsonFailedCount(0);
+      setJobJsonResetStatus(
+        n > 0
+          ? `Reset ${n} file(s) — Start auto / auto update to retry.`
+          : "No failed/stuck job-json files to reset."
+      );
+    } catch (err) {
+      setJobJsonResetStatus(err instanceof Error ? err.message : "Reset failed");
+    } finally {
+      setJobJsonResetting(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!loggedIn) return;
+    void refreshFailedJobJsonCount();
+  }, [loggedIn, refreshFailedJobJsonCount]);
+
   const runAutomation = useCallback(async () => {
     autoRunningRef.current = true;
     setAutoRunning(true);
@@ -913,9 +986,7 @@ export default function App() {
           const codeText = (submitRes.code || "").trim();
           setAutoLastCodePreview(codeText.slice(0, 300));
           if (!codeText) {
-            setAutoStatus("No code returned, skipping update...");
-            await waitBetweenJobs("empty reply");
-            continue;
+            throw new Error("No code returned from ChatGPT");
           }
 
           setAutoStatus("Updating server...");
@@ -940,6 +1011,13 @@ export default function App() {
         } catch (itemErr) {
           const itemErrorMessage = itemErr instanceof Error ? itemErr.message : "Failed to process item.";
           if (currentStoredAt) failedStoredAt.add(currentStoredAt);
+          await markJobJsonFailed({
+            storedAt: currentStoredAt || undefined,
+            filename: nextData.filename || undefined,
+            filePath: nextData.file || undefined,
+            error: itemErrorMessage,
+            phase: "generate",
+          });
           setAutoLastError(itemErrorMessage);
           setAutoStatus("Skipped one failed JSON and continuing...");
           await waitBetweenJobs("after error");
@@ -962,6 +1040,7 @@ export default function App() {
     autoUpdatePath,
     buildNextPathWithExclusions,
     getChatGptTab,
+    markJobJsonFailed,
     openChatGptTab,
     sendMessageToTab,
   ]);
@@ -1077,9 +1156,7 @@ export default function App() {
           const updatesText = (submitRes.code || "").trim();
           setAutoUpdateLastUpdatesPreview(updatesText.slice(0, 300));
           if (!updatesText) {
-            setAutoUpdateStatus("No updates returned, skipping...");
-            await waitBetweenJobs("empty reply");
-            continue;
+            throw new Error("No updates returned from ChatGPT");
           }
 
           setAutoUpdateStatus("Applying updates to server...");
@@ -1104,6 +1181,13 @@ export default function App() {
         } catch (itemErr) {
           const itemErrorMessage = itemErr instanceof Error ? itemErr.message : "Failed to process item.";
           if (currentStoredAt) failedStoredAt.add(currentStoredAt);
+          await markJobJsonFailed({
+            storedAt: currentStoredAt || undefined,
+            filename: nextData.filename || undefined,
+            filePath: nextData.file || undefined,
+            error: itemErrorMessage,
+            phase: "update",
+          });
           setAutoUpdateLastError(itemErrorMessage);
           setAutoUpdateStatus("Skipped one failed JSON and continuing...");
           await waitBetweenJobs("after error");
@@ -1126,6 +1210,7 @@ export default function App() {
     autoUpdateApplyPath,
     buildNextPathWithExclusions,
     getChatGptTab,
+    markJobJsonFailed,
     openChatGptTab,
     sendMessageToTab,
   ]);
@@ -1972,6 +2057,36 @@ export default function App() {
         <summary style={{ margin: "0 0 6px", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}>
           ChatGPT Auto Script
         </summary>
+        <div style={{ marginBottom: "8px", padding: "8px", background: "#fafafa", borderRadius: "6px" }}>
+          <p style={{ margin: "0 0 6px", fontSize: "11px", color: "#52525b" }}>
+            Failed / stuck files in <code>data/job-json</code>
+            {jobJsonFailedCount != null ? ` (${jobJsonFailedCount})` : ""}. Reset puts them back in the
+            generate/update queue.
+          </p>
+          <div style={{ display: "flex", gap: "6px" }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => void refreshFailedJobJsonCount()}
+              disabled={!loggedIn || jobJsonResetting}
+              style={{ flex: 1 }}
+            >
+              Refresh count
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => void resetFailedJobJson()}
+              disabled={!loggedIn || jobJsonResetting || autoRunning || autoUpdateRunning}
+              style={{ flex: 1 }}
+            >
+              {jobJsonResetting ? "Resetting…" : "Reset failed"}
+            </button>
+          </div>
+          {jobJsonResetStatus && (
+            <p style={{ margin: "6px 0 0", fontSize: "11px", color: "#3f3f46" }}>{jobJsonResetStatus}</p>
+          )}
+        </div>
         <div style={{ marginBottom: "6px" }}>
           <label>Initial prompt for each new chat</label>
           <textarea

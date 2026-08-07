@@ -25,33 +25,36 @@ export function hasEmptyProfileTitle(record: Record<string, unknown>): boolean {
 
 export function needsProfileGeneration(record: Record<string, unknown>): boolean {
   const status = typeof record._profileStatus === "string" ? record._profileStatus : "";
-  
+
+  // Failed jobs stay out of the queue until explicitly reset.
+  if (status === "failed") return false;
+
   // If status exists, use it
   if (status) {
     return status === "pending_generation";
   }
-  
+
   // Fallback for old files without _profileStatus: check if title is empty
   return hasEmptyProfileTitle(record);
 }
 
 export function hasCompleteProfile(record: Record<string, unknown>): boolean {
   const profile = (record.profile ?? {}) as Record<string, unknown>;
-  
+
   // Check if profile has basic structure
   if (Object.keys(profile).length === 0) return false;
-  
+
   // For JD update flow, title/summary may be intentionally empty.
   // Consider profile complete if it has meaningful resume content.
   const exp = profile.exp;
   const experience = profile.experience;
   const summary = typeof profile.summary === "string" ? profile.summary.trim() : "";
   const skills = profile.skills;
-  
+
   const hasExp = (Array.isArray(exp) && exp.length > 0) || (Array.isArray(experience) && experience.length > 0);
   const hasSummary = !!summary;
   const hasSkills = Array.isArray(skills) && skills.length > 0;
-  
+
   return hasExp || hasSummary || hasSkills;
 }
 
@@ -59,12 +62,79 @@ export function needsUpdateForJD(record: Record<string, unknown>): boolean {
   const status = typeof record._profileStatus === "string" ? record._profileStatus : "";
   console.log("Checking record for JD update, current status:", status);
 
+  if (status === "failed") return false;
+
   // Update flow is independent from generation status.
   // Any complete profile that has not yet been JD-updated is eligible.
   if (!hasCompleteProfile(record)) return false;
 
   const updatedForJD = record._updatedForJD;
   return !updatedForJD;
+}
+
+/** Jobs that need a Reset before generate/update will pick them up again. */
+export function isFailedOrStuckJobJson(record: Record<string, unknown>): boolean {
+  const status = typeof record._profileStatus === "string" ? record._profileStatus : "";
+  if (status === "failed") return true;
+  // GPT finished but file never left job-json (import failed / interrupted).
+  if (status === "generated") return true;
+  return false;
+}
+
+export function buildFailedJobJsonRecord(
+  record: Record<string, unknown>,
+  opts: { error: string; phase: "generate" | "update" }
+): Record<string, unknown> {
+  const previous =
+    typeof record._profileStatus === "string" && record._profileStatus !== "failed"
+      ? record._profileStatus
+      : typeof record._previousProfileStatus === "string"
+        ? record._previousProfileStatus
+        : "pending_generation";
+  return {
+    ...record,
+    _previousProfileStatus: previous,
+    _profileStatus: "failed",
+    _failedPhase: opts.phase,
+    _lastError: opts.error.slice(0, 500),
+    _failedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Restore a failed/stuck job-json so generate or update can pick it up again.
+ * - Prefer previous status when present
+ * - Complete profiles default to generated + not-yet-JD-updated (update queue)
+ * - Otherwise pending_generation (generate queue)
+ */
+export function buildResetJobJsonRecord(record: Record<string, unknown>): Record<string, unknown> {
+  const previous =
+    typeof record._previousProfileStatus === "string" ? record._previousProfileStatus.trim() : "";
+  const failedPhase =
+    typeof record._failedPhase === "string" ? record._failedPhase.trim() : "";
+
+  let nextStatus = "pending_generation";
+  if (previous === "pending_generation" || previous === "generated") {
+    nextStatus = previous;
+  } else if (failedPhase === "update" || hasCompleteProfile(record)) {
+    nextStatus = "generated";
+  }
+
+  // Always allow another generate pass when the failure was during generate.
+  if (failedPhase === "generate") {
+    nextStatus = "pending_generation";
+  }
+
+  const reset: Record<string, unknown> = {
+    ...record,
+    _profileStatus: nextStatus,
+    _updatedForJD: false,
+  };
+  delete reset._lastError;
+  delete reset._failedAt;
+  delete reset._failedPhase;
+  delete reset._previousProfileStatus;
+  return reset;
 }
 
 export async function listTopLevelJsonFiles(storageDir: string): Promise<string[]> {

@@ -1260,10 +1260,10 @@ function appendPromptConditions(lines: string[], conditions?: string): void {
   );
 }
 
-/** Max Lever questions per GPT call — larger batches cause truncated single-item responses. */
-export const LEVER_BATCH_CHUNK_SIZE = 20;
-/** Paylocity forms are huge; keep chunks small so GPT can finish compact JSON. */
-export const PAYLOCITY_BATCH_CHUNK_SIZE = 12;
+/** @deprecated Unused — bid QA now sends one batch per job (no chunking). */
+export const LEVER_BATCH_CHUNK_SIZE = 0;
+/** @deprecated Unused — bid QA now sends one batch per job (no chunking). */
+export const PAYLOCITY_BATCH_CHUNK_SIZE = 0;
 
 /** Slim profile for batch prompts — full JSON blows the context window and crowds out answers. */
 export function profileForBatchPrompt(

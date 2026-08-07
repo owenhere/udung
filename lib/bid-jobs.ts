@@ -29,6 +29,7 @@ export type BidPlatform =
   | "gem"
   | "adp"
   | "paycom"
+  | "paylocity"
   | "generic";
 
 export const AUTO_BID_PLATFORMS: BidPlatform[] = [
@@ -162,6 +163,7 @@ export function detectBidPlatform(url: string): BidPlatform {
   if (/jobs\.gem\.com/.test(u) || /\.gem\.com\/.*job/i.test(u)) return "gem";
   if (/adp\.com/.test(u)) return "adp";
   if (/paycomonline\.net/.test(u)) return "paycom";
+  if (/paylocity\.com/.test(u)) return "paylocity";
   return "generic";
 }
 

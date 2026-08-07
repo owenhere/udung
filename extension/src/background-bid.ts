@@ -44,8 +44,6 @@ import {
   parseBatchQaJsonResponse,
   parseLeverBatchQaJsonResponse,
   parseRawBatchJson,
-  LEVER_BATCH_CHUNK_SIZE,
-  PAYLOCITY_BATCH_CHUNK_SIZE,
   questionLabelForMatch,
   questionLabelsMatchForFuzzy,
 } from "./chatgpt-parse";
@@ -1186,20 +1184,8 @@ async function resolveBatchQuestionAnswers(
     };
   }
 
-  const batchChunkSize =
-    platform === "paylocity"
-      ? PAYLOCITY_BATCH_CHUNK_SIZE
-      : platform === "lever"
-        ? LEVER_BATCH_CHUNK_SIZE
-        : 0;
-  const pendingChunks: (typeof pending)[] =
-    batchChunkSize > 0 && pending.length > batchChunkSize
-      ? Array.from(
-          { length: Math.ceil(pending.length / batchChunkSize) },
-          (_, i) =>
-            pending.slice(i * batchChunkSize, (i + 1) * batchChunkSize)
-        )
-      : [pending];
+  // One GPT batch per job — chunking spawned multiple ChatGPT chats per apply and burned rate limits.
+  const pendingChunks: (typeof pending)[] = [pending];
 
   const batchAnswers: Record<string, string> = {};
   let parsedBatch: unknown = null;
