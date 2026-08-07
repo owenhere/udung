@@ -68,6 +68,21 @@ export function mount(root) {
           <button type="button" class="danger" id="btnResumeStop" disabled>Stop</button>
         </div>
         <div class="progress" id="resumeProgress"></div>
+
+        <div class="field-block" style="margin-top:12px;padding:10px;border:1px solid #e4e4e7;border-radius:8px;background:#fafafa">
+          <label class="field">Failed / stuck job-json</label>
+          <p class="hint" style="margin-top:4px">
+            After generate/update errors (or GPT finished but import never ran), files are marked failed and leave the queue.
+            Reset puts them back so Start can retry.
+          </p>
+          <p class="hint" id="failedJobJsonCount" style="margin-top:6px">Failed/stuck: —</p>
+          <div class="bar" style="margin-top:8px">
+            <button type="button" id="btnRefreshFailedJobJson">Refresh count</button>
+            <button type="button" class="primary" id="btnResetFailedJobJson">Reset failed</button>
+          </div>
+          <p class="hint" id="failedJobJsonStatus" style="margin-top:6px"></p>
+        </div>
+
         <p class="hint">
           Log into ChatGPT in Session A on the left. Keep this dashboard tab focused while the worker runs
           (no debugger mode).
@@ -281,6 +296,67 @@ export function mount(root) {
     await bg("stopResumeWorker");
     resumePoll.refresh();
   });
+
+  async function refreshFailedJobJsonCount() {
+    const countEl = root.querySelector("#failedJobJsonCount");
+    const statusEl = root.querySelector("#failedJobJsonStatus");
+    try {
+      const data = await herexApi("/api/extension/job-json/reset-failed");
+      const count = typeof data.count === "number" ? data.count : 0;
+      if (countEl) {
+        const samples = Array.isArray(data.samples) && data.samples.length
+          ? ` · e.g. ${data.samples.slice(0, 3).join(", ")}`
+          : "";
+        countEl.textContent = `Failed/stuck: ${count}${samples}`;
+      }
+      return count;
+    } catch (e) {
+      if (countEl) countEl.textContent = "Failed/stuck: (error)";
+      if (statusEl) statusEl.textContent = e instanceof Error ? e.message : String(e);
+      return null;
+    }
+  }
+
+  root.querySelector("#btnRefreshFailedJobJson")?.addEventListener("click", async () => {
+    const statusEl = root.querySelector("#failedJobJsonStatus");
+    if (statusEl) statusEl.textContent = "Refreshing…";
+    const count = await refreshFailedJobJsonCount();
+    if (statusEl && count != null) {
+      statusEl.textContent = count > 0 ? `${count} file(s) ready to reset.` : "No failed/stuck files.";
+    }
+  });
+
+  root.querySelector("#btnResetFailedJobJson")?.addEventListener("click", async () => {
+    const startBtn = root.querySelector("#btnResumeStart");
+    const resetBtn = root.querySelector("#btnResetFailedJobJson");
+    const statusEl = root.querySelector("#failedJobJsonStatus");
+    if (startBtn?.disabled) {
+      showFlash("err", "Stop the resume worker before resetting failed files.");
+      return;
+    }
+    try {
+      showFlash();
+      if (resetBtn) resetBtn.disabled = true;
+      if (statusEl) statusEl.textContent = "Resetting failed job-json files…";
+      const data = await herexApi("/api/extension/job-json/reset-failed", { method: "POST" });
+      const n = typeof data.resetCount === "number" ? data.resetCount : 0;
+      await refreshFailedJobJsonCount();
+      if (statusEl) {
+        statusEl.textContent =
+          n > 0
+            ? `Reset ${n} file(s). Select mode and Start to retry.`
+            : "No failed/stuck job-json files to reset.";
+      }
+      showFlash("ok", n > 0 ? `Reset ${n} failed/stuck file(s).` : "Nothing to reset.");
+    } catch (e) {
+      if (statusEl) statusEl.textContent = e instanceof Error ? e.message : String(e);
+      showFlash("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      if (resetBtn) resetBtn.disabled = false;
+    }
+  });
+
+  void refreshFailedJobJsonCount();
 
   root.querySelector("#btnQaStart").addEventListener("click", async () => {
     try {
