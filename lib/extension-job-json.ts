@@ -72,12 +72,16 @@ export function needsUpdateForJD(record: Record<string, unknown>): boolean {
   return !updatedForJD;
 }
 
-/** Jobs that need a Reset before generate/update will pick them up again. */
+/** Unfinished or failed job-json still sitting in the queue folder. */
 export function isFailedOrStuckJobJson(record: Record<string, unknown>): boolean {
-  const status = typeof record._profileStatus === "string" ? record._profileStatus : "";
+  const status = typeof record._profileStatus === "string" ? record._profileStatus.trim() : "";
+  // Explicitly marked failed by the worker.
   if (status === "failed") return true;
   // GPT finished but file never left job-json (import failed / interrupted).
   if (status === "generated") return true;
+  // Still waiting for a successful generate (rate-limit / skip / older runs never set "failed").
+  if (status === "pending_generation" || !status) return true;
+  if (typeof record._lastError === "string" && record._lastError.trim()) return true;
   return false;
 }
 
@@ -102,32 +106,13 @@ export function buildFailedJobJsonRecord(
 }
 
 /**
- * Restore a failed/stuck job-json so generate or update can pick it up again.
- * - Prefer previous status when present
- * - Complete profiles default to generated + not-yet-JD-updated (update queue)
- * - Otherwise pending_generation (generate queue)
+ * Restore a failed/stuck/unfinished job-json for another generate/update attempt.
+ * Always returns to pending_generation + not JD-updated so both queues can pick it up.
  */
 export function buildResetJobJsonRecord(record: Record<string, unknown>): Record<string, unknown> {
-  const previous =
-    typeof record._previousProfileStatus === "string" ? record._previousProfileStatus.trim() : "";
-  const failedPhase =
-    typeof record._failedPhase === "string" ? record._failedPhase.trim() : "";
-
-  let nextStatus = "pending_generation";
-  if (previous === "pending_generation" || previous === "generated") {
-    nextStatus = previous;
-  } else if (failedPhase === "update" || hasCompleteProfile(record)) {
-    nextStatus = "generated";
-  }
-
-  // Always allow another generate pass when the failure was during generate.
-  if (failedPhase === "generate") {
-    nextStatus = "pending_generation";
-  }
-
   const reset: Record<string, unknown> = {
     ...record,
-    _profileStatus: nextStatus,
+    _profileStatus: "pending_generation",
     _updatedForJD: false,
   };
   delete reset._lastError;

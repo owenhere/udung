@@ -70,12 +70,12 @@ export function mount(root) {
         <div class="progress" id="resumeProgress"></div>
 
         <div class="field-block" style="margin-top:12px;padding:10px;border:1px solid #e4e4e7;border-radius:8px;background:#fafafa">
-          <label class="field">Failed / stuck job-json</label>
+          <label class="field">Unfinished / failed job-json</label>
           <p class="hint" style="margin-top:4px">
-            After generate/update errors (or GPT finished but import never ran), files are marked failed and leave the queue.
-            Reset puts them back so Start can retry.
+            Counts files still in <code>data/job-json</code> (pending_generation, failed, or stuck generated).
+            Reset clears error flags and sets them back to <code>pending_generation</code> for retry.
           </p>
-          <p class="hint" id="failedJobJsonCount" style="margin-top:6px">Failed/stuck: —</p>
+          <p class="hint" id="failedJobJsonCount" style="margin-top:6px">Unfinished/failed: —</p>
           <div class="bar" style="margin-top:8px">
             <button type="button" id="btnRefreshFailedJobJson">Refresh count</button>
             <button type="button" class="primary" id="btnResetFailedJobJson">Reset failed</button>
@@ -303,15 +303,21 @@ export function mount(root) {
     try {
       const data = await herexApi("/api/extension/job-json/reset-failed");
       const count = typeof data.count === "number" ? data.count : 0;
+      const by = data.byStatus && typeof data.byStatus === "object" ? data.byStatus : {};
+      const parts = [];
+      if (by.pending_generation) parts.push(`${by.pending_generation} pending`);
+      if (by.failed) parts.push(`${by.failed} failed`);
+      if (by.generated) parts.push(`${by.generated} stuck generated`);
       if (countEl) {
+        const detail = parts.length ? ` (${parts.join(", ")})` : "";
         const samples = Array.isArray(data.samples) && data.samples.length
           ? ` · e.g. ${data.samples.slice(0, 3).join(", ")}`
           : "";
-        countEl.textContent = `Failed/stuck: ${count}${samples}`;
+        countEl.textContent = `Unfinished/failed: ${count}${detail}${samples}`;
       }
       return count;
     } catch (e) {
-      if (countEl) countEl.textContent = "Failed/stuck: (error)";
+      if (countEl) countEl.textContent = "Unfinished/failed: (error)";
       if (statusEl) statusEl.textContent = e instanceof Error ? e.message : String(e);
       return null;
     }
@@ -322,7 +328,8 @@ export function mount(root) {
     if (statusEl) statusEl.textContent = "Refreshing…";
     const count = await refreshFailedJobJsonCount();
     if (statusEl && count != null) {
-      statusEl.textContent = count > 0 ? `${count} file(s) ready to reset.` : "No failed/stuck files.";
+      statusEl.textContent =
+        count > 0 ? `${count} file(s) in job-json (pending/failed/stuck).` : "No unfinished job-json files.";
     }
   });
 
@@ -337,17 +344,17 @@ export function mount(root) {
     try {
       showFlash();
       if (resetBtn) resetBtn.disabled = true;
-      if (statusEl) statusEl.textContent = "Resetting failed job-json files…";
+      if (statusEl) statusEl.textContent = "Resetting unfinished/failed job-json files…";
       const data = await herexApi("/api/extension/job-json/reset-failed", { method: "POST" });
       const n = typeof data.resetCount === "number" ? data.resetCount : 0;
       await refreshFailedJobJsonCount();
       if (statusEl) {
         statusEl.textContent =
           n > 0
-            ? `Reset ${n} file(s). Select mode and Start to retry.`
-            : "No failed/stuck job-json files to reset.";
+            ? `Reset ${n} file(s) to pending_generation. Select mode and Start to retry.`
+            : "No unfinished/failed job-json files to reset.";
       }
-      showFlash("ok", n > 0 ? `Reset ${n} failed/stuck file(s).` : "Nothing to reset.");
+      showFlash("ok", n > 0 ? `Reset ${n} file(s).` : "Nothing to reset.");
     } catch (e) {
       if (statusEl) statusEl.textContent = e instanceof Error ? e.message : String(e);
       showFlash("err", e instanceof Error ? e.message : String(e));

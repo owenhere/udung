@@ -19,6 +19,12 @@ export async function GET(request: Request) {
     const storageDir = await ensureExtensionStorageDirExists();
     const files = await listTopLevelJsonFiles(storageDir);
     let count = 0;
+    const byStatus: Record<string, number> = {
+      pending_generation: 0,
+      failed: 0,
+      generated: 0,
+      other: 0,
+    };
     const samples: string[] = [];
 
     for (const filePath of files) {
@@ -27,17 +33,23 @@ export async function GET(request: Request) {
         const parsed = JSON.parse(raw) as Record<string, unknown>;
         if (!isFailedOrStuckJobJson(parsed)) continue;
         count += 1;
+        const status =
+          typeof parsed._profileStatus === "string" && parsed._profileStatus.trim()
+            ? parsed._profileStatus.trim()
+            : "pending_generation";
+        if (status in byStatus) byStatus[status] = (byStatus[status] || 0) + 1;
+        else byStatus.other = (byStatus.other || 0) + 1;
         if (samples.length < 8) {
           const company =
             typeof parsed.company === "string" ? parsed.company.trim() : path.basename(filePath);
-          samples.push(company);
+          samples.push(`${company} [${status}]`);
         }
       } catch {
         // ignore
       }
     }
 
-    return NextResponse.json({ success: true, count, samples });
+    return NextResponse.json({ success: true, count, byStatus, samples, storageDir });
   } catch (error) {
     return NextResponse.json(
       {
