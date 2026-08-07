@@ -458,10 +458,27 @@ export default function App() {
         const phase = msg.phase as string;
         if (typeof msg.status === "string") setQaWorkerStatus(msg.status);
         if (typeof msg.processed === "number") setQaWorkerProcessed(msg.processed);
-        if (typeof msg.lastError === "string") setQaWorkerLastError(msg.lastError);
+        if (typeof msg.lastError === "string") {
+          // Sticky ChatGPT recovery is status-only — don't keep it as a red error.
+          const err = msg.lastError.trim();
+          setQaWorkerLastError(
+            /CHATGPT_STUCK|still generating from a previous turn|Worker will open a new chat/i.test(
+              err
+            )
+              ? ""
+              : err
+          );
+        }
         setQaWorkerRunning(phase !== "stopped" && phase !== "error");
         if (phase === "error" && typeof msg.status === "string") {
-          setQaWorkerLastError(msg.status);
+          const err = msg.status.trim();
+          setQaWorkerLastError(
+            /CHATGPT_STUCK|still generating from a previous turn|Worker will open a new chat/i.test(
+              err
+            )
+              ? ""
+              : err
+          );
         }
       }
 
@@ -479,7 +496,16 @@ export default function App() {
           }>;
         };
         if (typeof progress.status === "string") setBidStatus(progress.status);
-        if (typeof progress.lastError === "string") setBidLastError(progress.lastError);
+        if (typeof progress.lastError === "string") {
+          const err = progress.lastError.trim();
+          setBidLastError(
+            /CHATGPT_STUCK|still generating from a previous turn|Worker will open a new chat/i.test(
+              err
+            )
+              ? ""
+              : err
+          );
+        }
         if (Array.isArray(progress.results)) setBidResults(progress.results);
         setBidRunning(!!progress.running);
       }

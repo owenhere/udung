@@ -10,9 +10,18 @@ import {
 import { fetchWithAuth } from "./api";
 import {
   buildBatchQuestionsJsonPrompt,
+  buildPaylocityBatchQuestionsJsonPrompt,
   createQaJob,
   waitForQaAnswer,
+  paylocityGptPromptLabel,
 } from "./qa-api";
+
+/** Sticky ChatGPT UI — worker opens a new chat; bid may requeue the QA job once. */
+function isStickyChatGptError(message: string): boolean {
+  return /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response/i.test(
+    message
+  );
+}
 import {
   mapFreeformAnswerToChoiceOptions,
   isGreenhouseAsyncLocationLabel,
@@ -36,6 +45,7 @@ import {
   parseLeverBatchQaJsonResponse,
   parseRawBatchJson,
   LEVER_BATCH_CHUNK_SIZE,
+  PAYLOCITY_BATCH_CHUNK_SIZE,
   questionLabelForMatch,
   questionLabelsMatchForFuzzy,
 } from "./chatgpt-parse";
@@ -58,6 +68,7 @@ import {
   storeLeverFieldAnswer,
 } from "./bid/platforms/lever";
 import { workableApplyUrl } from "./bid/platforms/workable";
+import { paylocityApplyUrl } from "./bid/platforms/paylocity";
 import {
   isGreenhouseCustomQuestionKey,
 } from "./bid/platforms/greenhouse";
@@ -358,12 +369,273 @@ function isNaFallbackAnswer(value: string | undefined): boolean {
   return /^n\/?a$/i.test(v) || /^n\.?a\.?$/i.test(v);
 }
 
+function isPaylocityHomePhoneField(field: {
+  label?: string;
+  key?: string;
+  inputName?: string;
+}): boolean {
+  const blob = `${field.key || ""} ${field.label || ""} ${field.inputName || ""}`.toLowerCase();
+  return /home phone/.test(blob) || field.inputName === "phone" || field.key === "paylocity-phone";
+}
+
+function isPaylocityResponsibilitiesField(field: {
+  label?: string;
+  key?: string;
+  inputName?: string;
+}): boolean {
+  const blob = `${field.key || ""} ${field.label || ""} ${field.inputName || ""}`.toLowerCase();
+  return /responsibilit/.test(blob);
+}
+
+/** Skip GPT for fields we fill locally or always leave empty (keeps batches small). */
+function shouldSkipPaylocityGptField(field: {
+  label?: string;
+  key?: string;
+  inputName?: string;
+}): boolean {
+  if (isPaylocityHomePhoneField(field)) return true;
+  if (isPaylocityResponsibilitiesField(field)) return true;
+  const blob = `${field.label || ""} ${field.inputName || ""} ${field.key || ""}`.toLowerCase();
+  if (/company (website|url|phone)/.test(blob) || /companyUrl|companyPhone/i.test(field.inputName || "")) {
+    return true;
+  }
+  // Available to Start — always today from local fill.
+  if (/available to start|date available|dateavailabletostart/i.test(blob)) return true;
+  // Personal site-address (and county): GPT often returns "N/A", which blocks profile fill.
+  // City/state come from profile.info.location; street/zip only when we actually have them.
+  if (/public-site-address/i.test(blob)) return true;
+  const label = (field.label || "").toLowerCase().trim();
+  if (
+    /^(country|state|city|county|zip|postal|zip code)$/i.test(label) ||
+    /^address( line [12])?$/i.test(label)
+  ) {
+    // Only skip bare location labels when they are the personal/site address block —
+    // work-history is handled below; education country/state still go to GPT when needed.
+    if (/public-site-address|paylocity-(country|state|city|county|zip|address)/i.test(blob)) {
+      return true;
+    }
+  }
+  // Work-history county — leave blank.
+  if (
+    /workhistory|work-history|candidate-work-history/i.test(blob) &&
+    (/^county$/i.test((field.label || "").trim()) || /county/i.test(field.inputName || ""))
+  ) {
+    return true;
+  }
+  // Employer location: filled from profile.experience — never from home zip conditions.
+  if (isPaylocityWorkHistoryLocationField(field)) return true;
+  return false;
+}
+
+/**
+ * Match location tokens without scanning `paylocity-*` keys — the platform
+ * prefix contains the substring "city", which wrongly classified every WH field
+ * as a city field and prefills "Santa Monica" into company/position/etc.
+ */
+function paylocityMatchBlob(field: {
+  label?: string;
+  key?: string;
+  inputName?: string;
+}): string {
+  const key = (field.key || "").replace(/^paylocity-/i, "");
+  return `${field.inputName || ""} ${key} ${field.label || ""}`.toLowerCase();
+}
+
+function isPaylocityWorkHistoryLocationField(field: {
+  label?: string;
+  key?: string;
+  inputName?: string;
+}): boolean {
+  const blob = paylocityMatchBlob(field);
+  if (!/workhistory|work-history|candidate-work-history/i.test(blob)) return false;
+  const label = (field.label || "").toLowerCase().trim();
+  if (
+    /^(country|state|city|county|zip|postal|zip code)$/i.test(label) ||
+    /^address( line [12])?$/i.test(label)
+  ) {
+    return true;
+  }
+  const input = (field.inputName || "").toLowerCase();
+  return /(^|[.\-_])(country|us-state|state|city|county|zip|address)([.\-_]|$)/i.test(input);
+}
+
+function workHistoryIndexFromField(field: {
+  key?: string;
+  inputName?: string;
+}): number {
+  const id = `${field.inputName || ""} ${field.key || ""}`;
+  const m =
+    id.match(/candidate-work-history-address-(\d+)/i) ||
+    id.match(/work-history-address-(\d+)/i) ||
+    id.match(/workHistory[.\-][a-zA-Z]+[.\-](\d+)/i) ||
+    id.match(/workHistory(?:CompanyName|Position)(\d+)/i);
+  return m ? Number(m[1]) : -1;
+}
+
+function parsePaylocityEmployerLocation(location: string): {
+  city: string;
+  state: string;
+  country: string;
+  county: string;
+} {
+  const cleaned = (location || "")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return { city: "", state: "", country: "United States", county: "" };
+
+  // "Santa Monica, CA" / "McLean, VA" / "San Antonio, TX"
+  const withAbbr = cleaned.match(/^(.+?),\s*([A-Za-z]{2})\s*$/);
+  if (withAbbr) {
+    const city = withAbbr[1]!.trim();
+    return {
+      city,
+      state: withAbbr[2]!.toUpperCase(),
+      country: "United States",
+      county: "",
+    };
+  }
+
+  // "Santa Monica, California"
+  const withName = cleaned.match(/^(.+?),\s*([A-Za-z][A-Za-z\s]+)$/);
+  if (withName) {
+    const city = withName[1]!.trim();
+    const stateRaw = withName[2]!.trim();
+    const abbr =
+      stateRaw.length === 2
+        ? stateRaw.toUpperCase()
+        : ({
+            alabama: "AL", alaska: "AK", arizona: "AZ", arkansas: "AR", california: "CA",
+            colorado: "CO", connecticut: "CT", delaware: "DE", florida: "FL", georgia: "GA",
+            hawaii: "HI", idaho: "ID", illinois: "IL", indiana: "IN", iowa: "IA", kansas: "KS",
+            kentucky: "KY", louisiana: "LA", maine: "ME", maryland: "MD", massachusetts: "MA",
+            michigan: "MI", minnesota: "MN", mississippi: "MS", missouri: "MO", montana: "MT",
+            nebraska: "NE", nevada: "NV", "new hampshire": "NH", "new jersey": "NJ",
+            "new mexico": "NM", "new york": "NY", "north carolina": "NC", "north dakota": "ND",
+            ohio: "OH", oklahoma: "OK", oregon: "OR", pennsylvania: "PA", "rhode island": "RI",
+            "south carolina": "SC", "south dakota": "SD", tennessee: "TN", texas: "TX", utah: "UT",
+            vermont: "VT", virginia: "VA", washington: "WA", "west virginia": "WV",
+            wisconsin: "WI", wyoming: "WY", "district of columbia": "DC",
+          } as Record<string, string>)[stateRaw.toLowerCase()] || "";
+    if (abbr) {
+      return { city, state: abbr, country: "United States", county: "" };
+    }
+  }
+
+  return {
+    city: cleaned,
+    state: "",
+    country: "United States",
+    county: "",
+  };
+}
+
+function storePaylocityAnswer(
+  answers: Record<string, string>,
+  field: { label: string; key: string; inputName?: string },
+  value: string,
+  gptKeyFor: (field: { label: string; key: string; inputName?: string; type?: string }) => string
+): void {
+  if (!value.trim()) return;
+  const key = gptKeyFor(field);
+  answers[key] = value;
+  if (field.key) answers[field.key] = value;
+  if (field.inputName) {
+    answers[field.inputName] = value;
+    answers[field.inputName.replace(/\./g, "-")] = value;
+  }
+}
+
+/** Prefill work-history employer location from profile.experience[i].location (not home address). */
+function prefillPaylocityWorkHistoryLocationsFromProfile(
+  answers: Record<string, string>,
+  fields: Array<{ label: string; key: string; inputName?: string }>,
+  profile: Record<string, unknown> | null | undefined,
+  gptKeyFor: (field: { label: string; key: string; inputName?: string; type?: string }) => string
+): void {
+  const experience = Array.isArray(profile?.experience)
+    ? (profile!.experience as Array<{ location?: string; company?: string }>)
+    : [];
+  if (!experience.length) return;
+
+  for (const field of fields) {
+    if (!isPaylocityWorkHistoryLocationField(field)) continue;
+    const idx = workHistoryIndexFromField(field);
+    if (idx < 0 || !experience[idx]) continue;
+    const loc = parsePaylocityEmployerLocation(experience[idx]!.location || "");
+    const label = (field.label || "").toLowerCase().trim();
+    const input = (field.inputName || "").toLowerCase();
+
+    // Never prefill employer zip/street/county — leave blank (only city + state).
+    if (label.includes("zip") || /(^|[.\-_])zip([.\-_]|$)/i.test(input)) continue;
+    if (
+      /address line [12]|address-[12]/.test(label) ||
+      /address-[12]/.test(input)
+    ) {
+      continue;
+    }
+    if (label === "county" || /(^|[.\-_])county([.\-_]|$)/i.test(input)) continue;
+
+    let value = "";
+    if (label === "country" || /(^|[.\-_])country([.\-_]|$)/i.test(input)) {
+      value = loc.country || "United States";
+    } else if (label === "state" || /us-state|(^|[.\-_])state([.\-_]|$)/i.test(input)) {
+      value = loc.state;
+    } else if (label === "city" || /(^|[.\-_])city([.\-_]|$)/i.test(input)) {
+      value = loc.city;
+    }
+
+    if (value) storePaylocityAnswer(answers, field, value, gptKeyFor);
+  }
+}
+
+/** Prefill work-history responsibilities from profile bullets (not GPT — too long for batch). */
+function prefillPaylocityResponsibilitiesFromProfile(
+  answers: Record<string, string>,
+  fields: Array<{ label: string; key: string; inputName?: string }>,
+  profile: Record<string, unknown> | null | undefined,
+  gptKeyFor: (field: { label: string; key: string; inputName?: string; type?: string }) => string
+): void {
+  const experience = Array.isArray(profile?.experience)
+    ? (profile!.experience as Array<{ company?: string; descriptionLines?: string[] }>)
+    : [];
+  if (!experience.length) return;
+
+  for (const field of fields) {
+    if (!isPaylocityResponsibilitiesField(field)) continue;
+    const id = `${field.inputName || ""} ${field.key || ""}`;
+    const idxMatch =
+      id.match(/workHistory[.\-]responsibilities[.\-](\d+)/i) ||
+      id.match(/responsibilities[.\-](\d+)/i);
+    const idx = idxMatch ? Number(idxMatch[1]) : -1;
+    const exp = idx >= 0 ? experience[idx] : null;
+    const lines = exp?.descriptionLines?.filter((l) => l?.trim()) ?? [];
+    if (!lines.length) continue;
+    const rewritten = lines.join(" ").replace(/\s+/g, " ").trim().slice(0, 4499);
+    storePaylocityAnswer(answers, field, rewritten, gptKeyFor);
+  }
+}
+
+/** Replace thin GPT responsibilities + ensure employer locations from profile. */
+function enrichPaylocityBatchAnswers(
+  answers: Record<string, string>,
+  pending: Array<{ label: string; key: string; inputName?: string }>,
+  profile: Record<string, unknown> | null | undefined,
+  gptKeyFor: (field: { label: string; key: string; inputName?: string; type?: string }) => string
+): void {
+  prefillPaylocityResponsibilitiesFromProfile(answers, pending, profile, gptKeyFor);
+  prefillPaylocityWorkHistoryLocationsFromProfile(answers, pending, profile, gptKeyFor);
+}
+
 /** Essays / URLs / salary — never invent "N/A" when GPT mapping missed field.key. */
-function shouldNeverAutofillNA(field: { label: string; type?: string; key?: string }): boolean {
+function shouldNeverAutofillNA(field: { label: string; type?: string; key?: string; inputName?: string }): boolean {
   const label = field.label || "";
   if (isLinkedInProfileLabel(label)) return true;
   const key = label.toLowerCase();
   if (/\b(linkedin|website|portfolio|github|personal site|url)\b/.test(key)) return true;
+  if (/\bcompany (website|url|phone)\b/i.test(label) || /companyUrl|companyPhone/i.test(field.inputName || "")) {
+    return true;
+  }
   if (/\b(salary|compensation|pay expectation|minimum salary)\b/.test(key)) return true;
   // Required sourcing / pronouns — blank is better than inventing "N/A".
   if (/\b(how did you (hear|learn|find)|where did you (hear|learn)|referred by)\b/i.test(label)) {
@@ -380,7 +652,10 @@ function existingAnswerForField(
   field: { key: string; label: string; inputName?: string },
   answers: Record<string, string>
 ): string {
-  const bareKey = field.key.replace(/^(gh|ashby|lever|workable|gem|jobdiva|applytojob|rippling)-/, "");
+  const bareKey = field.key.replace(
+    /^(gh|ashby|lever|workable|gem|jobdiva|applytojob|rippling|paylocity)-/,
+    ""
+  );
   const candidates = [
     answers[field.key],
     field.inputName ? answers[field.inputName] : "",
@@ -462,7 +737,7 @@ function storeAnswer(
     return;
   }
   const matchLabel = questionLabelForMatch(field.label);
-  const bareKey = field.key.replace(/^(gh|ashby|lever|workable|gem|jobdiva|applytojob|rippling)-/, "");
+  const bareKey = field.key.replace(/^(gh|ashby|lever|workable|gem|jobdiva|applytojob|rippling|paylocity)-/, "");
   const isCustomQuestion = /^question_/i.test(bareKey) || /^question_/i.test(field.inputName || "");
 
   answers[field.key] = trimmed;
@@ -495,12 +770,18 @@ function storeAnswer(
 }
 
 function gptPendingExclusionReason(
-  field: { label: string; key: string; type: string },
+  field: { label: string; key: string; type: string; inputName?: string },
   answers: Record<string, string>,
   platform: BidPlatform
 ): string | null {
   if (!shouldResolveField(field)) {
     return `shouldResolveField=false (type=${field.type})`;
+  }
+  if (platform === "paylocity" && isPaylocityHomePhoneField(field)) {
+    return "paylocity_home_phone_always_empty";
+  }
+  if (platform === "paylocity" && shouldSkipPaylocityGptField(field)) {
+    return "paylocity_skip_gpt_local_fill";
   }
   if (answers[field.key]?.trim()) return `answerAlreadySet:field.key=${field.key}`;
   const stable = platformStableGptKey(platform, field);
@@ -531,11 +812,19 @@ function greenhouseGptKeyForField(field: { key: string; label: string }): string
 
 function platformStableGptKey(
   platform: BidPlatform,
-  field: { key: string; label: string }
+  field: { key: string; label: string; inputName?: string }
 ): string | undefined {
   if (platform === "lever") return leverGptKeyForField(field);
   if (platform === "ashby") return ashbyGptKeyForField(field);
   if (platform === "greenhouse") return greenhouseGptKeyForField(field);
+  if (platform === "paylocity") {
+    const fromInput = field.inputName?.trim();
+    if (fromInput) {
+      return fromInput.replace(/^info\./, "").replace(/\./g, "-");
+    }
+    if (field.key.startsWith("paylocity-")) return field.key.slice("paylocity-".length);
+    return undefined;
+  }
   const prefix = `${platform}-`;
   if (field.key.startsWith(prefix)) return field.key.slice(prefix.length);
   return undefined;
@@ -550,7 +839,8 @@ function useStableIdGptBatch(platform: BidPlatform, _greenhouseRemixEmbed?: bool
     platform === "gem" ||
     platform === "jobdiva" ||
     platform === "applytojob" ||
-    platform === "rippling"
+    platform === "rippling" ||
+    platform === "paylocity"
   );
 }
 
@@ -666,11 +956,13 @@ function dedupeFieldsForGptPending<T extends { label: string; key: string }>(
   platform: BidPlatform,
   greenhouseRemixEmbed?: boolean
 ): T[] {
-  // Greenhouse / Remix / Ashby / Lever use stable field ids — never label-dedupe them.
+  // Greenhouse / Remix / Ashby / Lever / Paylocity use stable field ids — never label-dedupe them.
+  // Paylocity work history repeats "Company Name" / "Responsibilities" per entry.
   if (
     platform === "lever" ||
     platform === "greenhouse" ||
     platform === "ashby" ||
+    platform === "paylocity" ||
     greenhouseRemixEmbed
   ) {
     return fields;
@@ -814,10 +1106,22 @@ async function resolveBatchQuestionAnswers(
 
   pending = ensureGptFieldsInPending(uniqueFields, pending);
 
+  if (platform === "paylocity") {
+    // Local fill for long responsibilities + employer locations; drop GPT-skipped fields.
+    const keyFor = (field: { label: string; key: string; inputName?: string }) =>
+      platformStableGptKey(platform, field) || field.inputName || field.key;
+    prefillPaylocityResponsibilitiesFromProfile(answers, uniqueFields, job.profile, keyFor);
+    prefillPaylocityWorkHistoryLocationsFromProfile(answers, uniqueFields, job.profile, keyFor);
+    pending = pending.filter((field) => !shouldSkipPaylocityGptField(field));
+  }
+
   const stableIdBatch = useStableIdGptBatch(platform, resolveOpts.greenhouseRemixEmbed);
 
-  const gptPromptLabel = (field: (typeof pending)[number]) =>
-    platform === "lever" ? leverPromptLabelForField(field, pending) : field.label;
+  const gptPromptLabel = (field: (typeof pending)[number]) => {
+    if (platform === "lever") return leverPromptLabelForField(field, pending);
+    if (platform === "paylocity") return paylocityGptPromptLabel(field);
+    return field.label;
+  };
 
   const gptAnswerKey = (field: (typeof pending)[number]) => {
     const stable = platformStableGptKey(platform, field);
@@ -882,15 +1186,18 @@ async function resolveBatchQuestionAnswers(
     };
   }
 
+  const batchChunkSize =
+    platform === "paylocity"
+      ? PAYLOCITY_BATCH_CHUNK_SIZE
+      : platform === "lever"
+        ? LEVER_BATCH_CHUNK_SIZE
+        : 0;
   const pendingChunks: (typeof pending)[] =
-    platform === "lever" && pending.length > LEVER_BATCH_CHUNK_SIZE
+    batchChunkSize > 0 && pending.length > batchChunkSize
       ? Array.from(
-          { length: Math.ceil(pending.length / LEVER_BATCH_CHUNK_SIZE) },
+          { length: Math.ceil(pending.length / batchChunkSize) },
           (_, i) =>
-            pending.slice(
-              i * LEVER_BATCH_CHUNK_SIZE,
-              (i + 1) * LEVER_BATCH_CHUNK_SIZE
-            )
+            pending.slice(i * batchChunkSize, (i + 1) * batchChunkSize)
         )
       : [pending];
 
@@ -902,37 +1209,57 @@ async function resolveBatchQuestionAnswers(
     const chunk = pendingChunks[chunkIndex]!;
     const chunkTotal = pendingChunks.length;
 
-    const prompt = buildBatchQuestionsJsonPrompt({
-      questions: chunk.map((field) => ({
-        label: platform === "lever" ? field.label : gptPromptLabel(field),
-        inputName:
-          platform === "lever"
-            ? leverGptKeyForField(field)
-            : gptAnswerKey(field),
-        type: field.type,
-        options: field.options,
-        choiceMode: field.choiceMode,
-        maxLength: field.maxLength,
-      })),
-      answerKeyField: stableIdBatch ? "inputName" : "label",
-      responseFormat: stableIdBatch ? "array" : "object",
-      company: job.company,
-      title: job.title,
-      jdSnippet: job.jd.slice(0, 1500),
-      profile: job.profile,
-      conditions: promptConditions,
-      batchPart:
-        chunkTotal > 1 ? { index: chunkIndex, total: chunkTotal } : undefined,
-    });
+    const prompt =
+      platform === "paylocity"
+        ? buildPaylocityBatchQuestionsJsonPrompt({
+            questions: chunk.map((field) => ({
+              label: gptPromptLabel(field),
+              inputName: gptAnswerKey(field),
+              type: field.type,
+              options: field.options,
+              choiceMode: field.choiceMode,
+              maxLength: field.maxLength,
+              key: field.key,
+            })),
+            company: job.company,
+            title: job.title,
+            jdSnippet: job.jd.slice(0, 1500),
+            profile: job.profile,
+            conditions: promptConditions,
+            batchPart:
+              chunkTotal > 1 ? { index: chunkIndex, total: chunkTotal } : undefined,
+          })
+        : buildBatchQuestionsJsonPrompt({
+            questions: chunk.map((field) => ({
+              label: platform === "lever" ? field.label : gptPromptLabel(field),
+              inputName:
+                platform === "lever"
+                  ? leverGptKeyForField(field)
+                  : gptAnswerKey(field),
+              type: field.type,
+              options: field.options,
+              choiceMode: field.choiceMode,
+              maxLength: field.maxLength,
+            })),
+            answerKeyField: stableIdBatch ? "inputName" : "label",
+            responseFormat: stableIdBatch ? "array" : "object",
+            company: job.company,
+            title: job.title,
+            jdSnippet: job.jd.slice(0, 1500),
+            profile: job.profile,
+            conditions: promptConditions,
+            batchPart:
+              chunkTotal > 1 ? { index: chunkIndex, total: chunkTotal } : undefined,
+          });
 
-    const qaJob = await createQaJob({
+    const qaJobPayload = {
       questionLabel:
         chunkTotal > 1
           ? `Application questions (${job.company}) ${chunkIndex + 1}/${chunkTotal}`
           : `Application questions (${job.company})`,
       prompt,
       profileId: job.profileId,
-      fieldType: "batch",
+      fieldType: "batch" as const,
       context: {
         batch: true,
         company: job.company,
@@ -945,7 +1272,9 @@ async function resolveBatchQuestionAnswers(
         questionIds: chunk.map((field) => gptAnswerKey(field)),
         questionLabels: chunk.map((field) => gptAnswerKey(field)),
       },
-    });
+    };
+
+    let qaJob = await createQaJob(qaJobPayload);
 
     console.log("[HereX BG] waiting for GPT QA job", {
       qaJobId: qaJob.id,
@@ -955,7 +1284,20 @@ async function resolveBatchQuestionAnswers(
       pendingLabels: chunk.map((f) => f.label.slice(0, 70)),
     });
 
-    const answered = await waitForQaAnswer(qaJob.id, { timeoutMs: 240000 });
+    let answered;
+    try {
+      answered = await waitForQaAnswer(qaJob.id, { timeoutMs: 240000 });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!isStickyChatGptError(message)) throw err;
+      // Worker already tried a new chat; requeue once so this apply doesn't die on sticky UI.
+      console.warn("[HereX BG] QA sticky ChatGPT failure — requeueing batch once", {
+        qaJobId: qaJob.id,
+        message: message.slice(0, 160),
+      });
+      qaJob = await createQaJob(qaJobPayload);
+      answered = await waitForQaAnswer(qaJob.id, { timeoutMs: 240000 });
+    }
     const raw = answered.rawChatGptResponse || answered.answer || "";
     const chunkPending = chunk.map((field) => ({
       label: field.label,
@@ -967,9 +1309,10 @@ async function resolveBatchQuestionAnswers(
           questionLabels: chunk.map((field) => gptAnswerKey(field)),
         });
 
-    const parsedIds = new Set(
-      Object.keys(chunkAnswers).filter((k) => k.startsWith("cards[") || k === "name" || k === "email" || k === "phone")
-    );
+    const expectedIds = new Set(chunk.map((field) => gptAnswerKey(field)));
+    const matchedIdCount = [...expectedIds].filter((id) =>
+      Boolean(findAnswerForInputName(chunkAnswers, id)?.trim())
+    ).length;
 
     console.log("[HereX BG] GPT raw response from QA job", {
       qaJobId: qaJob.id,
@@ -978,12 +1321,12 @@ async function resolveBatchQuestionAnswers(
       status: answered.status,
       rawLength: raw.length,
       expectedCount: chunk.length,
-      parsedKeyCount: parsedIds.size,
+      parsedKeyCount: Object.keys(chunkAnswers).length,
+      matchedIdCount,
       usedRawChatGptResponse: Boolean(answered.rawChatGptResponse?.trim()),
       answerFieldLength: answered.answer?.length ?? 0,
       rawPreview: raw.slice(0, 800),
       parsedEntries: Object.entries(chunkAnswers)
-        .filter(([key]) => key.startsWith("cards[") || ["name", "email", "phone"].includes(key))
         .slice(0, 8)
         .map(([key, value]) => ({
           key: key.slice(0, 80),
@@ -991,11 +1334,12 @@ async function resolveBatchQuestionAnswers(
         })),
     });
 
-    if (parsedIds.size < Math.min(chunk.length, 3)) {
+    if (matchedIdCount < Math.min(chunk.length, 3)) {
       console.warn("[HereX BG] GPT batch chunk under-filled", {
         chunkIndex: chunkIndex + 1,
         expected: chunk.length,
-        parsed: parsedIds.size,
+        matchedIdCount,
+        parsed: Object.keys(chunkAnswers).length,
         rawTail: raw.slice(-400),
       });
     }
@@ -1003,6 +1347,15 @@ async function resolveBatchQuestionAnswers(
     Object.assign(batchAnswers, chunkAnswers);
     parsedBatch = parseRawBatchJson(raw);
     lastQaJobId = qaJob.id;
+  }
+
+  if (platform === "paylocity") {
+    enrichPaylocityBatchAnswers(
+      batchAnswers,
+      uniqueFields,
+      job.profile,
+      (field) => gptAnswerKey(field as (typeof pending)[number])
+    );
   }
 
   const questionLabels = pending.map((field) => gptAnswerKey(field));
@@ -1064,9 +1417,12 @@ async function resolveBatchQuestionAnswers(
     // Map every scanned field by stable id / label — pending-only mapping can miss
     // field.key while the bare question_* id still holds the real GPT answer.
     for (const field of uniqueFields) {
+      // Paylocity local-fill fields (responsibilities, employer location, website/phone):
+      // never overwrite via fuzzy GPT label matching.
+      if (platform === "paylocity" && shouldSkipPaylocityGptField(field)) continue;
       if (answers[field.key]?.trim() && !isNaFallbackAnswer(answers[field.key])) continue;
       const stable = platformStableGptKey(platform, field) || field.inputName?.trim();
-      const bare = field.key.replace(/^(gh|ashby|lever|workable|gem|jobdiva|applytojob|rippling)-/, "");
+      const bare = field.key.replace(/^(gh|ashby|lever|workable|gem|jobdiva|applytojob|rippling|paylocity)-/, "");
       const isCustomCountry =
         /^question_/i.test(bare) && /\bcountry\b/i.test(questionLabelForMatch(field.label));
       let ans =
@@ -1213,8 +1569,8 @@ async function resolveBatchQuestionAnswers(
     meta: {
       waitedForGpt: true,
       pendingCount: pending.length,
-      parsedKeyCount: Object.keys(batchAnswers).filter(
-        (k) => k.startsWith("cards[") || k === "name" || k === "email" || k === "phone"
+      parsedKeyCount: pending.filter((field) =>
+        Boolean(findAnswerForInputName(batchAnswers, gptAnswerKey(field))?.trim())
       ).length,
       qaJobId: lastQaJobId,
     },
@@ -1597,7 +1953,9 @@ async function applySingleJob(
       ? ripplingApplyUrl(job.link)
       : job.platform === "workable"
         ? workableApplyUrl(job.link)
-        : job.link;
+        : job.platform === "paylocity"
+          ? paylocityApplyUrl(job.link)
+          : job.link;
   const tab = await createBidTab(openUrl);
   if (!tab.id) {
     return finish({ status: "failed", error: "Could not open tab" });
@@ -1708,6 +2066,65 @@ async function applySingleJob(
       scanRes = await sendTabMessage<ScanBidFormResult>(tab.id, {
         action: "scanBidForm",
         platform: job.platform,
+      });
+    } else if (job.platform === "paylocity") {
+      // Paylocity parses the resume into work history / education — scan only after upload.
+      status("Preparing application form...");
+      const prep = await sendTabMessage<{
+        ok?: boolean;
+        error?: string;
+        formReady?: boolean;
+      }>(tab.id, {
+        action: "prepareBidPage",
+        platform: job.platform,
+      });
+      if (!prep?.ok) {
+        if (await tabLooksAlreadySubmitted(tab.id, job.platform, prep?.error)) {
+          return finishAlreadySubmitted(job, status, finish);
+        }
+        return finish({
+          status: "failed",
+          error: prep?.error || "Could not reach application form",
+        });
+      }
+
+      status("Uploading resume...");
+      const profileFillRes = await sendTabMessage<{
+        ok?: boolean;
+        filledCount?: number;
+        error?: string;
+      }>(tab.id, {
+        action: "fillBidForm",
+        platform: job.platform,
+        profileInfo: job.profileInfo,
+        resumeProfile: job.profile,
+        answers: {},
+        pdfBytes: Array.from(new Uint8Array(pdfBytes)),
+        pdfFilename: "resume.pdf",
+        autoSubmit: false,
+        fillMode: "profile",
+      });
+
+      if (!profileFillRes?.ok) {
+        const err = profileFillRes?.error || "Failed to fill profile/resume";
+        if (await tabLooksAlreadySubmitted(tab.id, job.platform, err)) {
+          return finishAlreadySubmitted(job, status, finish);
+        }
+        return finish({ status: "failed", error: err });
+      }
+
+      status("Scanning application form (after resume)...");
+      await sleep(1000);
+      scanRes = await sendTabMessage<ScanBidFormResult>(tab.id, {
+        action: "scanBidForm",
+        platform: job.platform,
+      });
+      console.log("[HereX BG] paylocity scan after resume", {
+        ok: scanRes?.ok,
+        fieldCount: scanRes?.fields?.length ?? 0,
+        workHistoryFields:
+          scanRes?.fields?.filter((f) => /workHistory|work history|responsibilit/i.test(`${f.key} ${f.label}`))
+            .length ?? 0,
       });
     } else {
       status("Scanning application form...");

@@ -3,6 +3,7 @@ import { collectFormFields } from "./form";
 import { prepareApplytojobApplyPage } from "../platforms/applytojob/index";
 import { prepareGemApplyPage } from "../platforms/gem/index";
 import { prepareJobdivaApplyPage } from "../platforms/jobdiva/index";
+import { preparePaylocityApplyPage } from "../platforms/paylocity/index";
 import { prepareRipplingApplyPage } from "../platforms/rippling/index";
 import { prepareWorkableApplyPage } from "../platforms/workable/index";
 
@@ -92,6 +93,11 @@ function scoreApplyCandidate(el: Element, platform: BidPlatform): number {
   if (platform === "gem") {
     if (text === "apply") score += 12;
     if (/ready to apply/i.test(text)) score += 8;
+  }
+  if (platform === "paylocity") {
+    if (text === "apply") score += 12;
+    if (href.includes("/jobs/apply/")) score += 10;
+    if (el.classList.contains("apply-link-marker")) score += 8;
   }
 
   if (text.includes("save job") || text.includes("share") || text.includes("linkedin")) score -= 8;
@@ -192,6 +198,16 @@ export async function prepareBidPage(platform: BidPlatform): Promise<PrepareBidP
 
   if (platform === "gem") {
     const prep = await prepareGemApplyPage();
+    return {
+      ok: prep.ok,
+      steps: prep.steps,
+      formReady: prep.ok,
+      error: prep.error,
+    };
+  }
+
+  if (platform === "paylocity") {
+    const prep = await preparePaylocityApplyPage();
     return {
       ok: prep.ok,
       steps: prep.steps,

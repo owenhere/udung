@@ -59,7 +59,9 @@
         "*://*.pinpointhq.com/*",
         "*://*.hirebridge.com/*",
         "*://*.adp.com/*",
-        "*://*.paycomonline.net/*"
+        "*://*.paycomonline.net/*",
+        "*://*.paylocity.com/*",
+        "*://recruiting.paylocity.com/*"
       ],
       "js": ["content.js"],
       "run_at": "document_idle",

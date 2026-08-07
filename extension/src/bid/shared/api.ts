@@ -14,6 +14,7 @@ export type BidPlatform =
   | "gem"
   | "adp"
   | "paycom"
+  | "paylocity"
   | "generic";
 
 export interface BidJobProfileInfo {

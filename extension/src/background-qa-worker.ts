@@ -1,5 +1,12 @@
 import { fetchNextQaJob, failQaJob, submitQaAnswer } from "./qa-api";
-import { normalizeQuestionKey, parseBatchQaJsonResponse, parseSingleQaJsonResponse, looksLikeBatchJson } from "./chatgpt-parse";
+import {
+  normalizeQuestionKey,
+  parseBatchQaJsonResponse,
+  parseLeverBatchQaJsonResponse,
+  parseSingleQaJsonResponse,
+  looksLikeBatchJson,
+  extractGptBatchRefusalMessage,
+} from "./chatgpt-parse";
 import { activateChatGptFramesTab } from "./chatgpt-frames-api";
 import { ensureChatGptTabReady, isConnectionError, sendTabMessage } from "./tab-messaging";
 
@@ -10,6 +17,13 @@ let processedInCurrentChat = 0;
 
 function sendWorkerProgress(payload: Record<string, unknown>) {
   chrome.runtime.sendMessage({ type: "QA_WORKER_PROGRESS", ...payload }).catch(() => {});
+}
+
+/** Sticky ChatGPT UI after a long chat — open a new chat and retry (same as resume worker). */
+function isStickyChatError(message: string): boolean {
+  return /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response/i.test(
+    message
+  );
 }
 
 export function isQaWorkerRunning(): boolean {
@@ -99,14 +113,16 @@ export async function runQaWorkerLoop(options: {
       try {
         chatGptTabId = await ensureChatGptTabReady(chatGptTabId ?? undefined, "bidqa");
 
-        if (processedInCurrentChat === 0 || processedInCurrentChat >= batchSize) {
+        const openNewChat = async (status: string) => {
           sendWorkerProgress({
             phase: "processing",
-            status: `New ChatGPT chat (every ${batchSize} applies)…`,
+            status,
             processed: processedTotal,
             inChat: 0,
             chatEvery: batchSize,
+            lastError: "",
           });
+          chatGptTabId = await ensureChatGptTabReady(chatGptTabId ?? undefined, "bidqa");
           const newChatRes = await sendTabMessage<{ ok?: boolean; error?: string }>(
             chatGptTabId,
             {
@@ -122,24 +138,38 @@ export async function runQaWorkerLoop(options: {
           }
           processedInCurrentChat = 0;
           chatGptTabId = await ensureChatGptTabReady(chatGptTabId, "bidqa");
+        };
+
+        if (processedInCurrentChat === 0 || processedInCurrentChat >= batchSize) {
+          await openNewChat(`New ChatGPT chat (every ${batchSize} applies)…`);
         }
 
-        const submitRes = await sendTabMessage<{
-          ok?: boolean;
-          code?: string;
-          raw?: string;
-          error?: string;
-        }>(
-          chatGptTabId,
-          {
-            action: "chatgptSubmitPrompt",
-            prompt: job.prompt,
-            delayMsBeforePoll: delayBeforePoll,
-            delayMsAfterDone: delayAfterDone,
-            timeoutMs: 600000,
-          },
-          { slot: "bidqa" }
-        );
+        const submitPrompt = () =>
+          sendTabMessage<{
+            ok?: boolean;
+            code?: string;
+            raw?: string;
+            error?: string;
+          }>(
+            chatGptTabId!,
+            {
+              action: "chatgptSubmitPrompt",
+              prompt: job.prompt,
+              delayMsBeforePoll: delayBeforePoll,
+              delayMsAfterDone: delayAfterDone,
+              timeoutMs: 600000,
+            },
+            { slot: "bidqa" }
+          );
+
+        let submitRes = await submitPrompt();
+        if (!submitRes.ok && isStickyChatError(submitRes.error || "")) {
+          // Recoverable — do not surface as a side-panel error; new chat + retry.
+          await openNewChat(
+            "ChatGPT stuck mid-chat — opening new chat and retrying…"
+          );
+          submitRes = await submitPrompt();
+        }
 
         if (!submitRes.ok) {
           throw new Error(String(submitRes.error || "Failed to submit prompt"));
@@ -160,22 +190,52 @@ export async function runQaWorkerLoop(options: {
           const questionLabels = Array.isArray(ctx?.questionLabels)
             ? (ctx!.questionLabels as string[])
             : undefined;
+          const questionIds = Array.isArray(ctx?.questionIds)
+            ? (ctx!.questionIds as string[])
+            : questionLabels;
+
+          const refusal = extractGptBatchRefusalMessage(raw);
+          if (refusal) {
+            throw new Error(
+              /length|unable to provide|too long/i.test(refusal)
+                ? `ChatGPT hit response length limit (reload extension for smaller Paylocity batches). ${refusal.slice(0, 160)}`
+                : refusal
+            );
+          }
+
           const batchAnswers = parseBatchQaJsonResponse(raw, { questionLabels });
+          const pendingForIds = (questionIds ?? []).map((id) => ({
+            label: String(id),
+            inputName: String(id),
+          }));
+          const leverAnswers =
+            pendingForIds.length > 0
+              ? parseLeverBatchQaJsonResponse(raw, pendingForIds)
+              : {};
+          const mergedCount =
+            Object.keys(batchAnswers).filter((k) => k.toLowerCase() !== "error").length +
+            Object.keys(leverAnswers).filter((k) => k.toLowerCase() !== "error").length;
+
           console.log("[HereX Worker] GPT batch response", {
             jobId: job.id,
             company: (ctx?.company as string) || "",
+            platform: (ctx?.platform as string) || "",
             questionCount: questionLabels?.length ?? 0,
             rawLength: raw.length,
             rawPreview: raw.slice(0, 600),
             parsedKeyCount: Object.keys(batchAnswers).length,
-            parsedEntries: Object.entries(batchAnswers)
+            leverKeyCount: Object.keys(leverAnswers).length,
+            mergedCount,
+            parsedEntries: Object.entries({ ...batchAnswers, ...leverAnswers })
               .slice(0, 12)
               .map(([key, value]) => ({
                 key: key.slice(0, 70),
                 answer: value.slice(0, 80),
               })),
           });
-          if (Object.keys(batchAnswers).length === 0 && !looksLikeBatchJson(raw)) {
+
+          // Accept compact {id,answer} arrays even when label-keyed parse is empty.
+          if (mergedCount === 0 && !looksLikeBatchJson(raw)) {
             throw new Error("ChatGPT batch JSON missing question answers");
           }
           answer = raw;
@@ -210,11 +270,16 @@ export async function runQaWorkerLoop(options: {
           inChat: processedInCurrentChat,
           chatEvery: batchSize,
           lastAnswerPreview: answer.slice(0, 200),
+          lastError: "",
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : "Worker item failed";
         if (isConnectionError(err)) {
           chatGptTabId = null;
+        }
+        // Sticky chat: force a fresh chat on the next job instead of failing forever.
+        if (isStickyChatError(message)) {
+          processedInCurrentChat = batchSize;
         }
         try {
           await failQaJob(job.id, message);
@@ -223,11 +288,14 @@ export async function runQaWorkerLoop(options: {
         }
         sendWorkerProgress({
           phase: "running",
-          status: `Failed one question: ${message}`,
+          status: isStickyChatError(message)
+            ? `ChatGPT stuck — will open a new chat on next question`
+            : `Failed one question: ${message}`,
           processed: processedTotal,
           inChat: processedInCurrentChat,
           chatEvery: batchSize,
-          lastError: message,
+          // Only keep hard failures in the red error line; sticky is recoverable noise.
+          lastError: isStickyChatError(message) ? "" : message,
         });
       }
     }

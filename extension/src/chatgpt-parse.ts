@@ -792,7 +792,29 @@ export function looksLikeBatchJson(raw: string): boolean {
     return Object.keys(parsed as Record<string, unknown>).length > 0;
   }
   const text = stripMarkdownCodeFences(raw);
+  // Compact Paylocity/Lever shape: [{"id":"...","answer":"..."}]
+  if (/"id"\s*:/.test(text) && /"answer"\s*:/.test(text)) return true;
+  if (/"uniqids"\s*:/.test(text) && /"answer"\s*:/.test(text)) return true;
   return text.includes("{") && text.includes('"') && text.length > 20;
+}
+
+/** GPT refused / hit output cap — treat as hard failure, not empty success. */
+export function extractGptBatchRefusalMessage(raw: string): string | null {
+  const text = stripMarkdownCodeFences(raw || "").trim();
+  if (!text) return null;
+  const parsed = tryParseJson(text);
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const err = (parsed as Record<string, unknown>).error;
+    if (typeof err === "string" && err.trim()) return err.trim().slice(0, 300);
+  }
+  if (
+    /unable to provide|response length limit|available response length|cannot (fit|complete|provide)|output (limit|cap)|too long to/i.test(
+      text
+    )
+  ) {
+    return text.slice(0, 300);
+  }
+  return null;
 }
 
 const MIN_FUZZY_LABEL_LEN = 8;
@@ -834,15 +856,29 @@ export function findAnswerForInputName(
 ): string | undefined {
   if (!inputName?.trim()) return undefined;
   const name = normalizeStableFieldId(inputName);
-  const bare = name.replace(/^(gh|ashby|lever|workable|gem|jobdiva|applytojob|rippling)-/, "");
+  const bare = name.replace(
+    /^(gh|ashby|lever|workable|gem|jobdiva|applytojob|rippling|paylocity)-/,
+    ""
+  );
+  const hyphen = name.replace(/\./g, "-");
+  const dotted = name.replace(/-/g, ".");
+  const bareHyphen = bare.replace(/\./g, "-");
+  const bareDotted = bare.replace(/-/g, ".");
   const candidates = [
     answers[name],
+    answers[hyphen],
+    answers[dotted],
     answers[`lever-${name}`],
     answers[`gh-${name}`],
     answers[`workable-${name}`],
+    answers[`paylocity-${name}`],
+    answers[`paylocity-${hyphen}`],
     bare !== name ? answers[bare] : "",
+    bare ? answers[bareHyphen] : "",
+    bare ? answers[bareDotted] : "",
     bare ? answers[`gh-${bare}`] : "",
     bare ? answers[`workable-${bare}`] : "",
+    bare ? answers[`paylocity-${bare}`] : "",
     // GPT markdown-escaped underscore variants
     answers[inputName.trim()],
     answers[inputName.trim().replace(/_/g, "\\_")],
@@ -1226,6 +1262,8 @@ function appendPromptConditions(lines: string[], conditions?: string): void {
 
 /** Max Lever questions per GPT call — larger batches cause truncated single-item responses. */
 export const LEVER_BATCH_CHUNK_SIZE = 20;
+/** Paylocity forms are huge; keep chunks small so GPT can finish compact JSON. */
+export const PAYLOCITY_BATCH_CHUNK_SIZE = 12;
 
 /** Slim profile for batch prompts — full JSON blows the context window and crowds out answers. */
 export function profileForBatchPrompt(
@@ -1565,6 +1603,215 @@ export function buildBatchQuestionsJsonPrompt(params: {
   if (params.title) lines.push(`Role: ${params.title}`);
   if (params.jdSnippet) lines.push("", "Job description excerpt:", params.jdSnippet.slice(0, 1500));
   const profileJson = profileForBatchPrompt(params.profile);
+  if (profileJson && Object.keys(profileJson).length > 0) {
+    lines.push("", "Candidate profile (JSON):", JSON.stringify(profileJson));
+  }
+  return lines.join("\n");
+}
+
+/** Paylocity section for hierarchical GPT prompts — personal / workHistoryN / educationN. */
+export function paylocitySectionKey(field: {
+  key?: string;
+  label?: string;
+  inputName?: string;
+}): string {
+  const id = `${field.inputName || ""} ${field.key || ""}`;
+  const wh =
+    id.match(/workHistory[.\-][a-zA-Z]+[.\-](\d+)/i) ||
+    id.match(/workHistory[.\-](?:companyName|position|responsibilities|reasonForLeaving|mayWeContactSupervisor|currentlyWorkingHere)[.\-](\d+)/i) ||
+    id.match(/candidate-work-history-address-(\d+)/i) ||
+    id.match(/workHistoryCompanyName(\d+)/i) ||
+    id.match(/workHistoryPosition(\d+)/i) ||
+    id.match(/txt-workHistory-(?:start|end)Date-(\d+)/i);
+  if (wh) return `workHistory${Number(wh[1]) + 1}`;
+  const ed =
+    id.match(/educationHistory[.\-][a-zA-Z]+[.\-](\d+)/i) ||
+    id.match(/educationHistory(?:Name|City|AreaOfStudy)(\d+)/i) ||
+    id.match(/txt-educationHistory-graduationDate-(\d+)/i);
+  if (ed) return `education${Number(ed[1]) + 1}`;
+  if (/certificationsAndAwards/i.test(id)) return "education";
+  return "personal";
+}
+
+export function paylocityGptPromptLabel(field: {
+  label: string;
+  key?: string;
+  inputName?: string;
+}): string {
+  return `[${paylocitySectionKey(field)}] ${field.label}`;
+}
+
+/** Slim experience for Paylocity GPT — no descriptionLines (responsibilities filled locally). */
+export function profileForPaylocityBatchPrompt(
+  profile: Record<string, unknown> | null | undefined,
+  opts?: { workHistoryIndexes?: number[] }
+): Record<string, unknown> | null {
+  if (!profile || !Object.keys(profile).length) return null;
+
+  const wanted = opts?.workHistoryIndexes?.length
+    ? new Set(opts.workHistoryIndexes)
+    : null;
+
+  const experience = Array.isArray(profile.experience)
+    ? (profile.experience as Record<string, unknown>[])
+        .map((job, index) => ({
+          workHistoryIndex: index + 1,
+          title: job.title,
+          company: job.company,
+          startDate: job.startDate,
+          endDate: job.endDate,
+          location: job.location,
+        }))
+        .filter((job) => !wanted || wanted.has(job.workHistoryIndex))
+    : undefined;
+
+  const education = Array.isArray(profile.education)
+    ? (profile.education as Record<string, unknown>[]).map((ed, index) => ({
+        educationIndex: index + 1,
+        degree: ed.degree,
+        school: ed.school,
+        startDate: ed.startDate,
+        endDate: ed.endDate,
+      }))
+    : undefined;
+
+  const skills = Array.isArray(profile.skills)
+    ? (profile.skills as { category?: string; skills?: string[] }[])
+        .flatMap((g) => (g.skills ?? []).slice(0, 8))
+        .slice(0, 40)
+    : undefined;
+
+  return {
+    info: profile.info,
+    title: profile.title,
+    summary:
+      typeof profile.summary === "string" ? profile.summary.slice(0, 500) : profile.summary,
+    experience,
+    education,
+    certifications: profile.certifications,
+    skills,
+  };
+}
+
+/**
+ * Paylocity-only batch prompt: hierarchical sections + compact {id,answer} output
+ * so large forms fit GPT response limits (chunked by the caller).
+ */
+export function buildPaylocityBatchQuestionsJsonPrompt(params: {
+  questions: Array<{
+    label: string;
+    inputName?: string;
+    type?: string;
+    options?: string[];
+    choiceMode?: "single" | "multi" | "dropdown";
+    preferredAnswer?: string;
+    maxLength?: number;
+    key?: string;
+  }>;
+  company?: string;
+  title?: string;
+  jdSnippet?: string;
+  profile?: Record<string, unknown> | null;
+  conditions?: string;
+  batchPart?: { index: number; total: number };
+}): string {
+  const questionCount = params.questions.length;
+  const slimQuestions = params.questions.map((q) => {
+    const section = paylocitySectionKey(q);
+    const id = (q.inputName || "").trim() || normalizeQuestionKey(q.label);
+    const label = q.label.replace(/^\[[^\]]+\]\s*/, "").trim();
+    const entry: Record<string, unknown> = {
+      id,
+      section,
+      q: label,
+    };
+    const opts = (q.options ?? []).filter(Boolean);
+    if (opts.length) entry.options = opts;
+    if (q.maxLength && q.maxLength > 0) entry.max = q.maxLength;
+    if (q.choiceMode === "dropdown" || q.type === "select") entry.type = "dropdown";
+    else if (q.choiceMode === "single" || q.type === "radio") entry.type = "single";
+    return entry;
+  });
+
+  const bySection = new Map<string, string[]>();
+  for (const q of slimQuestions) {
+    const section = String(q.section);
+    const list = bySection.get(section) ?? [];
+    list.push(String(q.id));
+    bySection.set(section, list);
+  }
+  const sectionGuide = [...bySection.entries()].map(
+    ([section, ids]) => `- ${section}: ${ids.join(", ")}`
+  );
+
+  const workIndexes = [
+    ...new Set(
+      params.questions
+        .map((q) => paylocitySectionKey(q).match(/^workHistory(\d+)$/)?.[1])
+        .filter(Boolean)
+        .map((n) => Number(n))
+    ),
+  ];
+
+  const exampleId = String(slimQuestions[0]?.id || "firstName");
+  const exampleId2 = String(slimQuestions[1]?.id || exampleId);
+  const batchNote =
+    params.batchPart && params.batchPart.total > 1
+      ? ` (batch ${params.batchPart.index + 1} of ${params.batchPart.total})`
+      : "";
+
+  const lines = [
+    "You are completing a Paylocity job application form.",
+    "Respond with ONLY valid JSON inside a ```json code block.",
+    "Do not include any text outside the JSON code block.",
+    "",
+    "Sections (do not confuse fields across sections):",
+    "personal = candidate contact + home address + SMS / applied-before / skills",
+    "workHistoryN = ONE employer (company, title, employer location, dates, reference)",
+    "educationN = ONE school",
+    "",
+    "Field ids in this batch:",
+    ...sectionGuide,
+    "",
+    `Answer ALL ${questionCount} questions${batchNote} in ONE compact JSON array.`,
+    `Exactly ${questionCount} objects. Use this SHORT shape (do NOT echo question/uniqids):`,
+    `[{"id":"${exampleId}","answer":"<text>"},{"id":"${exampleId2}","answer":"<text>"}, ...]`,
+    "",
+    "Rules:",
+    `- JSON array length must be ${questionCount}`,
+    "- id must match the question id below exactly",
+    "- answer: paste-ready text; for dropdown/single copy an option verbatim",
+    "- Keep answers SHORT; no long essays in this batch",
+    "- Phone: national digits only (US 10 digits), no +1",
+    '- Address Line 2 / Referred by / unknown employer street/zip: "" — never "N/A"',
+    "- personal address: use profile home (conditions / info)",
+    '- Available to Start: "Immediately" if unsure',
+    "- workHistoryN location: use that employer's profile.experience location — not home address",
+    '- Country: United States for US cities — never "N/A"',
+    '- County: infer when required (San Antonio→Bexar, Santa Monica→Los Angeles, McLean→Fairfax) or ""',
+    '- School Type: exact option (usually "College / University")',
+    "- Degree: exact option (PhD→Doctoral, BS→Bachelor, MS→Master)",
+    "- Graduation Date: MM/YYYY (e.g. 05/2019)",
+    "- No extra keys, no explanation",
+  ];
+
+  if (params.conditions?.trim()) {
+    lines.push("- Follow the candidate answer conditions below for every answer");
+  }
+  appendPromptConditions(lines, params.conditions);
+  lines.push(
+    "",
+    `Questions (${questionCount} total — answer all ${questionCount}):`,
+    JSON.stringify(slimQuestions)
+  );
+  if (params.company) lines.push("", `Company: ${params.company}`);
+  if (params.title) lines.push(`Role: ${params.title}`);
+  if (params.jdSnippet) {
+    lines.push("", "Job description excerpt:", params.jdSnippet.slice(0, 600));
+  }
+  const profileJson = profileForPaylocityBatchPrompt(params.profile, {
+    workHistoryIndexes: workIndexes.length ? workIndexes : undefined,
+  });
   if (profileJson && Object.keys(profileJson).length > 0) {
     lines.push("", "Candidate profile (JSON):", JSON.stringify(profileJson));
   }

@@ -2,6 +2,7 @@ import type { BidPlatform } from "./api";
 import { isJobdivaApplicationSubmitted } from "../platforms/jobdiva/index";
 import { isApplytojobApplicationSubmitted } from "../platforms/applytojob/index";
 import { isGemApplicationSubmitted, gemFormRoot } from "../platforms/gem/index";
+import { isPaylocityApplicationSubmitted } from "../platforms/paylocity/index";
 import { fetchGreenhouseVerificationCodeFromBackground } from "./verification-proxy";
 import {
   isGreenhouseEmailVerificationVisible,
@@ -52,6 +53,9 @@ export function isBidSubmitConfirmationUrl(platform: BidPlatform, url?: string):
       return /quick-apply-success/i.test(lower);
     case "gem":
       return /success|submitted|received|congratulations/i.test(lower);
+    case "paylocity":
+      // Apply URL must never count as confirmation (Next Step ≠ submitted).
+      return /\/(thank|thanks|confirmation)\b/i.test(lower) || /application[-_]?(submitted|received|complete)/i.test(lower);
     case "workday":
       return /confirmation|success|completed|submitted/i.test(lower);
     default:
@@ -111,6 +115,11 @@ export function isBidApplicationSubmitted(platform?: BidPlatform): boolean {
   if (platform === "jobdiva" && isJobdivaApplicationSubmitted()) return true;
   if (platform === "applytojob" && isApplytojobApplicationSubmitted()) return true;
   if (platform === "gem" && isGemApplicationSubmitted()) return true;
+  if (platform === "paylocity") {
+    // Paylocity-only detector — do not fall through to generic URL/body heuristics
+    // (those false-positive on the apply wizard after a failed Next Step).
+    return isPaylocityApplicationSubmitted();
+  }
   if (!platform || platform === "ashby") {
     if (isAshbyApplicationSubmitted()) return true;
   }
@@ -200,6 +209,19 @@ export function findBidSubmitButton(platform: BidPlatform): HTMLElement | null {
         gemFormRoot()?.querySelector<HTMLElement>('button[type="submit"]') ||
         findButtonByText([/^apply$/i])
       );
+    case "paylocity": {
+      // Do not treat "Next Step" (#btn-submit) as final submit.
+      const labeled = findButtonByText([/^submit application$/i, /^submit$/i]);
+      if (labeled && !/^next/i.test(buttonText(labeled))) return labeled;
+      const btn =
+        document.querySelector<HTMLElement>('[data-automation-id="btnNext"]') ||
+        document.querySelector<HTMLElement>("#btn-submit");
+      if (btn) {
+        const text = buttonText(btn);
+        if (/^submit application$/i.test(text) || /^submit$/i.test(text)) return btn;
+      }
+      return null;
+    }
     case "workday":
       return (
         document.querySelector<HTMLElement>('[data-automation-id="submitButton"]') ||

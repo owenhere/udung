@@ -136,9 +136,11 @@ export async function waitForQaAnswer(
 
 export {
   buildBatchQuestionsJsonPrompt,
+  buildPaylocityBatchQuestionsJsonPrompt,
   buildSingleQuestionJsonPrompt,
   parseBatchQaJsonResponse,
   parseSingleQaJsonResponse,
+  paylocityGptPromptLabel,
 } from "./chatgpt-parse";
 
 export { buildSingleQuestionJsonPrompt as buildApplicationQuestionPrompt } from "./chatgpt-parse";

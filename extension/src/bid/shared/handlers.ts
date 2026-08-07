@@ -50,6 +50,12 @@ import {
   fillGemBidForm,
   filterGemScanFields,
 } from "../platforms/gem/index";
+import {
+  collectPaylocityFormFields,
+  collectPaylocityFormFieldsAsync,
+  fillPaylocityBidForm,
+  filterPaylocityScanFields,
+} from "../platforms/paylocity/index";
 
 /** Shared fill args dispatched from `shared/form.ts` into each platform module. */
 export type BidPlatformFillParams = {
@@ -241,6 +247,25 @@ const HANDLERS: Partial<Record<BidPlatform, BidPlatformHandlers>> = {
     fillBidForm: (p) =>
       fillGemBidForm({
         profileInfo: p.profileInfo,
+        answers: p.answers,
+        pdfBytes: p.pdfBytes ?? undefined,
+        coverLetterDocxBytes: p.coverLetterDocxBytes ?? undefined,
+        autoSubmit: p.autoSubmit === true,
+        skipNavigate: p.skipNavigate,
+        fillMode: p.fillMode,
+        scanFields: p.scanFields,
+        profileId: p.profileId,
+        companyName: p.companyName,
+      }),
+  },
+  paylocity: {
+    filterScanFields: filterPaylocityScanFields,
+    collectFormFields: collectPaylocityFormFields,
+    collectFormFieldsAsync: collectPaylocityFormFieldsAsync,
+    fillBidForm: (p) =>
+      fillPaylocityBidForm({
+        profileInfo: p.profileInfo,
+        resumeProfile: p.resumeProfile,
         answers: p.answers,
         pdfBytes: p.pdfBytes ?? undefined,
         coverLetterDocxBytes: p.coverLetterDocxBytes ?? undefined,

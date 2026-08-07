@@ -6,6 +6,7 @@ import { LEVER_BID_STRATEGY } from "../platforms/lever/index";
 import { RIPPLING_BID_STRATEGY } from "../platforms/rippling/index";
 import { APPLYTOJOB_BID_STRATEGY } from "../platforms/applytojob/index";
 import { GEM_BID_STRATEGY } from "../platforms/gem/index";
+import { PAYLOCITY_BID_STRATEGY } from "../platforms/paylocity/index";
 import { JOBDIVA_BID_STRATEGY } from "../platforms/jobdiva/index";
 import { WORKABLE_BID_STRATEGY } from "../platforms/workable/index";
 import {
@@ -34,6 +35,7 @@ export function detectPlatformFromUrl(url: string): BidPlatform {
   if (/jobs\.gem\.com/.test(u) || /\.gem\.com\/.*job/i.test(u)) return "gem";
   if (/adp\.com/.test(u)) return "adp";
   if (/paycomonline\.net/.test(u)) return "paycom";
+  if (/paylocity\.com/.test(u)) return "paylocity";
   return "generic";
 }
 
@@ -46,6 +48,7 @@ const STRATEGIES: Record<string, BidPlatformStrategy> = {
   jobdiva: JOBDIVA_BID_STRATEGY,
   applytojob: APPLYTOJOB_BID_STRATEGY,
   gem: GEM_BID_STRATEGY,
+  paylocity: PAYLOCITY_BID_STRATEGY,
 };
 
 const DEFAULT_STRATEGY: BidPlatformStrategy = GPT_ONLY_BID_STRATEGY;
