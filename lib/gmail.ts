@@ -6,7 +6,7 @@ import {
   getGmailOAuthClientConfig,
   isGmailOAuthAppConfigured,
 } from "@/lib/gmail-oauth";
-import { getProfileGmailConnection } from "@/lib/profile-gmail";
+import { clearProfileGmailConnection, getProfileGmailConnection } from "@/lib/profile-gmail";
 import {
   greenhouseSubjectCompanyMatches,
   parseGreenhouseSecuritySubjectCompany,
@@ -16,11 +16,31 @@ const GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 
 function formatGmailApiError(error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error);
-  if (/insufficient authentication scopes/i.test(message)) {
+  const nested =
+    error && typeof error === "object" && "response" in error
+      ? String(
+          (error as { response?: { data?: { error?: string; error_description?: string } } }).response
+            ?.data?.error ?? ""
+        )
+      : "";
+  const combined = `${message} ${nested}`;
+
+  if (/insufficient authentication scopes/i.test(combined)) {
     return new Error(
       "Gmail is connected without read access. In Profile settings: Disconnect Gmail → revoke this app in Google Account → Security → Third-party access → Connect again and approve Read your email. Also add gmail.readonly on the Google Cloud OAuth consent screen (Data Access)."
     );
   }
+
+  // Google refresh-token failures — UI can still show "connected" while the token is dead.
+  if (/invalid_grant/i.test(combined)) {
+    return new Error(
+      "Gmail connection expired (invalid_grant). Google revoked or expired the refresh token " +
+        "(common when the OAuth app is in Testing mode — tokens expire after ~7 days). " +
+        "In Profile settings: Disconnect Gmail → Connect Gmail again and approve access. " +
+        "Also confirm the connected Gmail is the same address used on the Greenhouse application."
+    );
+  }
+
   return error instanceof Error ? error : new Error(message);
 }
 
@@ -229,7 +249,16 @@ export async function fetchGreenhouseVerificationCode(options: {
       }
     }
   } catch (error) {
-    throw formatGmailApiError(error);
+    const formatted = formatGmailApiError(error);
+    // Stale refresh tokens still look "connected" in Profile until cleared.
+    if (options.profileId && /invalid_grant|Gmail connection expired/i.test(formatted.message)) {
+      try {
+        await clearProfileGmailConnection(options.profileId);
+      } catch (clearErr) {
+        console.warn("Failed to clear stale Gmail connection after invalid_grant", clearErr);
+      }
+    }
+    throw formatted;
   }
 
   if (candidates.length === 0) return null;
