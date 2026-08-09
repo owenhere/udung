@@ -65,16 +65,15 @@ export function gemFormRoot(): HTMLElement | null {
   );
 }
 
+/** Whole Gem apply card — do not key off hashed `form-38` / `form-42` / `form-50` classes. */
 export function gemFormFieldsContainer(): HTMLElement | null {
-  const root = gemFormRoot();
-  if (!root) return null;
-  return root.querySelector<HTMLElement>('[class*="form-42"]') || root;
+  return gemFormRoot();
 }
 
 export function isGemFormReady(): boolean {
-  const form = gemFormFieldsContainer();
-  if (!form || !isVisible(form)) return false;
-  const labels = Array.from(form.querySelectorAll<HTMLElement>('[class*="bodyImportant-"]')).map((el) =>
+  const root = gemFormRoot();
+  if (!root || !isVisible(root)) return false;
+  const labels = Array.from(root.querySelectorAll<HTMLElement>('[class*="bodyImportant-"]')).map((el) =>
     normalizeText(el.textContent || "")
   );
   return labels.some((label) => label.includes("first name")) && labels.some((label) => label.includes("email"));
@@ -92,6 +91,7 @@ function gemFieldKey(label: string, type: string): string {
   if (norm === "email" || norm.startsWith("email")) return "gem-email";
   if (norm.includes("linkedin")) return "gem-linkedin";
   if (norm.includes("phone")) return "gem-phone";
+  if (norm === "location" || norm.startsWith("location")) return "gem-location";
   if ((norm === "resume" || norm.includes("resume")) && type === "file") return "gem-resume";
   if (norm.includes("cover letter")) return "gem-cover-letter";
   return `gem-${normalizeQuestionKey(label)}`;
@@ -102,15 +102,72 @@ function gemFieldLabel(block: HTMLElement): string {
   return cleanFieldLabel(labelEl?.textContent || "");
 }
 
+function gemRadioOptionLabel(input: HTMLInputElement): string {
+  const byFor = input.id
+    ? document.querySelector<HTMLElement>(`label[for="${CSS.escape(input.id)}"]`)
+    : null;
+  const labelEl = byFor || input.closest("label");
+  const body = labelEl?.querySelector<HTMLElement>('[class*="body-"]');
+  const text = (body?.textContent || labelEl?.textContent || input.value || "").trim();
+  return cleanFieldLabel(text);
+}
+
+function gemBlockClassName(el: HTMLElement): string {
+  return typeof el.className === "string" ? el.className : "";
+}
+
+/** True when a node is a large layout shell, not a single question. */
+function isGemLayoutShell(el: HTMLElement): boolean {
+  const cls = gemBlockClassName(el);
+  if (/(^|\s)(formContainer|formLayout|container)-\d+(\s|$)/.test(cls)) return true;
+  // Many labeled questions under one node → section wrapper, not a field.
+  return el.querySelectorAll('[class*="bodyImportant-"]').length > 2;
+}
+
+function gemBlockHasControl(block: HTMLElement): boolean {
+  if (block.querySelector('input[type="file"]')) return true;
+  if (block.querySelector('input[type="radio"]')) return true;
+  if (block.querySelector("textarea")) return true;
+  if (
+    block.querySelector(
+      'input[class*="input-"]:not([type="file"]):not([type="radio"]):not([type="checkbox"]):not([type="hidden"])'
+    )
+  ) {
+    return true;
+  }
+  const btn = Array.from(block.querySelectorAll<HTMLButtonElement>("button")).find((b) => {
+    if (!isVisible(b)) return false;
+    const text = normalizeText(b.textContent || "");
+    return text.includes("please select") || /^select\b/.test(text);
+  });
+  return !!btn;
+}
+
+/**
+ * For each question label, walk up to the nearest non-layout ancestor that owns the control.
+ * Independent of hashed class names like form-38 / form-42 / form-50.
+ */
+function gemFieldBlockForLabel(labelEl: HTMLElement, root: HTMLElement): HTMLElement | null {
+  let el: HTMLElement | null = labelEl.parentElement;
+  while (el && el !== root && el !== document.body) {
+    if (isGemLayoutShell(el)) {
+      el = el.parentElement;
+      continue;
+    }
+    if (gemBlockHasControl(el)) return el;
+    el = el.parentElement;
+  }
+  return null;
+}
+
 function collectGemFieldFromBlock(block: HTMLElement): BidFormField | null {
   const label = gemFieldLabel(block);
   if (!label) return null;
 
   const fileInput = block.querySelector<HTMLInputElement>('input[type="file"]');
   if (fileInput) {
-    const key = gemFieldKey(label, "file");
     return {
-      key,
+      key: gemFieldKey(label, "file"),
       label,
       type: "file",
       required: isGemFieldRequired(block),
@@ -119,7 +176,49 @@ function collectGemFieldFromBlock(block: HTMLElement): BidFormField | null {
     };
   }
 
-  const textarea = block.querySelector<HTMLTextAreaElement>('textarea[class*="textarea-"]');
+  const radios = Array.from(block.querySelectorAll<HTMLInputElement>('input[type="radio"]')).filter(
+    (r) => isVisible(r) || gemBlockClassName(r).includes("radioInput")
+  );
+  if (radios.length > 0) {
+    const options = radios.map((r) => gemRadioOptionLabel(r)).filter(Boolean);
+    return {
+      key: gemFieldKey(label, "radio"),
+      label,
+      type: "radio",
+      required: isGemFieldRequired(block),
+      element: block,
+      input: radios[0]!,
+      groupInputs: radios,
+      options: options.length ? options : undefined,
+      choiceMode: "single",
+    };
+  }
+
+  const selectBtn = Array.from(block.querySelectorAll<HTMLButtonElement>("button")).find((btn) => {
+    if (!isVisible(btn)) return false;
+    const text = normalizeText(btn.textContent || "");
+    return text.includes("please select") || /^select\b/.test(text);
+  });
+  if (
+    selectBtn &&
+    !block.querySelector(
+      'input[class*="input-"]:not([type="file"]):not([type="radio"]):not([type="hidden"])'
+    )
+  ) {
+    return {
+      key: gemFieldKey(label, "select"),
+      label,
+      type: "select",
+      required: isGemFieldRequired(block),
+      element: block,
+      input: document.createElement("input"),
+      customSelect: true,
+      selectControl: selectBtn,
+      choiceMode: "dropdown",
+    };
+  }
+
+  const textarea = block.querySelector<HTMLTextAreaElement>("textarea");
   if (textarea) {
     return {
       key: gemFieldKey(label, "textarea"),
@@ -131,7 +230,9 @@ function collectGemFieldFromBlock(block: HTMLElement): BidFormField | null {
     };
   }
 
-  const textInput = block.querySelector<HTMLInputElement>('input[class*="input-"]:not([type="file"])');
+  const textInput = block.querySelector<HTMLInputElement>(
+    'input[class*="input-"]:not([type="file"]):not([type="radio"]):not([type="checkbox"]):not([type="hidden"])'
+  );
   if (textInput) {
     return {
       key: gemFieldKey(label, "text"),
@@ -147,18 +248,32 @@ function collectGemFieldFromBlock(block: HTMLElement): BidFormField | null {
 }
 
 export function collectGemFormFields(): BidFormField[] {
-  const form = gemFormFieldsContainer();
-  if (!form) return [];
+  const root = gemFormRoot();
+  if (!root) return [];
 
   const fields: BidFormField[] = [];
-  const seen = new Set<string>();
+  const seenKeys = new Set<string>();
+  const seenBlocks = new Set<HTMLElement>();
 
-  for (const block of form.querySelectorAll<HTMLElement>(':scope > [class*="flex-"]')) {
-    if (!isVisible(block)) continue;
-    const field = collectGemFieldFromBlock(block);
-    if (!field || seen.has(field.key)) continue;
-    seen.add(field.key);
+  const push = (field: BidFormField | null) => {
+    if (!field || seenKeys.has(field.key)) return;
+    seenKeys.add(field.key);
     fields.push(field);
+  };
+
+  // Discover every question via its label — works for any hashed form-* class.
+  for (const labelEl of root.querySelectorAll<HTMLElement>('[class*="bodyImportant-"]')) {
+    const labelText = cleanFieldLabel(labelEl.textContent || "");
+    if (!labelText) continue;
+    // Skip section titles / helper copy that aren't field labels.
+    if (/voluntary self-identification|race and ethnicity descriptions|powered by/i.test(labelText)) {
+      continue;
+    }
+
+    const block = gemFieldBlockForLabel(labelEl, root);
+    if (!block || seenBlocks.has(block)) continue;
+    seenBlocks.add(block);
+    push(collectGemFieldFromBlock(block));
   }
 
   return fields;
@@ -177,20 +292,39 @@ export function gemShouldSendToGpt(field: { type: string }): boolean {
 }
 
 function answerForField(field: BidFormField, answers: Record<string, string>): string {
+  const bareKey = field.key.replace(/^gem-/, "");
   const variants = [
     field.key,
+    bareKey,
+    field.inputName,
     normalizeQuestionKey(field.label),
     field.label.toLowerCase(),
     normalizeText(field.label),
   ];
   for (const key of variants) {
-    if (key && answers[key]) return answers[key];
+    const value = key ? answers[key]?.trim() : "";
+    if (value) return value;
   }
   return (
     Object.entries(answers).find(
       ([k]) => normalizeQuestionKey(k) === normalizeQuestionKey(field.label)
     )?.[1] || ""
   );
+}
+
+function profileValueForGemField(field: BidFormField, profile: BidJobProfileInfo): string {
+  const key = field.key;
+  if (key === "gem-firstname") return profile.name.trim().split(/\s+/)[0] || "";
+  if (key === "gem-lastname") {
+    const parts = profile.name.trim().split(/\s+/);
+    return parts.length > 1 ? parts.slice(1).join(" ") : "";
+  }
+  if (key === "gem-email") return profile.email || "";
+  if (key === "gem-phone") return (profile.phone || "").replace(/\D/g, "").replace(/^1(\d{10})$/, "$1");
+  if (key === "gem-linkedin") return profile.linkedin || "";
+  if (key === "gem-location") return profile.location || "";
+  if (/full legal name/i.test(field.label)) return profile.name || "";
+  return "";
 }
 
 async function uploadGemFile(input: HTMLInputElement, pdfBytes: ArrayBuffer): Promise<boolean> {
@@ -226,6 +360,92 @@ function isGemCoverLetterField(field: BidFormField): boolean {
   return isCoverLetterFileFieldLabel(field.label);
 }
 
+function gemOptionMatches(answer: string, optionText: string): boolean {
+  const target = normalizeText(answer);
+  const option = normalizeText(optionText);
+  if (!target || !option) return false;
+  if (target === option) return true;
+  if (target.includes(option) || option.includes(target)) return true;
+  if (/^(yes|y)\b/i.test(answer.trim()) && /^yes\b/i.test(optionText.trim())) return true;
+  if (/^(no|n)\b/i.test(answer.trim()) && /^no\b/i.test(optionText.trim())) return true;
+  if (/consent/i.test(target) && /consent/i.test(option)) return true;
+  return false;
+}
+
+function setGemRadioFromAnswer(field: BidFormField, answer: string): boolean {
+  const radios =
+    field.groupInputs?.filter((r) => r.isConnected) ||
+    Array.from(field.element.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+  if (!radios.length) return false;
+
+  let best: { input: HTMLInputElement; score: number } | null = null;
+  for (const input of radios) {
+    const label = gemRadioOptionLabel(input);
+    if (!gemOptionMatches(answer, label) && !gemOptionMatches(answer, input.value || "")) continue;
+    const score = normalizeText(label) === normalizeText(answer) ? 2 : 1;
+    if (!best || score > best.score) best = { input, score };
+  }
+  if (!best) return false;
+
+  const input = best.input;
+  const labelEl = input.id
+    ? document.querySelector<HTMLElement>(`label[for="${CSS.escape(input.id)}"]`)
+    : input.closest("label");
+  if (labelEl instanceof HTMLElement) clickElement(labelEl);
+  else {
+    input.checked = true;
+    input.click();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  return input.checked || !!labelEl;
+}
+
+function gemDropdownOptionElements(): HTMLElement[] {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[role="option"], [role="menuitem"], [class*="menu"] [class*="option"], [class*="dropdown"] [class*="item"], li[class*="option"]'
+    )
+  ).filter((el) => isVisible(el) && (el.textContent || "").trim().length > 0);
+}
+
+async function setGemCustomSelectFromAnswer(field: BidFormField, answer: string): Promise<boolean> {
+  const trimmed = answer.trim();
+  if (!trimmed) return false;
+  const control =
+    (field.selectControl?.isConnected ? field.selectControl : null) ||
+    field.element.querySelector<HTMLElement>("button");
+  if (!control) return false;
+
+  const current = normalizeText(control.textContent || "");
+  if (current && !/please select|^select/.test(current) && gemOptionMatches(trimmed, current)) {
+    return true;
+  }
+
+  clickElement(control);
+  await sleep(350);
+
+  let options = gemDropdownOptionElements();
+  if (options.length === 0) {
+    await sleep(400);
+    options = gemDropdownOptionElements();
+  }
+
+  const match = options.find((el) => gemOptionMatches(trimmed, (el.textContent || "").trim()));
+  if (!match) {
+    // Close menu if possible
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    return false;
+  }
+
+  clickElement(match);
+  await sleep(200);
+  const after = normalizeText(
+    ((field.selectControl?.isConnected ? field.selectControl : control).textContent || "").trim()
+  );
+  return !!after && !/please select|^select/.test(after);
+}
+
 async function fillGemField(
   field: BidFormField,
   value: string,
@@ -239,10 +459,25 @@ async function fillGemField(
 
   if (!value.trim()) return false;
 
-  if (field.input instanceof HTMLInputElement || field.input instanceof HTMLTextAreaElement) {
-    setReactInputValue(field.input, value.trim());
+  if (field.type === "radio" && field.groupInputs?.length) {
+    return setGemRadioFromAnswer(field, value);
+  }
+
+  if (field.customSelect || field.type === "select") {
+    return setGemCustomSelectFromAnswer(field, value);
+  }
+
+  // Re-query live input — Gem may re-render after resume upload.
+  const liveText =
+    field.element.querySelector<HTMLInputElement>(
+      'input[class*="input-"]:not([type="file"]):not([type="radio"]):not([type="checkbox"]):not([type="hidden"])'
+    ) ||
+    field.element.querySelector<HTMLTextAreaElement>("textarea");
+  const input = liveText || field.input;
+  if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
+    setReactInputValue(input, value.trim());
     await sleep(120);
-    return !!field.input.value?.trim();
+    return !!input.value?.trim();
   }
 
   return false;
@@ -410,7 +645,7 @@ export async function fillGemBidForm(params: {
 
     if (!shouldFillAnswers) continue;
 
-    const value = answerForField(field, answers);
+    const value = answerForField(field, answers) || profileValueForGemField(field, profileInfo);
     if (!value.trim()) {
       if (field.required && !unansweredSeen.has(field.key)) {
         unansweredSeen.add(field.key);

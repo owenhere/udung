@@ -72,15 +72,18 @@ export function needsUpdateForJD(record: Record<string, unknown>): boolean {
   return !updatedForJD;
 }
 
-/** Unfinished or failed job-json still sitting in the queue folder. */
+/**
+ * Files that need Reset before the worker will retry them.
+ * Plain pending_generation (no error) is normal queue state — not counted here,
+ * so after Reset the failed count goes to 0.
+ */
 export function isFailedOrStuckJobJson(record: Record<string, unknown>): boolean {
   const status = typeof record._profileStatus === "string" ? record._profileStatus.trim() : "";
   // Explicitly marked failed by the worker.
   if (status === "failed") return true;
   // GPT finished but file never left job-json (import failed / interrupted).
   if (status === "generated") return true;
-  // Still waiting for a successful generate (rate-limit / skip / older runs never set "failed").
-  if (status === "pending_generation" || !status) return true;
+  // Any status with a recorded error (including pending that was partially marked).
   if (typeof record._lastError === "string" && record._lastError.trim()) return true;
   return false;
 }

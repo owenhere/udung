@@ -1175,19 +1175,54 @@ export function leverOptionLabelForInput(input: HTMLInputElement): string {
   return cleanFieldLabel(input.value || "Option");
 }
 
-/** True when a Lever radio/checkbox option matches a GPT answer (handles typos like "N0" for No). */
-export function leverOptionMatchesAnswer(input: HTMLInputElement, answer: string): boolean {
+/**
+ * Score how well a Lever radio/checkbox option matches a GPT answer.
+ * Higher is better. Exact label/value beats substring; pure Yes/No answers never
+ * substring-match into longer options (e.g. "no" inside "I do not live...").
+ */
+export function leverOptionMatchScore(input: HTMLInputElement, answer: string): number {
   const target = normalizeLeverCompareText(answer);
-  if (!target) return false;
+  if (!target) return 0;
   const label = normalizeLeverCompareText(leverOptionLabelForInput(input));
   const value = normalizeLeverCompareText(input.value);
-  if (label === target || value === target) return true;
-  if (target.includes(label) || label.includes(target)) return true;
+  if (!label && !value) return 0;
+
+  if (label === target || value === target) {
+    return 1000 + Math.max(label.length, value.length);
+  }
+
   const isNoOption = label === "no" || label === "n0" || value === "no" || value === "n0";
   const isYesOption = label === "yes" || value === "yes";
-  if ((target === "no" || /\bno\b/.test(target)) && isNoOption) return true;
-  if ((target === "yes" || /\byes\b/.test(target)) && isYesOption) return true;
-  return false;
+  const answerIsNo =
+    target === "no" || target === "n0" || /^(no|n0)([\s.,!]|$)/i.test(answer.trim());
+  const answerIsYes = target === "yes" || /^yes([\s.,!]|$)/i.test(answer.trim());
+
+  // Yes/No answers must only select Yes/No options — never first-option substring hits.
+  if (answerIsNo || answerIsYes) {
+    if (answerIsNo && isNoOption) return 900;
+    if (answerIsYes && isYesOption) return 900;
+    return 0;
+  }
+
+  // Substring only with a meaningful needle length (avoids "" / "or" / "no"-in-"not").
+  const MIN_SUB = 4;
+  if (label.length >= MIN_SUB && target.includes(label)) return 100 + label.length;
+  if (value.length >= MIN_SUB && target.includes(value)) return 100 + value.length;
+  if (target.length >= MIN_SUB && label.includes(target)) return 50 + target.length;
+  if (target.length >= MIN_SUB && value.includes(target)) return 50 + target.length;
+
+  return 0;
+}
+
+/** True when a Lever radio/checkbox option matches a GPT answer (handles typos like "N0" for No). */
+export function leverOptionMatchesAnswer(input: HTMLInputElement, answer: string): boolean {
+  return leverOptionMatchScore(input, answer) > 0;
+}
+
+function leverRadioGroupMatchesAnswer(groupInputs: HTMLInputElement[], answer: string): boolean {
+  const checked = groupInputs.find((radio) => radio.checked);
+  if (!checked) return false;
+  return leverOptionMatchScore(checked, answer) > 0;
 }
 
 /** Fill a Lever radio group by stable input name — scopes to the question `li` block. */
@@ -1202,23 +1237,43 @@ export function setLeverRadioFromAnswer(
   groupInputs: HTMLInputElement[],
   answer: string
 ): boolean {
+  if (!groupInputs.length || !answer.trim()) return false;
+
+  let best: { input: HTMLInputElement; score: number } | null = null;
   for (const input of groupInputs) {
-    if (!leverOptionMatchesAnswer(input, answer)) continue;
-    input.scrollIntoView({ block: "nearest" });
-    input.focus();
-    input.checked = true;
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-    const labelEl = input.closest("label");
-    if (labelEl instanceof HTMLElement) {
-      labelEl.click();
-    } else {
-      input.click();
-    }
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-    if (input.checked) return true;
+    const score = leverOptionMatchScore(input, answer);
+    if (score <= 0) continue;
+    if (!best || score > best.score) best = { input, score };
   }
-  return false;
+  if (!best) return false;
+
+  const chosen = best.input;
+  chosen.scrollIntoView({ block: "nearest" });
+
+  const applyChecked = (): void => {
+    for (const input of groupInputs) {
+      input.checked = input === chosen;
+    }
+    chosen.focus();
+    chosen.dispatchEvent(new Event("input", { bubbles: true }));
+    chosen.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+
+  applyChecked();
+
+  // Click the input (not the wrapping label). Label clicks on some Lever skins
+  // re-activate the first radio in the group and ignore the option we just set.
+  try {
+    chosen.click();
+  } catch {
+    /* ignore */
+  }
+
+  if (!chosen.checked || groupInputs.some((radio) => radio.checked && radio !== chosen)) {
+    applyChecked();
+  }
+
+  return chosen.checked;
 }
 
 export function collectLeverFields(): BidFormField[] {
@@ -2360,11 +2415,13 @@ export async function fillLeverBidForm(params: {
     let radioBackfill = 0;
     for (const field of fields) {
       if (field.type !== "radio" || !field.inputName) continue;
-      if (resolveLeverRadioGroup(field).some((radio) => radio.checked)) continue;
       const ans =
         leverCardAnswers?.[field.inputName]?.trim() ||
         leverAnswerForField(field, answers);
       if (!ans) continue;
+      const radios = resolveLeverRadioGroup(field);
+      // Re-apply when empty OR when a prior pass left the wrong (often first) option checked.
+      if (leverRadioGroupMatchesAnswer(radios, ans)) continue;
       if (fillLeverRadioInQuestionBlock(field.inputName, ans)) radioBackfill++;
     }
     if (radioBackfill > 0) {
@@ -2699,11 +2756,12 @@ export async function fillLeverBidForm(params: {
     let radioBackfill = 0;
     for (const field of fields) {
       if (field.type !== "radio" || !field.inputName) continue;
-      if (resolveLeverRadioGroup(field).some((radio) => radio.checked)) continue;
       const ans =
         leverCardAnswers?.[field.inputName]?.trim() ||
         leverAnswerForField(field, answers);
       if (!ans) continue;
+      const radios = resolveLeverRadioGroup(field);
+      if (leverRadioGroupMatchesAnswer(radios, ans)) continue;
       if (fillLeverRadioInQuestionBlock(field.inputName, ans)) {
         radioBackfill++;
         removeLeverUnanswered(unanswered, field, unansweredKeys);

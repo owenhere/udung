@@ -16,15 +16,10 @@ import {
   paylocityGptPromptLabel,
 } from "./qa-api";
 
-/** Sticky ChatGPT UI — worker opens a new chat; bid may requeue the QA job once. */
-function isStickyChatGptError(message: string): boolean {
-  return /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response/i.test(
-    message
-  );
-}
 import {
   mapFreeformAnswerToChoiceOptions,
   isGreenhouseAsyncLocationLabel,
+  inferCountryFromLocation,
 } from "./answer-bank-classify";
 import {
   applyBatchAnswersToFields,
@@ -82,6 +77,24 @@ import {
   extractCoverLetterTextFromAnswers,
   isCoverLetterQuestionLabel,
 } from "./cover-letter-docx";
+
+/** Sticky ChatGPT UI — worker opens a new chat; bid may requeue the QA job once. */
+function isStickyChatGptError(message: string): boolean {
+  return /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response/i.test(
+    message
+  );
+}
+
+function isAshbyLocationScanField(field: {
+  key?: string;
+  label?: string;
+  ashbyLocation?: boolean;
+}): boolean {
+  if (field.ashbyLocation) return true;
+  const key = field.key || "";
+  const label = (field.label || "").trim();
+  return /_systemfield_location/i.test(key) || (/^ashby-/i.test(key) && /^location$/i.test(label));
+}
 
 export interface BidBatchProgress {
   running: boolean;
@@ -1003,6 +1016,7 @@ async function resolveBatchQuestionAnswers(
     choiceMode?: "single" | "multi" | "dropdown";
     maxLength?: number;
     inputName?: string;
+    ashbyLocation?: boolean;
   }[],
   useChatGpt: boolean,
   promptConditions?: string,
@@ -1216,17 +1230,26 @@ async function resolveBatchQuestionAnswers(
               chunkTotal > 1 ? { index: chunkIndex, total: chunkTotal } : undefined,
           })
         : buildBatchQuestionsJsonPrompt({
-            questions: chunk.map((field) => ({
-              label: platform === "lever" ? field.label : gptPromptLabel(field),
-              inputName:
-                platform === "lever"
-                  ? leverGptKeyForField(field)
-                  : gptAnswerKey(field),
-              type: field.type,
-              options: field.options,
-              choiceMode: field.choiceMode,
-              maxLength: field.maxLength,
-            })),
+            questions: chunk.map((field) => {
+              const locationCountryOnly =
+                platform === "ashby" && isAshbyLocationScanField(field);
+              const locationPreferred = locationCountryOnly
+                ? inferCountryFromLocation(job.profileInfo?.location || "") || "United States"
+                : undefined;
+              return {
+                label: platform === "lever" ? field.label : gptPromptLabel(field),
+                inputName:
+                  platform === "lever"
+                    ? leverGptKeyForField(field)
+                    : gptAnswerKey(field),
+                type: field.type,
+                options: field.options,
+                choiceMode: field.choiceMode,
+                maxLength: field.maxLength,
+                locationCountryOnly: locationCountryOnly || undefined,
+                preferredAnswer: locationPreferred,
+              };
+            }),
             answerKeyField: stableIdBatch ? "inputName" : "label",
             responseFormat: stableIdBatch ? "array" : "object",
             company: job.company,
@@ -1986,6 +2009,7 @@ async function applySingleJob(
         choiceMode?: "single" | "multi" | "dropdown";
         maxLength?: number;
         inputName?: string;
+        ashbyLocation?: boolean;
       }[];
       cardTemplates?: Record<
         string,

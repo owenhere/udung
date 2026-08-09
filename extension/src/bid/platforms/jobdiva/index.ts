@@ -85,9 +85,34 @@ function jobdivaFormLayouts(root: ParentNode = jobdivaQuickApplyRoot() ?? docume
   return [...root.querySelectorAll<HTMLElement>(".jd-form-layout")].filter(isVisible);
 }
 
+/** Long legal consent copy → short GPT-friendly label. */
+function shortenConsentLabel(raw: string): string {
+  const cleaned = cleanFieldLabel(raw).replace(/\s+/g, " ");
+  if (!cleaned) return "";
+  if (/employment-related text messages/i.test(cleaned)) {
+    return "Consent to receive employment-related text messages";
+  }
+  if (/personal data|informed consent|job application|freely give/i.test(cleaned)) {
+    return "Consent to collect and process personal data for this application";
+  }
+  if (cleaned.length <= 140) return cleaned;
+  return `${cleaned.slice(0, 120).trim()}…`;
+}
+
 function labelFromLayout(layout: HTMLElement): string {
   const labelEl = layout.querySelector<HTMLElement>(".jd-label");
-  return cleanFieldLabel(labelEl?.textContent || "");
+  if (labelEl) return cleanFieldLabel(labelEl.textContent || "");
+
+  // Consent blocks often have no .jd-label — only .jd-checkbox + nested label.
+  const checkbox = layout.querySelector(".jd-checkbox");
+  if (checkbox) {
+    const nested =
+      layout.querySelector<HTMLElement>("label.jd-checkbox label, .jd-checkbox label:not(.jd-checkbox)") ||
+      (checkbox instanceof HTMLLabelElement ? checkbox : null);
+    const text = nested?.textContent || checkbox.textContent || "";
+    return shortenConsentLabel(text);
+  }
+  return "";
 }
 
 function isRequiredLayout(layout: HTMLElement, label: string): boolean {
@@ -95,7 +120,12 @@ function isRequiredLayout(layout: HTMLElement, label: string): boolean {
   const input = layout.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
     "input, textarea, select"
   );
-  return !!input?.required || /[\*✱]/.test(label);
+  if (input?.required || /[\*✱]/.test(label)) return true;
+  // JobDiva consent checkboxes often lack a red asterisk but block Submit.
+  if (layout.querySelector(".jd-checkbox") && /consent|agree|personal data/i.test(label)) {
+    return true;
+  }
+  return false;
 }
 
 function fieldKeyForLabel(label: string): string {
@@ -123,11 +153,38 @@ function isJobdivaSmsConsentBlock(el: Element): boolean {
   return text.includes("employment-related text messages") || text.includes("phoneconsent");
 }
 
+function collectCustomDropdownField(layout: HTMLElement, label: string): BidFormField | null {
+  // JobDiva screening questions use Bootstrap dropdowns, not <select>.
+  const customSelect = layout.querySelector<HTMLElement>(".jd-form-select");
+  if (!customSelect) return null;
+
+  const options = [...customSelect.querySelectorAll<HTMLElement>(".dropdown-item")]
+    .map((item) => cleanFieldLabel(item.textContent || ""))
+    .filter(Boolean);
+  if (!options.length) return null;
+
+  const button =
+    customSelect.querySelector<HTMLElement>("button[data-bs-toggle='dropdown'], button.jd-form") ||
+    customSelect.querySelector<HTMLElement>("button");
+  if (!button) return null;
+
+  return {
+    key: fieldKeyForLabel(label),
+    label,
+    type: "select",
+    required: isRequiredLayout(layout, label),
+    element: layout,
+    input: button as unknown as HTMLInputElement,
+    options,
+    choiceMode: "dropdown",
+  };
+}
+
 function collectLayoutField(layout: HTMLElement): BidFormField | null {
   const label = labelFromLayout(layout);
   if (!label) return null;
 
-  const textarea = layout.querySelector<HTMLTextAreaElement>("textarea.form-control");
+  const textarea = layout.querySelector<HTMLTextAreaElement>("textarea.form-control, textarea.jd-form");
   if (textarea) {
     return {
       key: fieldKeyForLabel(label),
@@ -155,6 +212,9 @@ function collectLayoutField(layout: HTMLElement): BidFormField | null {
       choiceMode: "dropdown",
     };
   }
+
+  const customDropdown = collectCustomDropdownField(layout, label);
+  if (customDropdown) return customDropdown;
 
   const radios = [...layout.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
   if (radios.length) {
@@ -197,6 +257,21 @@ function collectLayoutField(layout: HTMLElement): BidFormField | null {
     };
   }
 
+  if (checkboxes.length === 1) {
+    const box = checkboxes[0]!;
+    return {
+      key: fieldKeyForLabel(label),
+      label,
+      type: "checkbox",
+      required: isRequiredLayout(layout, label),
+      element: layout,
+      input: box,
+      groupInputs: [box],
+      options: ["Yes", "No"],
+      choiceMode: "single",
+    };
+  }
+
   const fileInput = layout.querySelector<HTMLInputElement>('input[type="file"]');
   if (fileInput) {
     return {
@@ -209,9 +284,14 @@ function collectLayoutField(layout: HTMLElement): BidFormField | null {
     };
   }
 
-  const textInput = layout.querySelector<HTMLInputElement>(
-    "input.form-control:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='file'])"
-  );
+  // Phone uses input.jd-form[type=tel], not .form-control.
+  const textInput =
+    layout.querySelector<HTMLInputElement>(
+      "input.form-control:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='file'])"
+    ) ||
+    layout.querySelector<HTMLInputElement>(
+      "input[type='tel'], input[type='email'], input.jd-form:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='file']):not([type='button'])"
+    );
   if (!textInput) return null;
 
   return {
@@ -510,6 +590,73 @@ async function fillCheckboxGroup(field: BidFormField, value: string): Promise<vo
   await sleep(100);
 }
 
+async function fillCustomDropdownField(field: BidFormField, value: string): Promise<boolean> {
+  const layout = field.element as HTMLElement;
+  const customSelect = layout.querySelector<HTMLElement>(".jd-form-select");
+  if (!customSelect) return false;
+
+  const mapped =
+    mapFreeformAnswerToChoiceOptions(field.label, value, field.options || []) || value.trim();
+  if (!mapped.trim()) return false;
+  const target = normalizeText(mapped);
+
+  const button =
+    customSelect.querySelector<HTMLElement>("button[data-bs-toggle='dropdown'], button.jd-form") ||
+    customSelect.querySelector<HTMLElement>("button");
+  if (!button) return false;
+
+  const menu = customSelect.querySelector<HTMLElement>(".dropdown-menu");
+  const menuOpen = () =>
+    !!menu &&
+    (menu.classList.contains("show") ||
+      getComputedStyle(menu).display !== "none" ||
+      button.getAttribute("aria-expanded") === "true");
+
+  if (!menuOpen()) {
+    clickElement(button);
+    await sleep(280);
+  }
+
+  const items = [...customSelect.querySelectorAll<HTMLElement>(".dropdown-item")].filter(isVisible);
+  const match =
+    items.find((item) => normalizeText(item.textContent || "") === target) ||
+    items.find((item) => {
+      const t = normalizeText(item.textContent || "");
+      return t.includes(target) || target.includes(t);
+    });
+
+  if (!match) {
+    if (menuOpen()) clickElement(button);
+    return false;
+  }
+
+  clickElement(match);
+  await sleep(200);
+  return true;
+}
+
+function shouldCheckConsentCheckbox(value: string): boolean {
+  const v = normalizeText(value);
+  if (!v) return false;
+  if (/^(no|false|0|declined|disagree|opt.?out)$/i.test(v)) return false;
+  return /^(yes|true|1|on|agree|i agree|consent|authorized|ok)$/i.test(v) || /consent|agree/.test(v);
+}
+
+async function fillSingleCheckbox(field: BidFormField, value: string): Promise<boolean> {
+  const input = field.groupInputs?.[0] || (field.input instanceof HTMLInputElement ? field.input : null);
+  if (!input || input.type !== "checkbox") return false;
+  const shouldCheck = shouldCheckConsentCheckbox(value);
+  if (shouldCheck !== input.checked) {
+    const clickTarget =
+      (input.closest("label") as HTMLElement | null) ||
+      (field.element.querySelector(`label[for="${input.id}"]`) as HTMLElement | null) ||
+      input;
+    clickElement(clickTarget);
+    await sleep(100);
+  }
+  return shouldCheck === input.checked || shouldCheck;
+}
+
 async function fillJobdivaField(
   field: BidFormField,
   value: string,
@@ -533,14 +680,20 @@ async function fillJobdivaField(
     return true;
   }
 
-  if (field.type === "checkbox" && field.groupInputs && field.groupInputs.length > 1) {
-    await fillCheckboxGroup(field, value);
-    return true;
+  if (field.type === "checkbox") {
+    if (field.groupInputs && field.groupInputs.length > 1) {
+      await fillCheckboxGroup(field, value);
+      return true;
+    }
+    return fillSingleCheckbox(field, value);
   }
 
-  if (field.type === "select" && field.input instanceof HTMLSelectElement) {
-    await fillSelectField(field.input, value, field.options);
-    return true;
+  if (field.type === "select") {
+    if (field.input instanceof HTMLSelectElement) {
+      await fillSelectField(field.input, value, field.options);
+      return true;
+    }
+    return fillCustomDropdownField(field, value);
   }
 
   if (field.input instanceof HTMLInputElement || field.input instanceof HTMLTextAreaElement) {

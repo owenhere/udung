@@ -1657,6 +1657,7 @@ function registerMessageListener(): void {
           choiceMode: field.choiceMode,
           maxLength: field.maxLength,
           inputName: field.inputName,
+          ashbyLocation: field.ashbyLocation === true ? true : undefined,
         }));
         if (platform === "greenhouse") {
           const remix = isGreenhouseRemixEmbedForm();

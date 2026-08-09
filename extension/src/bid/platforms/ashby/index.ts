@@ -6,7 +6,7 @@ import {
   readCustomSelectOptions,
   setCustomSelectValue,
 } from "../../shared/custom-select";
-import { mapFreeformAnswerToChoiceOptions } from "../../../answer-bank-classify";
+import { coerceNumericFieldAnswer, inferCountryFromLocation, mapFreeformAnswerToChoiceOptions } from "../../../answer-bank-classify";
 import {
   COVER_LETTER_DOCX_FILENAME,
   COVER_LETTER_DOCX_MIME,
@@ -372,18 +372,17 @@ function isAshbyAsyncListCombobox(
   );
 }
 
-/** Ashby location typeahead fields often want "City, Country" rather than a street address. */
+/** Ashby location typeahead — answer with country only (not city/state). */
 export function ashbyLocationAnswer(location: string): string {
-  const trimmed = location.trim().replace(/\s+/g, " ");
-  if (!trimmed) return "";
+  return inferCountryFromLocation(location);
+}
 
-  const parts = trimmed.split(",").map((part) => part.trim()).filter(Boolean);
-  if (parts.length >= 2 && /^[A-Z]{2}$/i.test(parts[parts.length - 1]!.replace(/\d{5}(-\d{4})?/, "").trim())) {
-    return `${parts[0]}, United States`;
-  }
-  if (/united states|usa\b|u\.s\./i.test(trimmed)) return trimmed;
-  if (parts.length === 1) return `${trimmed}, United States`;
-  return `${parts[0]}, United States`;
+function isAshbyNumberInput(
+  input: HTMLInputElement | null | undefined,
+  meta?: AshbyFieldMeta
+): boolean {
+  if (meta?.type === "Number") return true;
+  return input instanceof HTMLInputElement && (input.type || "").toLowerCase() === "number";
 }
 
 function findAshbyCombobox(block: HTMLElement): HTMLInputElement | null {
@@ -402,8 +401,7 @@ function ashbyFieldIsLocation(field: BidFormField, _block?: HTMLElement | null):
 }
 
 function ashbyLocationSearchText(location: string): string {
-  const trimmed = location.trim();
-  return trimmed.split(",")[0]?.trim() || trimmed;
+  return ashbyLocationAnswer(location) || location.trim();
 }
 
 function setReactInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
@@ -708,10 +706,11 @@ export function collectAshbyFields(): BidFormField[] {
     ) {
       seenInputs.add(textInput);
       const isLocation = meta?.type === "Location";
+      const isNumber = isAshbyNumberInput(textInput, meta);
       fields.push({
         key,
         label,
-        type: "text",
+        type: isNumber ? "number" : "text",
         required,
         element: block,
         input: textInput,
@@ -761,10 +760,11 @@ export function collectAshbyFields(): BidFormField[] {
 
     if (textInput && !seenInputs.has(textInput)) {
       seenInputs.add(textInput);
+      const isNumber = isAshbyNumberInput(textInput, meta);
       fields.push({
         key,
         label,
-        type: "text",
+        type: isNumber ? "number" : "text",
         required,
         element: block,
         input: textInput,
@@ -809,7 +809,9 @@ function collectAshbyFieldsFallback(metaMap: Map<string, AshbyFieldMeta>): BidFo
           ? "textarea"
           : input.type === "file"
             ? "file"
-            : "text";
+            : input instanceof HTMLInputElement && isAshbyNumberInput(input, meta)
+              ? "number"
+              : "text";
 
     fields.push({
       key: `ashby-fb-${index}-${normalizeText(label)}`,
@@ -818,6 +820,7 @@ function collectAshbyFieldsFallback(metaMap: Map<string, AshbyFieldMeta>): BidFo
       required,
       element: block as HTMLElement,
       input,
+      ashbyLocation: meta?.type === "Location",
       maxLength:
         input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement
           ? ashbyInputMaxLength(input)
@@ -905,7 +908,9 @@ export async function fillAshbyAsyncListSelect(
 
   const existing = input.value?.trim() || "";
   if (existing) {
-    const looksComplete = isLocation ? existing.includes(",") || existing.length > 10 : existing.length > 0;
+    const looksComplete = isLocation
+      ? existing.length >= 2
+      : existing.length > 0;
     if (looksComplete) return true;
     setReactInputValue(input, "");
     input.dispatchEvent(
@@ -1256,6 +1261,12 @@ export async function collectAshbyFormFieldsAsync(): Promise<BidFormField[]> {
 function ashbyNormalizeChoiceAnswer(field: BidFormField, answer: string): string {
   const trimmed = answer.trim();
   if (!trimmed) return "";
+  if (field.type === "number") {
+    return coerceNumericFieldAnswer(trimmed);
+  }
+  if (field.ashbyLocation) {
+    return ashbyLocationAnswer(trimmed) || trimmed;
+  }
   if (field.type !== "radio" && field.type !== "select" && field.type !== "checkbox") {
     return trimmed;
   }
@@ -1934,7 +1945,15 @@ function isAshbyFieldFilled(field: BidFormField): boolean {
   }
   const control = resolveAshbyControl(field);
   if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) {
-    return !!control.value?.trim();
+    const raw = control.value?.trim() || "";
+    if (!raw || /^nan$/i.test(raw)) return false;
+    if (
+      field.type === "number" ||
+      (control instanceof HTMLInputElement && control.type === "number")
+    ) {
+      return !Number.isNaN(Number(raw));
+    }
+    return true;
   }
   return false;
 }
@@ -2041,7 +2060,10 @@ async function retryAshbyAnswerFields(
       continue;
     }
     if (shouldUseAshbyAsyncListFill(field, block)) {
-      if (await fillAshbyAsyncListSelect(block, value, ashbyFieldIsLocation(field, block))) {
+      const fillValue = ashbyFieldIsLocation(field, block)
+        ? ashbyLocationAnswer(value) || value
+        : value;
+      if (await fillAshbyAsyncListSelect(block, fillValue, ashbyFieldIsLocation(field, block))) {
         filledCount++;
       }
       await settleAfterAshbyField(block);
@@ -2063,7 +2085,12 @@ async function retryAshbyAnswerFields(
     }
     const control = resolveAshbyControl(field);
     if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) {
-      await typeAshbyInputValue(control, value, field.maxLength);
+      const fillText =
+        field.type === "number" ||
+        (control instanceof HTMLInputElement && control.type === "number")
+          ? coerceNumericFieldAnswer(value) || value
+          : value;
+      await typeAshbyInputValue(control, fillText, field.maxLength);
       if (isAshbyFieldFilled(field)) filledCount++;
       await settleAfterAshbyField(block);
     }
@@ -2261,7 +2288,15 @@ export async function fillAshbyBidForm(params: {
 
     if (shouldUseAshbyAsyncListFill(field, resolveAshbyChoiceBlock(field) ?? field.element)) {
       const block = resolveAshbyChoiceBlock(field) ?? field.element;
-      if (block && value && (await fillAshbyAsyncListSelect(block, value, ashbyFieldIsLocation(field, block)))) {
+      const fillValue =
+        block && ashbyFieldIsLocation(field, block)
+          ? ashbyLocationAnswer(value) || value
+          : value;
+      if (
+        block &&
+        fillValue &&
+        (await fillAshbyAsyncListSelect(block, fillValue, ashbyFieldIsLocation(field, block)))
+      ) {
         filledCount++;
       } else if (field.required || fromAnswers) {
         pushAshbyUnanswered(unanswered, field, unansweredKeys);
@@ -2303,7 +2338,12 @@ export async function fillAshbyBidForm(params: {
       continue;
     }
     if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) {
-      await typeAshbyInputValue(control, textValue, field.maxLength);
+      const fillText =
+        field.type === "number" ||
+        (control instanceof HTMLInputElement && control.type === "number")
+          ? coerceNumericFieldAnswer(textValue) || textValue
+          : textValue;
+      await typeAshbyInputValue(control, fillText, field.maxLength);
     } else if (control instanceof HTMLSelectElement) {
       setAshbyInputValue(control, textValue, field.maxLength);
     }

@@ -3,7 +3,7 @@ import type { BidPlatform } from "./api";
 export interface BidFormField {
   key: string;
   label: string;
-  type: "text" | "textarea" | "select" | "file" | "checkbox" | "radio";
+  type: "text" | "textarea" | "number" | "select" | "file" | "checkbox" | "radio";
   required: boolean;
   element: HTMLElement;
   input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;

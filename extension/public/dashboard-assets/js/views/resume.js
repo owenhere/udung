@@ -70,12 +70,13 @@ export function mount(root) {
         <div class="progress" id="resumeProgress"></div>
 
         <div class="field-block" style="margin-top:12px;padding:10px;border:1px solid #e4e4e7;border-radius:8px;background:#fafafa">
-          <label class="field">Unfinished / failed job-json</label>
+          <label class="field">Failed / stuck job-json</label>
           <p class="hint" style="margin-top:4px">
-            Counts files still in <code>data/job-json</code> (pending_generation, failed, or stuck generated).
-            Reset clears error flags and sets them back to <code>pending_generation</code> for retry.
+            Counts only <code>failed</code>, stuck <code>generated</code>, or files with <code>_lastError</code>.
+            Normal <code>pending_generation</code> is not counted — those are ready for Start.
+            Reset clears errors and sets status to <code>pending_generation</code> (count → 0).
           </p>
-          <p class="hint" id="failedJobJsonCount" style="margin-top:6px">Unfinished/failed: —</p>
+          <p class="hint" id="failedJobJsonCount" style="margin-top:6px">Failed/stuck: —</p>
           <div class="bar" style="margin-top:8px">
             <button type="button" id="btnRefreshFailedJobJson">Refresh count</button>
             <button type="button" class="primary" id="btnResetFailedJobJson">Reset failed</button>
@@ -305,19 +306,19 @@ export function mount(root) {
       const count = typeof data.count === "number" ? data.count : 0;
       const by = data.byStatus && typeof data.byStatus === "object" ? data.byStatus : {};
       const parts = [];
-      if (by.pending_generation) parts.push(`${by.pending_generation} pending`);
       if (by.failed) parts.push(`${by.failed} failed`);
       if (by.generated) parts.push(`${by.generated} stuck generated`);
+      if (by.other) parts.push(`${by.other} with error`);
       if (countEl) {
         const detail = parts.length ? ` (${parts.join(", ")})` : "";
         const samples = Array.isArray(data.samples) && data.samples.length
           ? ` · e.g. ${data.samples.slice(0, 3).join(", ")}`
           : "";
-        countEl.textContent = `Unfinished/failed: ${count}${detail}${samples}`;
+        countEl.textContent = `Failed/stuck: ${count}${detail}${samples}`;
       }
       return count;
     } catch (e) {
-      if (countEl) countEl.textContent = "Unfinished/failed: (error)";
+      if (countEl) countEl.textContent = "Failed/stuck: (error)";
       if (statusEl) statusEl.textContent = e instanceof Error ? e.message : String(e);
       return null;
     }
@@ -329,7 +330,9 @@ export function mount(root) {
     const count = await refreshFailedJobJsonCount();
     if (statusEl && count != null) {
       statusEl.textContent =
-        count > 0 ? `${count} file(s) in job-json (pending/failed/stuck).` : "No unfinished job-json files.";
+        count > 0
+          ? `${count} failed/stuck file(s) need Reset before retry.`
+          : "No failed/stuck files (pending_generation is ready for Start).";
     }
   });
 
@@ -344,7 +347,7 @@ export function mount(root) {
     try {
       showFlash();
       if (resetBtn) resetBtn.disabled = true;
-      if (statusEl) statusEl.textContent = "Resetting unfinished/failed job-json files…";
+      if (statusEl) statusEl.textContent = "Resetting failed/stuck job-json files…";
       const data = await herexApi("/api/extension/job-json/reset-failed", { method: "POST" });
       const n = typeof data.resetCount === "number" ? data.resetCount : 0;
       await refreshFailedJobJsonCount();
@@ -352,7 +355,7 @@ export function mount(root) {
         statusEl.textContent =
           n > 0
             ? `Reset ${n} file(s) to pending_generation. Select mode and Start to retry.`
-            : "No unfinished/failed job-json files to reset.";
+            : "No failed/stuck job-json files to reset.";
       }
       showFlash("ok", n > 0 ? `Reset ${n} file(s).` : "Nothing to reset.");
     } catch (e) {

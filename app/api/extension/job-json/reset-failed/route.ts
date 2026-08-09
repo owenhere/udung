@@ -20,7 +20,6 @@ export async function GET(request: Request) {
     const files = await listTopLevelJsonFiles(storageDir);
     let count = 0;
     const byStatus: Record<string, number> = {
-      pending_generation: 0,
       failed: 0,
       generated: 0,
       other: 0,

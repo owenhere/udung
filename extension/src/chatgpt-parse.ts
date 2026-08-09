@@ -1379,6 +1379,8 @@ export function formatQuestionForPrompt(q: {
   choiceMode?: "single" | "multi" | "dropdown";
   preferredAnswer?: string;
   maxLength?: number;
+  /** Ashby (and similar) location typeahead — answer with country only. */
+  locationCountryOnly?: boolean;
 }): string {
   const opts = (q.options ?? []).filter(Boolean);
   const optsStr = opts.join(", ");
@@ -1387,7 +1389,11 @@ export function formatQuestionForPrompt(q: {
     (q.type === "select" ? "dropdown" : q.type === "radio" ? "single" : undefined);
 
   let base: string;
-  if (isPhoneQuestionForPrompt(q.label) && mode !== "single" && mode !== "multi") {
+  if (q.locationCountryOnly) {
+    base = `${q.label} [location — country name only, e.g. United States]`;
+  } else if (q.type === "number") {
+    base = `${q.label} [number — digits only, e.g. 5 not "5 years" or "5+"]`;
+  } else if (isPhoneQuestionForPrompt(q.label) && mode !== "single" && mode !== "multi") {
     // Phone country flag is a combobox, but the answer is always a national number.
     base = `${q.label} [phone — national number only, no country code or +1]`;
   } else if (q.type === "checkbox" && opts.length === 1) {
@@ -1440,6 +1446,7 @@ export function buildBatchQuestionPayloadItem(q: {
   choiceMode?: "single" | "multi" | "dropdown";
   preferredAnswer?: string;
   maxLength?: number;
+  locationCountryOnly?: boolean;
 }): BatchQuestionPayloadItem {
   const id = q.inputName?.trim() || q.label.trim();
   const question = formatQuestionForPrompt({ ...q, inputName: undefined });
@@ -1469,6 +1476,7 @@ export function buildBatchQuestionsJsonPrompt(params: {
     choiceMode?: "single" | "multi" | "dropdown";
     preferredAnswer?: string;
     maxLength?: number;
+    locationCountryOnly?: boolean;
   }>;
   answerKeyField?: "label" | "inputName";
   responseFormat?: "object" | "array";

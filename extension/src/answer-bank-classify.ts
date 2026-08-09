@@ -304,6 +304,7 @@ export function mapFreeformAnswerToChoiceOptions(
       text
     );
   const impliesNeedSponsorship =
+    !impliesNoSponsorship &&
     /require sponsorship|need sponsorship|will require sponsorship|needs sponsorship|require.*visa|need.*visa/i.test(
       text
     );
@@ -317,7 +318,8 @@ export function mapFreeformAnswerToChoiceOptions(
     (impliesNeedSponsorship && !impliesNoSponsorship);
 
   if (isSponsorshipQuestion) {
-    if (impliesNoSponsorship && !impliesNeedSponsorship) return pickNo();
+    // Prefer "will not require" / "no sponsorship" over the bare "require sponsorship" substring.
+    if (impliesNoSponsorship) return pickNo();
     if (impliesNeedSponsorship) return pickYes();
   }
 
@@ -390,4 +392,63 @@ export function matchPersonalAnswerToOptions(label: string, options?: string[]):
   }
 
   return null;
+}
+
+/**
+ * Coerce freeform GPT answers into a bare number for `<input type="number">`.
+ * e.g. "5+ years" → "5", "about 3" → "3", "5-7 years" → "5".
+ */
+export function coerceNumericFieldAnswer(answer: string): string {
+  const trimmed = answer.trim();
+  if (!trimmed) return "";
+  if (/^-?\d+(\.\d+)?$/.test(trimmed)) return trimmed;
+  const match = trimmed.match(/-?\d+(?:\.\d+)?/);
+  return match?.[0] ?? "";
+}
+
+/**
+ * Normalize a freeform location string to a country name (Ashby location typeahead).
+ * e.g. "Seattle, WA" → "United States".
+ */
+export function inferCountryFromLocation(location: string): string {
+  const trimmed = location.trim().replace(/\s+/g, " ");
+  if (!trimmed) return "";
+
+  const lower = trimmed.toLowerCase();
+  if (/^(united states|usa|u\.s\.a?\.?)$/i.test(trimmed)) return "United States";
+  if (/^(united kingdom|uk|great britain|england)$/i.test(trimmed)) return "United Kingdom";
+  if (/^canada$/i.test(trimmed)) return "Canada";
+
+  const parts = trimmed.split(",").map((part) => part.trim()).filter(Boolean);
+  const lastRaw = parts[parts.length - 1] || "";
+  const last = lastRaw.replace(/\d{5}(-\d{4})?/, "").trim();
+
+  if (/^(united states|usa|u\.s\.a?\.?)$/i.test(last)) return "United States";
+  if (/^(united kingdom|uk|great britain)$/i.test(last)) return "United Kingdom";
+  if (/^canada$/i.test(last)) return "Canada";
+
+  if (/^[A-Z]{2}$/i.test(last)) {
+    const region = last.toUpperCase();
+    const caProvinces = new Set([
+      "AB",
+      "BC",
+      "MB",
+      "NB",
+      "NL",
+      "NS",
+      "NT",
+      "NU",
+      "ON",
+      "PE",
+      "QC",
+      "SK",
+      "YT",
+    ]);
+    if (caProvinces.has(region)) return "Canada";
+    return "United States";
+  }
+
+  if (parts.length >= 2) return last;
+  if (/\bunited states\b|\busa\b|\bu\.s\./i.test(lower)) return "United States";
+  return trimmed;
 }
