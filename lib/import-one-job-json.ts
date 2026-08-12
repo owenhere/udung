@@ -121,28 +121,35 @@ async function generatePdf(
   }
 }
 
-async function appendLinksFile(
-  linksPath: string,
-  timestamp: string,
-  profileName: string,
-  link: string
+/** Exclusive create lock — prevents lost updates when import-one runs concurrently. */
+async function withExclusiveFileLock(
+  lockPath: string,
+  fn: () => Promise<void>,
+  options?: { retries?: number; delayMs?: number }
 ): Promise<void> {
-  if (!link) return;
-  let linksData: LinksData = {};
+  const retries = options?.retries ?? 80;
+  const delayMs = options?.delayMs ?? 50;
+  await fs.mkdir(path.dirname(lockPath), { recursive: true });
+  let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
+  for (let attempt = 0; attempt < retries; attempt++) {
+    try {
+      handle = await fs.open(lockPath, "wx");
+      break;
+    } catch (err) {
+      const code = err && typeof err === "object" && "code" in err ? String((err as { code: unknown }).code) : "";
+      if (code !== "EEXIST") throw err;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+  if (!handle) {
+    throw new Error(`Could not acquire lock: ${lockPath}`);
+  }
   try {
-    const raw = await fs.readFile(linksPath, "utf8");
-    linksData = JSON.parse(raw) as LinksData;
-    if (typeof linksData !== "object" || linksData === null) linksData = {};
-  } catch {
-    // missing
+    await fn();
+  } finally {
+    await handle.close().catch(() => undefined);
+    await fs.unlink(lockPath).catch(() => undefined);
   }
-  if (!linksData[timestamp]) linksData[timestamp] = {};
-  if (!linksData[timestamp][profileName]) linksData[timestamp][profileName] = [];
-  if (!linksData[timestamp][profileName].includes(link)) {
-    linksData[timestamp][profileName].push(link);
-  }
-  await fs.mkdir(path.dirname(linksPath), { recursive: true });
-  await fs.writeFile(linksPath, JSON.stringify(linksData, null, 2), "utf8");
 }
 
 export async function importOneJobJson(
@@ -273,10 +280,31 @@ export async function importOneJobJson(
   const pdfPath = path.join(pdfRunDir, pdfFilename);
   const destJsonPath = path.join(processedJobDir, jsonDestName);
 
+  // Generate PDF first (no list side effects). Then under one lock: write files,
+  // then append the link — so list.json is only updated when PDF+JSON already exist,
+  // and concurrent imports cannot overwrite each other's links.
   const pdfBuffer = await generatePdf(resume, templateString, resume);
-  await fs.writeFile(pdfPath, pdfBuffer);
-  await fs.rename(absPath, destJsonPath);
-  await appendLinksFile(linksPath, folderName, profileName, jobLink);
+  await withExclusiveFileLock(`${linksPath}.lock`, async () => {
+    await fs.writeFile(pdfPath, pdfBuffer);
+    await fs.rename(absPath, destJsonPath);
+    if (jobLink) {
+      let linksData: LinksData = {};
+      try {
+        const rawLinks = await fs.readFile(linksPath, "utf8");
+        linksData = JSON.parse(rawLinks) as LinksData;
+        if (typeof linksData !== "object" || linksData === null) linksData = {};
+      } catch {
+        // missing or corrupt — start fresh
+      }
+      if (!linksData[folderName]) linksData[folderName] = {};
+      if (!linksData[folderName][profileName]) linksData[folderName][profileName] = [];
+      if (!linksData[folderName][profileName].includes(jobLink)) {
+        linksData[folderName][profileName].push(jobLink);
+      }
+      await fs.mkdir(path.dirname(linksPath), { recursive: true });
+      await fs.writeFile(linksPath, JSON.stringify(linksData, null, 2), "utf8");
+    }
+  });
 
   return {
     ok: true,
