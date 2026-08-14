@@ -5,8 +5,8 @@ import {
   listTopLevelJsonFiles,
   mergeGeneratedExperienceWithOriginal,
   normalizeProfileExperienceFields,
+  parseJsonObjectFromModelText,
   stableStringify,
-  stripMarkdownCodeFences,
 } from "@/lib/extension-job-json";
 import { authorizeExtensionOrRunner } from "@/lib/extension-auth";
 
@@ -67,15 +67,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: "code is required" }, { status: 400 });
     }
 
-    const cleaned = stripMarkdownCodeFences(rawCode);
-    let generatedProfile: unknown;
-    try {
-      generatedProfile = JSON.parse(cleaned);
-    } catch {
+    const generatedProfile = parseJsonObjectFromModelText(rawCode);
+    if (!generatedProfile) {
       return NextResponse.json({ success: false, error: "code is not valid JSON" }, { status: 400 });
-    }
-    if (!isObject(generatedProfile)) {
-      return NextResponse.json({ success: false, error: "generated JSON must be an object" }, { status: 400 });
     }
 
     // Normalize the profile structure

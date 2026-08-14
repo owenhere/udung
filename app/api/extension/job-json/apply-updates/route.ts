@@ -6,8 +6,8 @@ import {
   listTopLevelJsonFiles,
   normalizeExperienceEntry,
   normalizeProfileExperienceFields,
+  parseJsonObjectFromModelText,
   stableStringify,
-  stripMarkdownCodeFences,
 } from "@/lib/extension-job-json";
 import { authorizeExtensionOrRunner } from "@/lib/extension-auth";
 
@@ -558,16 +558,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: "updates is required" }, { status: 400 });
     }
 
-    const cleaned = stripMarkdownCodeFences(rawUpdates);
-    let updatesData: unknown;
-    try {
-      updatesData = JSON.parse(cleaned);
-    } catch {
+    const updatesData = parseJsonObjectFromModelText(rawUpdates);
+    if (!updatesData) {
       return NextResponse.json({ success: false, error: "updates is not valid JSON" }, { status: 400 });
-    }
-    
-    if (!isObject(updatesData)) {
-      return NextResponse.json({ success: false, error: "updates JSON must be an object" }, { status: 400 });
     }
 
     // Reject accidental scrape of the pasted job payload as "updates"

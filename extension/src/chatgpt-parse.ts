@@ -7,13 +7,17 @@ export interface QaJsonBatchResponse {
   answers: QaJsonAnswer[];
 }
 
+function stripLanguagePrefix(text: string): string {
+  return text.replace(/^(?:json|javascript|js|typescript|ts)\s*\r?\n/i, "").trim();
+}
+
 function stripMarkdownCodeFences(raw: string): string {
   const text = (raw || "").trim();
-  const fenced = text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  if (fenced) return fenced[1].trim();
-  const inline = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  if (inline) return inline[1].trim();
-  return text;
+  const fenced = text.match(/^```(?:json|javascript|js)?\s*([\s\S]*?)\s*```$/i);
+  if (fenced) return stripLanguagePrefix(fenced[1].trim());
+  const inline = text.match(/```(?:json|javascript|js)?\s*([\s\S]*?)\s*```/i);
+  if (inline) return stripLanguagePrefix(inline[1].trim());
+  return stripLanguagePrefix(text);
 }
 
 function normalizeJsonText(raw: string): string {
@@ -30,10 +34,10 @@ function extractJsonCandidates(raw: string): string[] {
   const stripped = stripMarkdownCodeFences(raw);
   if (stripped) candidates.push(stripped.trim());
 
-  const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+  const fenceRe = /```(?:json|javascript|js)?\s*([\s\S]*?)```/gi;
   let match: RegExpExecArray | null;
   while ((match = fenceRe.exec(raw)) !== null) {
-    candidates.push(match[1].trim());
+    candidates.push(stripLanguagePrefix(match[1].trim()));
   }
 
   for (const text of [stripped, raw]) {
@@ -281,18 +285,41 @@ export function extractValidJsonString(raw: string): string | null {
   return JSON.stringify(parsed);
 }
 
+function looksLikeResumePatch(obj: Record<string, unknown>): boolean {
+  const summary = obj.summary;
+  const summaryIsPatch =
+    summary !== null &&
+    typeof summary === "object" &&
+    !Array.isArray(summary) &&
+    ("original" in summary || "updated" in summary);
+  return (
+    "original" in obj ||
+    "updated" in obj ||
+    "exp" in obj ||
+    "exp_add" in obj ||
+    "skills_add" in obj ||
+    summaryIsPatch ||
+    (obj.skills !== undefined && !("answer" in obj) && !("question" in obj))
+  );
+}
+
 /** Parse single-question JSON: { "question": "...", "answer": "..." } */
 export function parseSingleQaJsonResponse(raw: string, expectedQuestion?: string): string {
   const parsed = tryParseJson(raw);
-  if (parsed && typeof parsed === "object" && parsed !== null) {
+  if (parsed && typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
     const obj = parsed as Record<string, unknown>;
+    // Resume update/generate JSON is not a QA answer — even if ChatGPT prefixed `json`.
+    if (looksLikeResumePatch(obj)) return "";
     if (typeof obj.answer === "string" && obj.answer.trim()) {
       return obj.answer.trim();
     }
+    // Parsed object but not QA — let extractValidJsonString handle it.
+    return "";
   }
 
   const trimmed = stripMarkdownCodeFences(raw).trim();
-  if (trimmed && !trimmed.startsWith("{")) {
+  // Do not swallow resume JSON that ChatGPT prefixed with a language label (`json\n{...}`).
+  if (trimmed && !trimmed.startsWith("{") && !trimmed.startsWith("[") && trimmed.indexOf("{") < 0) {
     return trimmed;
   }
 

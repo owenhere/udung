@@ -133,10 +133,54 @@ export async function listTopLevelJsonFiles(storageDir: string): Promise<string[
     .sort((a, b) => path.basename(a).localeCompare(path.basename(b)));
 }
 
+function stripLanguagePrefix(text: string): string {
+  return text.replace(/^(?:json|javascript|js|typescript|ts)\s*\r?\n/i, "").trim();
+}
+
 export function stripMarkdownCodeFences(raw: string): string {
   const text = (raw || "").trim();
-  const fenced = text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  return fenced ? fenced[1].trim() : text;
+  const fenced = text.match(/^```(?:json|javascript|js)?\s*([\s\S]*?)\s*```$/i);
+  if (fenced) return stripLanguagePrefix(fenced[1].trim());
+  const inline = text.match(/```(?:json|javascript|js)?\s*([\s\S]*?)\s*```/i);
+  if (inline) return stripLanguagePrefix(inline[1].trim());
+  return stripLanguagePrefix(text);
+}
+
+function normalizeJsonText(raw: string): string {
+  return raw
+    .replace(/^\uFEFF/, "")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/\\_/g, "_")
+    .replace(/,\s*([}\]])/g, "$1");
+}
+
+/**
+ * Parse a ChatGPT resume/update payload that may be wrapped in markdown fences,
+ * a `json` language label, prose, trailing commas, or smart quotes.
+ */
+export function parseJsonObjectFromModelText(raw: string): Record<string, unknown> | null {
+  const text = (raw || "").trim();
+  if (!text) return null;
+  const stripped = stripMarkdownCodeFences(text);
+  const candidates = new Set<string>();
+  if (stripped) candidates.add(stripped);
+  for (const source of [stripped, text]) {
+    const start = source.indexOf("{");
+    const end = source.lastIndexOf("}");
+    if (start >= 0 && end > start) candidates.add(source.slice(start, end + 1));
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed: unknown = JSON.parse(normalizeJsonText(candidate));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
 }
 
 export function stableStringify(value: unknown): string {
