@@ -112,6 +112,20 @@ export function mount(root) {
         </div>
         <div class="progress" id="qaProgress"></div>
         <p class="hint">Keep Session B logged in on the left while the sidepanel apply browser runs.</p>
+
+        <div class="field-block" style="margin-top:12px;padding:10px;border:1px solid #e4e4e7;border-radius:8px;background:#fafafa">
+          <label class="field">Failed auto apply</label>
+          <p class="hint" style="margin-top:4px">
+            Jobs marked <code>failed</code> are skipped by Apply all. Reset sets them back to
+            <code>pending</code> so the sidepanel can apply them again.
+          </p>
+          <p class="hint" id="failedBidJobCount" style="margin-top:6px">Failed apply: —</p>
+          <div class="bar" style="margin-top:8px">
+            <button type="button" id="btnRefreshFailedBidJobs">Refresh count</button>
+            <button type="button" class="primary" id="btnResetFailedBidJobs">Reset failed</button>
+          </div>
+          <p class="hint" id="failedBidJobStatus" style="margin-top:6px"></p>
+        </div>
       </section>
     </div>
   `;
@@ -427,6 +441,63 @@ export function mount(root) {
     );
     renderQa({ phase: "stopped", status: "Stopped", processed: 0, inChat: 0, chatEvery });
   });
+
+  async function refreshFailedBidJobCount() {
+    const countEl = root.querySelector("#failedBidJobCount");
+    const statusEl = root.querySelector("#failedBidJobStatus");
+    try {
+      const data = await herexApi("/api/extension/bid-jobs/reset-failed");
+      const count = typeof data.count === "number" ? data.count : 0;
+      const samples = Array.isArray(data.samples) && data.samples.length
+        ? ` · e.g. ${data.samples.slice(0, 3).join(", ")}`
+        : "";
+      if (countEl) countEl.textContent = `Failed apply: ${count}${samples}`;
+      return count;
+    } catch (e) {
+      if (countEl) countEl.textContent = "Failed apply: (error)";
+      if (statusEl) statusEl.textContent = e instanceof Error ? e.message : String(e);
+      return null;
+    }
+  }
+
+  root.querySelector("#btnRefreshFailedBidJobs")?.addEventListener("click", async () => {
+    const statusEl = root.querySelector("#failedBidJobStatus");
+    if (statusEl) statusEl.textContent = "Refreshing…";
+    const count = await refreshFailedBidJobCount();
+    if (statusEl && count != null) {
+      statusEl.textContent =
+        count > 0
+          ? `${count} failed apply job(s). Reset then Apply all from the sidepanel.`
+          : "No failed apply jobs.";
+    }
+  });
+
+  root.querySelector("#btnResetFailedBidJobs")?.addEventListener("click", async () => {
+    const resetBtn = root.querySelector("#btnResetFailedBidJobs");
+    const statusEl = root.querySelector("#failedBidJobStatus");
+    try {
+      showFlash();
+      if (resetBtn) resetBtn.disabled = true;
+      if (statusEl) statusEl.textContent = "Resetting failed apply jobs…";
+      const data = await herexApi("/api/extension/bid-jobs/reset-failed", { method: "POST" });
+      const n = typeof data.resetCount === "number" ? data.resetCount : 0;
+      await refreshFailedBidJobCount();
+      if (statusEl) {
+        statusEl.textContent =
+          n > 0
+            ? `Reset ${n} job(s) to pending. Use sidepanel Apply all to retry.`
+            : "No failed apply jobs to reset.";
+      }
+      showFlash("ok", n > 0 ? `Reset ${n} apply job(s).` : "Nothing to reset.");
+    } catch (e) {
+      if (statusEl) statusEl.textContent = e instanceof Error ? e.message : String(e);
+      showFlash("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      if (resetBtn) resetBtn.disabled = false;
+    }
+  });
+
+  void refreshFailedBidJobCount();
 
   renderQa({ phase: "stopped", status: "Idle", processed: 0, inChat: 0, chatEvery: 10 });
 

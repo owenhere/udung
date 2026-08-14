@@ -118,6 +118,55 @@ export async function fetchBidJobPdf(
   return res.arrayBuffer();
 }
 
+export async function fetchFailedBidJobs(options?: {
+  runFolder?: string;
+}): Promise<{ count: number; samples: string[]; runFolder: string | null }> {
+  const params = new URLSearchParams();
+  if (options?.runFolder) params.set("runFolder", options.runFolder);
+  const qs = params.toString();
+  const res = await fetchWithAuth(
+    `/api/extension/bid-jobs/reset-failed${qs ? `?${qs}` : ""}`
+  );
+  const data = await readApiJson<{
+    success?: boolean;
+    count?: number;
+    samples?: string[];
+    runFolder?: string | null;
+    error?: string;
+  }>(res);
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || "Failed to count failed apply jobs");
+  }
+  return {
+    count: typeof data.count === "number" ? data.count : 0,
+    samples: Array.isArray(data.samples) ? data.samples : [],
+    runFolder: data.runFolder ?? null,
+  };
+}
+
+export async function resetFailedBidJobsApi(options?: {
+  runFolder?: string;
+}): Promise<{ resetCount: number; files: string[] }> {
+  const res = await fetchWithAuth("/api/extension/bid-jobs/reset-failed", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ runFolder: options?.runFolder || undefined }),
+  });
+  const data = await readApiJson<{
+    success?: boolean;
+    resetCount?: number;
+    files?: string[];
+    error?: string;
+  }>(res);
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || "Failed to reset failed apply jobs");
+  }
+  return {
+    resetCount: typeof data.resetCount === "number" ? data.resetCount : 0,
+    files: Array.isArray(data.files) ? data.files : [],
+  };
+}
+
 export async function updateBidJobStatusApi(
   runFolder: string,
   filename: string,

@@ -2,6 +2,7 @@
   function scoreDoc(text) {
     const t = String(text || "");
     let score = t.length;
+    if (t.includes('"answer"') || t.includes('"answers"') || t.includes('"uniqids"')) score += 50000;
     if (t.includes('"original"') && t.includes('"updated"')) score += 50000;
     if (t.includes('"exp_add"') || t.includes('"skills_add"')) score += 25000;
     if (t.includes('"exp"') || t.includes('"experience"')) score += 10000;

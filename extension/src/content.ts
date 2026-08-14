@@ -1026,14 +1026,18 @@ function expectedCodeBlockLength(root: ParentNode): number {
 }
 
 function pickBestJsonCandidate(...candidates: string[]): string {
+  const texts = candidates.map((raw) => (raw || "").trim()).filter(Boolean);
+  let bestRaw = "";
+  for (const text of texts) {
+    if (text.length > bestRaw.length) bestRaw = text;
+  }
+  const qa = texts.filter((text) => isQaReplyJson(text));
+  const pool = qa.length > 0 ? qa : texts.filter((text) => isRootResumeJson(text));
+  if (pool.length === 0) return bestRaw;
+
   let bestRoot = "";
   let bestRootScore = -1;
-  let bestRaw = "";
-  for (const raw of candidates) {
-    const text = (raw || "").trim();
-    if (!text) continue;
-    if (text.length > bestRaw.length) bestRaw = text;
-    if (!isRootResumeJson(text)) continue;
+  for (const text of pool) {
     const parsed = completeJsonFromText(text) || extractValidJsonString(text) || text;
     const score = scoreAssistantCodeBlock(parsed);
     if (score > bestRootScore) {
@@ -1050,6 +1054,7 @@ function isRootResumeJson(text: string): boolean {
   if (!parsed) return false;
   try {
     const obj = JSON.parse(parsed) as Record<string, unknown>;
+    if (Array.isArray(obj)) return false;
     if (Array.isArray(obj.exp) || Array.isArray(obj.experience)) return true;
     if (obj.exp_add != null || obj.skills_add != null) return true;
     if (typeof obj.info === "object" && obj.info) return true;
@@ -1057,6 +1062,44 @@ function isRootResumeJson(text: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Apply/QA reply: `{ question, answer }`, `[{ uniqids, answer }]`, or label-keyed strings. */
+function isQaReplyJson(text: string): boolean {
+  if (!text || looksLikeJobInputPayload(text)) return false;
+  const parsed = completeJsonFromText(text) || extractValidJsonString(text);
+  if (!parsed) return false;
+  try {
+    const data = JSON.parse(parsed) as unknown;
+    const isAnswerRow = (item: unknown): boolean => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+      const row = item as Record<string, unknown>;
+      return "answer" in row || "uniqids" in row;
+    };
+    if (Array.isArray(data)) return data.some(isAnswerRow);
+    if (!data || typeof data !== "object") return false;
+    const obj = data as Record<string, unknown>;
+    if (obj.jd != null && obj.profile != null) return false;
+    if (obj.exp_add != null || obj.skills_add != null) return false;
+    if (typeof obj.info === "object" && obj.info) return false;
+    if (isAnswerRow(obj) || Array.isArray(obj.answers)) return true;
+    const values = Object.values(obj);
+    return (
+      values.length > 0 &&
+      values.every(
+        (value) =>
+          typeof value === "string" ||
+          typeof value === "number" ||
+          typeof value === "boolean"
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isCompleteReplyJson(text: string): boolean {
+  return isQaReplyJson(text) || isRootResumeJson(text);
 }
 
 async function captureAssistantJsonFromEditor(
@@ -1070,7 +1113,7 @@ async function captureAssistantJsonFromEditor(
       : await readCodeMirrorViaPostMessage("HEREX_READ_CODEMIRROR", 1200);
   const fromDom = getLastAssistantRawText();
   const best = pickBestJsonCandidate(fromBg, fromPage, fromDom);
-  if (isRootResumeJson(best)) {
+  if (isCompleteReplyJson(best)) {
     return completeJsonFromText(best) || extractValidJsonString(best) || best;
   }
   return best;
@@ -1263,10 +1306,10 @@ function looksLikeJsonPayload(text: string): boolean {
   return false;
 }
 
-/** Slice the first `{` … matching `}` so a nested complete object is not treated as "done". */
-function closedRootObjectSlice(raw: string): string | null {
+/** Slice the first matching `{…}` or `[…]` root so a nested complete value is not treated as "done". */
+function closedRootSlice(raw: string, openChar: "{" | "[", closeChar: "}" | "]"): string | null {
   const text = raw || "";
-  const start = text.indexOf("{");
+  const start = text.indexOf(openChar);
   if (start < 0) return null;
   let depth = 0;
   let inString = false;
@@ -1289,8 +1332,8 @@ function closedRootObjectSlice(raw: string): string | null {
       inString = true;
       continue;
     }
-    if (ch === "{") depth += 1;
-    else if (ch === "}") {
+    if (ch === openChar) depth += 1;
+    else if (ch === closeChar) {
       depth -= 1;
       if (depth === 0) return text.slice(start, i + 1);
       if (depth < 0) return null;
@@ -1300,7 +1343,13 @@ function closedRootObjectSlice(raw: string): string | null {
 }
 
 function completeJsonFromText(text: string): string | null {
-  const root = closedRootObjectSlice(text);
+  const trimmed = (text || "").trim();
+  const firstObj = trimmed.indexOf("{");
+  const firstArr = trimmed.indexOf("[");
+  const preferArray = firstArr >= 0 && (firstObj < 0 || firstArr < firstObj);
+  const root = preferArray
+    ? closedRootSlice(trimmed, "[", "]")
+    : closedRootSlice(text, "{", "}");
   if (!root) return null;
   return extractValidJsonString(root);
 }
@@ -1571,7 +1620,7 @@ async function submitPromptAndGetCode(
       await sleep(400);
     }
     raw = await captureAssistantJsonFromEditor(emitProgress);
-    if (isRootResumeJson(raw)) {
+    if (isCompleteReplyJson(raw)) {
       const parsed = completeJsonFromText(raw) || extractValidJsonString(raw) || raw;
       raw = parsed;
       emitProgress(`JSON ready (${parsed.length} chars).`);
@@ -1588,7 +1637,11 @@ async function submitPromptAndGetCode(
   if (!hasMeaningfulAssistantResponse(raw)) {
     throw new Error("ChatGPT returned an empty answer");
   }
-  if (looksLikeJobInputPayload(raw) && !raw.includes('"original"')) {
+  if (
+    looksLikeJobInputPayload(raw) &&
+    !isQaReplyJson(raw) &&
+    !raw.includes('"original"')
+  ) {
     throw new Error("Scraped job input JSON instead of ChatGPT update/generate reply");
   }
   return raw;

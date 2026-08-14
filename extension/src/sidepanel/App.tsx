@@ -6,7 +6,12 @@ import {
   createQaJob,
   waitForQaAnswer,
 } from "../qa-api";
-import { fetchBidJobs, type BidJob } from "../bid/shared/api";
+import {
+  fetchBidJobs,
+  fetchFailedBidJobs,
+  resetFailedBidJobsApi,
+  type BidJob,
+} from "../bid/shared/api";
 // import { downloadCoverLetterPdf } from "../coverLetterPdf";
 
 interface Profile {
@@ -159,6 +164,9 @@ export default function App() {
   const [bidStatus, setBidStatus] = useState("Idle");
   const [bidLastError, setBidLastError] = useState("");
   const [bidPreviewJobs, setBidPreviewJobs] = useState<BidJob[]>([]);
+  const [bidFailedCount, setBidFailedCount] = useState(0);
+  const [bidFailedSamples, setBidFailedSamples] = useState<string[]>([]);
+  const [bidResetting, setBidResetting] = useState(false);
   const [bidResults, setBidResults] = useState<
     Array<{ filename: string; company: string; status: string; error?: string; pdfLog?: string }>
   >([]);
@@ -1310,20 +1318,31 @@ export default function App() {
   const handleLoadBidPreview = useCallback(async () => {
     setBidLastError("");
     try {
-      const data = await fetchBidJobs({
-        runFolder: bidRunFolder.trim() || undefined,
-        limit: 100,
-      });
+      const folder = bidRunFolder.trim() || undefined;
+      const [data, failed] = await Promise.all([
+        fetchBidJobs({
+          runFolder: folder,
+          limit: 100,
+        }),
+        fetchFailedBidJobs({ runFolder: folder }).catch(() => ({
+          count: 0,
+          samples: [] as string[],
+          runFolder: null,
+        })),
+      ]);
       if (data.runFolder) setBidRunFolder(data.runFolder);
       setBidPreviewJobs(data.jobs);
+      setBidFailedCount(failed.count);
+      setBidFailedSamples(failed.samples);
+      const failedNote = failed.count > 0 ? ` · ${failed.count} failed (reset to retry)` : "";
       if (data.jobs.length) {
-        setBidStatus(`Loaded ${data.jobs.length} pending job(s) from ${data.runFolder}`);
+        setBidStatus(`Loaded ${data.jobs.length} pending job(s) from ${data.runFolder}${failedNote}`);
       } else if (data.runFolderFallback) {
-        setBidStatus(`No jobs in ${data.requestedRunFolder}; using ${data.runFolder}`);
+        setBidStatus(`No jobs in ${data.requestedRunFolder}; using ${data.runFolder}${failedNote}`);
       } else if (data.folders?.length) {
-        setBidStatus(`No pending jobs. Available folders: ${data.folders.join(", ")}`);
+        setBidStatus(`No pending jobs. Available folders: ${data.folders.join(", ")}${failedNote}`);
       } else {
-        setBidStatus("No jobs in data/auto/job");
+        setBidStatus(`No jobs in data/auto/job${failedNote}`);
       }
     } catch (err) {
       setBidLastError(err instanceof Error ? err.message : "Failed to load bid jobs");
@@ -1435,6 +1454,30 @@ export default function App() {
     setBidRunning(false);
     setBidStatus("Stopping...");
   }, []);
+
+  const handleResetFailedBidJobs = useCallback(async () => {
+    if (bidRunning) {
+      setBidLastError("Stop apply before resetting failed jobs.");
+      return;
+    }
+    setBidLastError("");
+    setBidResetting(true);
+    try {
+      const result = await resetFailedBidJobsApi({
+        runFolder: bidRunFolder.trim() || undefined,
+      });
+      await handleLoadBidPreview();
+      setBidStatus(
+        result.resetCount > 0
+          ? `Reset ${result.resetCount} failed job(s) to pending. Apply all to retry.`
+          : "No failed apply jobs to reset."
+      );
+    } catch (err) {
+      setBidLastError(err instanceof Error ? err.message : "Reset failed apply jobs failed");
+    } finally {
+      setBidResetting(false);
+    }
+  }, [bidRunning, bidRunFolder, handleLoadBidPreview]);
 
   // const handleChatSubmit = async (e: React.FormEvent) => {
   //   e.preventDefault();
@@ -1965,6 +2008,28 @@ export default function App() {
             Stop
           </button>
         </div>
+        <div style={{ display: "flex", gap: "6px", marginBottom: "6px" }}>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={handleResetFailedBidJobs}
+            disabled={bidRunning || bidResetting || !loggedIn || bidFailedCount === 0}
+            style={{ flex: 1 }}
+          >
+            {bidResetting
+              ? "Resetting…"
+              : bidFailedCount > 0
+                ? `Reset failed (${bidFailedCount})`
+                : "Reset failed"}
+          </button>
+        </div>
+        {bidFailedCount > 0 && (
+          <p style={{ margin: "0 0 6px", fontSize: "10px", color: "#b45309" }}>
+            {bidFailedCount} failed job{bidFailedCount === 1 ? "" : "s"} skipped by Apply all.
+            Reset sets them back to pending so they can run again.
+            {bidFailedSamples.length > 0 ? ` e.g. ${bidFailedSamples.slice(0, 2).join("; ")}` : ""}
+          </p>
+        )}
         {!loggedIn && (
           <p style={{ margin: "0 0 6px", fontSize: "11px", color: "#b91c1c" }}>
             Log in to HereX (Base URL) to enable apply buttons.

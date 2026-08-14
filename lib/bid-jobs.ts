@@ -458,6 +458,71 @@ export async function updateBidJobStatus(
   await fs.writeFile(filePath, JSON.stringify(job, null, 2), "utf8");
 }
 
+function isFailedBidStatus(raw: string): boolean {
+  const status = (raw || "").trim();
+  return status === "failed" || status === "filled" || status === "skipped";
+}
+
+export interface FailedBidJobRef {
+  runFolder: string;
+  filename: string;
+  company: string;
+  error?: string;
+}
+
+async function listFailedBidJobsInFolder(runFolder: string): Promise<FailedBidJobRef[]> {
+  const jobDir = path.join(getJobRoot(), runFolder);
+  let entries: string[];
+  try {
+    entries = (await fs.readdir(jobDir)).filter((name) => name.endsWith(".json"));
+  } catch {
+    return [];
+  }
+
+  const jobs: FailedBidJobRef[] = [];
+  for (const filename of entries) {
+    try {
+      const raw = await fs.readFile(path.join(jobDir, filename), "utf8");
+      const job = JSON.parse(raw) as Record<string, unknown>;
+      const rawStatus = typeof job._bidStatus === "string" ? job._bidStatus : "";
+      if (!isFailedBidStatus(rawStatus)) continue;
+      jobs.push({
+        runFolder,
+        filename,
+        company: typeof job.company === "string" ? job.company.trim() : filename,
+        error: typeof job._bidError === "string" ? job._bidError : undefined,
+      });
+    } catch {
+      // skip unreadable / malformed
+    }
+  }
+  return jobs;
+}
+
+export async function listFailedBidJobs(options?: {
+  runFolder?: string | null;
+}): Promise<{ jobs: FailedBidJobRef[]; runFolders: string[] }> {
+  const preferred = options?.runFolder?.trim();
+  const runFolders = preferred ? [preferred] : await listRunFolders();
+  const jobs: FailedBidJobRef[] = [];
+  for (const folder of runFolders) {
+    jobs.push(...(await listFailedBidJobsInFolder(folder)));
+  }
+  return { jobs, runFolders };
+}
+
+export async function resetFailedBidJobs(options?: {
+  runFolder?: string | null;
+}): Promise<{ resetCount: number; files: string[]; runFolders: string[] }> {
+  const { jobs, runFolders } = await listFailedBidJobs(options);
+  const files: string[] = [];
+  for (const job of jobs) {
+    await updateBidJobStatus(job.runFolder, job.filename, "pending");
+    files.push(`${job.runFolder}/${job.filename}`);
+  }
+  return { resetCount: files.length, files, runFolders };
+}
+
 export function getBidJobPdfPath(runFolder: string, filename: string, company?: string): string {
   const exact = path.join(getPdfRoot(), runFolder, pdfFilenameFromJobFilename(filename));
   return exact;
