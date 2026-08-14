@@ -15,6 +15,26 @@ export async function ensureExtensionStorageDirExists(): Promise<string> {
   return dir;
 }
 
+/** Write raw model output that failed JSON.parse so it can be inspected. */
+export async function dumpInvalidModelJson(opts: {
+  raw: string;
+  kind: "updates" | "code";
+  filename?: string;
+}): Promise<{ relativePath: string; chars: number }> {
+  const storageDir = await ensureExtensionStorageDirExists();
+  const dir = path.join(storageDir, "_invalid");
+  await fs.mkdir(dir, { recursive: true });
+  const stem = (opts.filename || "unknown")
+    .replace(/\.json$/i, "")
+    .replace(/[^\w.-]+/g, "_")
+    .slice(0, 80);
+  const outName = `${stem}-${opts.kind}-invalid.json`;
+  const outPath = path.join(dir, outName);
+  await fs.writeFile(outPath, opts.raw || "", "utf8");
+  const relativePath = path.relative(process.cwd(), outPath).replace(/\\/g, "/");
+  return { relativePath, chars: (opts.raw || "").length };
+}
+
 export function hasEmptyProfileTitle(record: Record<string, unknown>): boolean {
   const profile = (record.profile ?? {}) as Record<string, unknown>;
   const profileInfo = (profile.info ?? {}) as Record<string, unknown>;

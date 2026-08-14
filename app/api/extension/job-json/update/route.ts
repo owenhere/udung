@@ -6,6 +6,7 @@ import {
   mergeGeneratedExperienceWithOriginal,
   normalizeProfileExperienceFields,
   parseJsonObjectFromModelText,
+  dumpInvalidModelJson,
   stableStringify,
 } from "@/lib/extension-job-json";
 import { authorizeExtensionOrRunner } from "@/lib/extension-auth";
@@ -69,7 +70,24 @@ export async function POST(request: Request) {
 
     const generatedProfile = parseJsonObjectFromModelText(rawCode);
     if (!generatedProfile) {
-      return NextResponse.json({ success: false, error: "code is not valid JSON" }, { status: 400 });
+      const dumpName =
+        (isObject(incomingData) && typeof incomingData.company === "string"
+          ? incomingData.company
+          : "") || "generate";
+      const dump = await dumpInvalidModelJson({
+        raw: rawCode,
+        kind: "code",
+        filename: dumpName,
+      });
+      return NextResponse.json(
+        {
+          success: false,
+          error: `code is not valid JSON — dumped to ${dump.relativePath} (${dump.chars} chars)`,
+          dumpedTo: dump.relativePath,
+          chars: dump.chars,
+        },
+        { status: 400 }
+      );
     }
 
     // Normalize the profile structure

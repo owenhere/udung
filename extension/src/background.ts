@@ -205,7 +205,7 @@ function isLinkedInJob(applicationUrl: string, jobPageUrl: string): boolean {
   return /linkedin\.com/i.test(applicationUrl) || /linkedin\.com/i.test(jobPageUrl);
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "BID_PROGRESS" && msg.progress) {
     noteBidProgress(msg.progress as Record<string, unknown>);
   }
@@ -424,6 +424,46 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return false;
   }
 
+  if (msg.action === "readPageWorldCodeMirror") {
+    const tabId = sender.tab?.id;
+    const frameId = sender.frameId;
+    if (tabId == null) {
+      sendResponse({ ok: false, text: "" });
+      return false;
+    }
+    const target: chrome.scripting.InjectionTarget = {
+      tabId,
+      ...(typeof frameId === "number" ? { frameIds: [frameId] } : {}),
+    };
+    void (async () => {
+      try {
+        await chrome.scripting.executeScript({
+          target,
+          world: "MAIN",
+          files: ["chatgpt-cm-reader.js"],
+        });
+        const results = await chrome.scripting.executeScript({
+          target,
+          world: "MAIN",
+          func: () => {
+            const w = window as Window & {
+              __herexReadCodeMirror?: () => string;
+            };
+            return typeof w.__herexReadCodeMirror === "function" ? w.__herexReadCodeMirror() : "";
+          },
+        });
+        sendResponse({ ok: true, text: String(results?.[0]?.result || "") });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          text: "",
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    })();
+    return true;
+  }
+
   if (msg.action === "startSingleBidJob") {
     if (isBidBatchRunning()) {
       sendResponse({ ok: false, error: "Bid job already running" });
@@ -537,7 +577,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.action === "clickRecaptchaAnchor") {
-    const tabId = _sender.tab?.id;
+    const tabId = sender.tab?.id;
     if (tabId == null) {
       sendResponse({ ok: false });
       return false;

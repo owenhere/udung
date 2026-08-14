@@ -7,6 +7,7 @@ import {
   normalizeExperienceEntry,
   normalizeProfileExperienceFields,
   parseJsonObjectFromModelText,
+  dumpInvalidModelJson,
   stableStringify,
 } from "@/lib/extension-job-json";
 import { authorizeExtensionOrRunner } from "@/lib/extension-auth";
@@ -560,7 +561,20 @@ export async function POST(request: Request) {
 
     const updatesData = parseJsonObjectFromModelText(rawUpdates);
     if (!updatesData) {
-      return NextResponse.json({ success: false, error: "updates is not valid JSON" }, { status: 400 });
+      const dump = await dumpInvalidModelJson({
+        raw: rawUpdates,
+        kind: "updates",
+        filename: incomingFilename,
+      });
+      return NextResponse.json(
+        {
+          success: false,
+          error: `updates is not valid JSON — dumped to ${dump.relativePath} (${dump.chars} chars)`,
+          dumpedTo: dump.relativePath,
+          chars: dump.chars,
+        },
+        { status: 400 }
+      );
     }
 
     // Reject accidental scrape of the pasted job payload as "updates"

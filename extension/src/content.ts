@@ -973,6 +973,109 @@ function codeMirror6DocText(el: Element | null): string {
   return "";
 }
 
+/** Isolated world cannot see page `cmView`. Ask the MAIN-world reader for the full doc. */
+let cmReadSeq = 0;
+function readCodeMirrorViaPostMessage(
+  messageType: "HEREX_READ_CODEMIRROR" | "HEREX_SCROLL_AND_READ_CODEMIRROR",
+  timeoutMs: number
+): Promise<string> {
+  const requestId = `cm-${Date.now()}-${++cmReadSeq}`;
+  return new Promise((resolve) => {
+    const onMsg = (event: MessageEvent) => {
+      if (event.source !== window) return;
+      if (event.data?.type !== "HEREX_CODEMIRROR_TEXT") return;
+      if (event.data.requestId !== requestId) return;
+      window.removeEventListener("message", onMsg);
+      resolve(String(event.data.text || "").trim());
+    };
+    window.addEventListener("message", onMsg);
+    window.postMessage({ type: messageType, requestId }, "*");
+    window.setTimeout(() => {
+      window.removeEventListener("message", onMsg);
+      resolve("");
+    }, timeoutMs);
+  });
+}
+
+function readCodeMirrorViaBackground(): Promise<string> {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(
+        { action: "readPageWorldCodeMirror" },
+        (res) => {
+          void chrome.runtime.lastError;
+          resolve(String(res?.text || "").trim());
+        }
+      );
+    } catch {
+      resolve("");
+    }
+  });
+}
+
+function expectedCodeBlockLength(root: ParentNode): number {
+  let max = 0;
+  root.querySelectorAll("pre[data-end]").forEach((pre) => {
+    const end = Number(pre.getAttribute("data-end") || 0);
+    const start = Number(pre.getAttribute("data-start") || 0);
+    if (Number.isFinite(end) && Number.isFinite(start) && end > start) {
+      max = Math.max(max, end - start);
+    }
+  });
+  return max;
+}
+
+function pickBestJsonCandidate(...candidates: string[]): string {
+  let bestRoot = "";
+  let bestRootScore = -1;
+  let bestRaw = "";
+  for (const raw of candidates) {
+    const text = (raw || "").trim();
+    if (!text) continue;
+    if (text.length > bestRaw.length) bestRaw = text;
+    if (!isRootResumeJson(text)) continue;
+    const parsed = completeJsonFromText(text) || extractValidJsonString(text) || text;
+    const score = scoreAssistantCodeBlock(parsed);
+    if (score > bestRootScore) {
+      bestRootScore = score;
+      bestRoot = parsed;
+    }
+  }
+  return bestRoot || bestRaw;
+}
+
+/** True when the parsed object is the resume patch/profile, not a nested `{ original, updated }` slice. */
+function isRootResumeJson(text: string): boolean {
+  const parsed = completeJsonFromText(text) || extractValidJsonString(text);
+  if (!parsed) return false;
+  try {
+    const obj = JSON.parse(parsed) as Record<string, unknown>;
+    if (Array.isArray(obj.exp) || Array.isArray(obj.experience)) return true;
+    if (obj.exp_add != null || obj.skills_add != null) return true;
+    if (typeof obj.info === "object" && obj.info) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function captureAssistantJsonFromEditor(
+  onProgress?: (status: string) => void
+): Promise<string> {
+  onProgress?.("Reading full JSON from ChatGPT editor…");
+  const fromBg = await readCodeMirrorViaBackground();
+  const fromPage =
+    fromBg.length > 80
+      ? ""
+      : await readCodeMirrorViaPostMessage("HEREX_READ_CODEMIRROR", 1200);
+  const fromDom = getLastAssistantRawText();
+  const best = pickBestJsonCandidate(fromBg, fromPage, fromDom);
+  if (isRootResumeJson(best)) {
+    return completeJsonFromText(best) || extractValidJsonString(best) || best;
+  }
+  return best;
+}
+
 function extractCodeMirrorBlock(root: ParentNode): string {
   let best = "";
   let bestScore = -1;
@@ -988,14 +1091,13 @@ function extractCodeMirrorBlock(root: ParentNode): string {
     }
   };
 
-  // Full CodeMirror document (not the on-screen viewport).
+  // Isolated world usually cannot see `cmView`; still try in case Chrome exposes it.
   root.querySelectorAll<HTMLElement>(".cm-editor, .cm-content, pre.cm-content, #code-block-viewer").forEach((el) => {
     const fromCm6 = codeMirror6DocText(el);
     if (fromCm6) consider(fromCm6);
   });
   if (best && extractValidJsonString(best)) return best;
 
-  // Old path: last matching node's textContent — ChatGPT keeps the full JSON here.
   for (const selector of CODE_MIRROR_SELECTORS) {
     const elements = root.querySelectorAll<HTMLElement>(selector);
     for (let i = elements.length - 1; i >= 0; i--) {
@@ -1458,22 +1560,27 @@ async function submitPromptAndGetCode(
   }
 
   emitProgress("Stop answering gone — reading JSON from editor…");
-  await sleep(500);
+  await sleep(400);
 
   let raw = "";
-  const captureDeadline = Date.now() + Math.min(timeoutMs, 30000);
+  const captureDeadline = Date.now() + Math.min(timeoutMs, 45000);
   while (Date.now() < captureDeadline) {
     if (hasVisibleStopButton()) {
       emitProgress("Stop answering came back — still writing…");
       await waitUntil(() => !hasVisibleStopButton(), { timeoutMs, intervalMs: 150 });
       await sleep(400);
     }
-    raw = getLastAssistantRawText();
-    const parsed = completeJsonFromText(raw) || extractValidJsonString(raw);
-    if (parsed) {
+    raw = await captureAssistantJsonFromEditor(emitProgress);
+    if (isRootResumeJson(raw)) {
+      const parsed = completeJsonFromText(raw) || extractValidJsonString(raw) || raw;
       raw = parsed;
+      emitProgress(`JSON ready (${parsed.length} chars).`);
       break;
     }
+    const expected = expectedCodeBlockLength(getLastAssistantTurnEl() ?? document.body);
+    emitProgress(
+      `Editor JSON incomplete (${raw.length}${expected ? `/${expected}` : ""} chars) — reading full document…`
+    );
     if (!looksLikeJsonPayload(raw) && hasMeaningfulAssistantResponse(raw)) break;
     await sleep(250);
   }
