@@ -384,13 +384,16 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
         } catch {
           // best-effort; exclusion still skips this run
         }
-        // Next job should start in a fresh chat (same recovery as Stop → Start).
+        // Only sticky ChatGPT UI failures need a fresh chat. JSON/apply errors
+        // must not reset sinceNewChat to 0 (that opened a new chat after every fail).
         if (
           /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response|hit your limit|try again later/i.test(
             message
           )
         ) {
           sinceNewChat = options.newChatEvery;
+        } else {
+          sinceNewChat += 1;
         }
         emit({
           status: message,

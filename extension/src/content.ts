@@ -313,11 +313,14 @@ const SELECTORS = {
   ],
   stopBtn: [
     "button[data-testid='stop-button']",
+    "button[aria-label='Stop answering']",
     "button[aria-label='Stop streaming']",
     "button[aria-label='Stop generating']",
+    'button[aria-label*="Stop answering" i]',
+    'button[aria-label*="Stop generating" i]',
+    'button[aria-label*="Stop streaming" i]',
     'form[data-type="unified-composer"] button[data-testid="stop-button"]',
-    'form[data-type="unified-composer"] button[aria-label="Stop streaming"]',
-    'form[data-type="unified-composer"] button[aria-label="Stop generating"]',
+    'form[data-type="unified-composer"] button[aria-label*="Stop" i]',
   ],
   assistantMsg: [
     'section[data-turn="assistant"]',
@@ -859,58 +862,49 @@ function getLastAssistantTurnEl(): HTMLElement | null {
   return messages.length > 0 ? messages[messages.length - 1] : null;
 }
 
-/**
- * ChatGPT only shows copy / thumbs / regenerate after a turn is fully done.
- * This matches what you see in the UI — more reliable than Stop-button heuristics.
- */
-function turnHasFinishedActions(turn: HTMLElement | null): boolean {
-  if (!turn) return false;
-  return Boolean(
-    turn.querySelector('[data-testid="copy-turn-action-button"]') ||
-      turn.querySelector('button[data-testid="copy-turn-action-button"]') ||
-      turn.querySelector('[aria-label="Message actions"]') ||
-      turn.querySelector('[aria-label="Good response"]') ||
-      turn.querySelector('[aria-label="Bad response"]') ||
-      turn.querySelector('button[aria-label="Copy response"]') ||
-      turn.querySelector('button[aria-label="Copy"]')
-  );
-}
-
-function turnIsStreaming(turn: HTMLElement | null): boolean {
-  if (!turn) return false;
-  if (turn.classList?.contains("result-streaming")) return true;
-  if (turn.getAttribute("aria-busy") === "true") return true;
-  if (turn.querySelector(".result-streaming, [aria-busy='true']")) return true;
-  return false;
+function isStopAnsweringButton(btn: HTMLButtonElement): boolean {
+  if (btn.disabled) return false;
+  if (!isVisibleElement(btn)) return false;
+  const testId = (btn.getAttribute("data-testid") || "").toLowerCase();
+  if (testId === "stop-button" || testId.includes("stop")) return true;
+  const label = [
+    btn.getAttribute("aria-label") || "",
+    btn.getAttribute("title") || "",
+    btn.textContent || "",
+  ]
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return /stop answering|stop generating|stop streaming|stop output/i.test(label);
 }
 
 function hasVisibleStopButton(): boolean {
-  // Only a *visible* Stop in/near the composer means generating.
-  const roots: ParentNode[] = [];
   const composer = document.querySelector('form[data-type="unified-composer"]');
+  const roots: ParentNode[] = [];
   if (composer) roots.push(composer);
   roots.push(document);
 
   for (const root of roots) {
-    const candidates = root.querySelectorAll<HTMLButtonElement>(
-      "button[data-testid='stop-button'], button[aria-label='Stop streaming'], button[aria-label='Stop generating']"
-    );
-    for (const btn of candidates) {
-      if (btn.disabled) continue;
-      if (!isVisibleElement(btn)) continue;
-      return true;
+    for (const selector of SELECTORS.stopBtn) {
+      const matches = root.querySelectorAll<HTMLButtonElement>(selector);
+      for (const btn of matches) {
+        if (isStopAnsweringButton(btn)) return true;
+      }
+    }
+    // Composer send slot becomes Stop answering while GPT is writing.
+    if (root !== document) {
+      const composerBtns = root.querySelectorAll<HTMLButtonElement>("button");
+      for (const btn of composerBtns) {
+        if (isStopAnsweringButton(btn)) return true;
+      }
     }
   }
   return false;
 }
 
-/** True while ChatGPT is still producing the current reply. */
+/** True only while ChatGPT shows Stop answering — that is the generating signal. */
 function isGenerating(): boolean {
-  if (hasVisibleStopButton()) return true;
-  const last = getLastAssistantTurnEl();
-  // Streaming marker without finished actions = still generating.
-  if (turnIsStreaming(last) && !turnHasFinishedActions(last)) return true;
-  return false;
+  return hasVisibleStopButton();
 }
 
 function getAssistantMessageElements(): HTMLElement[] {
@@ -963,11 +957,115 @@ function isCodeBlockWrapperPre(el: Element): boolean {
   );
 }
 
+type Cm6Host = {
+  cmView?: { view?: { state?: { doc?: { toString(): string } } } };
+};
+
+/** Full CodeMirror 6 document — not the virtualized visible lines. */
+function codeMirror6DocText(el: Element | null): string {
+  let cur: Element | null = el;
+  for (let i = 0; i < 8 && cur; i++) {
+    const doc = (cur as Cm6Host).cmView?.view?.state?.doc;
+    const text = typeof doc?.toString === "function" ? doc.toString().trim() : "";
+    if (text) return text;
+    cur = cur.parentElement;
+  }
+  return "";
+}
+
+function collectVisibleCmLines(content: HTMLElement): Map<number, string> {
+  const byTop = new Map<number, string>();
+  content.querySelectorAll(".cm-line").forEach((line) => {
+    const top = Math.round((line as HTMLElement).offsetTop);
+    byTop.set(top, line.textContent ?? "");
+  });
+  return byTop;
+}
+
+function joinCmLines(byTop: Map<number, string>): string {
+  return [...byTop.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, text]) => text)
+    .join("\n")
+    .trim();
+}
+
+/** Scroll a virtualized CodeMirror so every line is collected — no clipboard. */
+async function extractCodeMirrorByScrolling(content: HTMLElement): Promise<string> {
+  const scroller = (content.closest(".cm-scroller") || content.parentElement) as HTMLElement | null;
+  const fromCm6 = codeMirror6DocText(content);
+  if (fromCm6 && completeJsonFromText(fromCm6)) return fromCm6;
+
+  if (!scroller) {
+    return joinCmLines(collectVisibleCmLines(content)) || (content.textContent ?? "").trim();
+  }
+
+  const byTop = new Map<number, string>();
+  const collect = () => {
+    collectVisibleCmLines(content).forEach((text, top) => byTop.set(top, text));
+  };
+
+  const orig = scroller.scrollTop;
+  try {
+    scroller.scrollTop = 0;
+    await sleep(40);
+    collect();
+    const max = scroller.scrollHeight;
+    const step = Math.max(60, Math.floor(scroller.clientHeight * 0.7) || 120);
+    for (let y = step; y <= max + step; y += step) {
+      scroller.scrollTop = y;
+      await sleep(25);
+      collect();
+    }
+  } finally {
+    scroller.scrollTop = orig;
+  }
+  return joinCmLines(byTop) || fromCm6 || (content.textContent ?? "").trim();
+}
+
+async function extractFullCodeMirrorJson(root: ParentNode): Promise<string> {
+  const editors = Array.from(
+    root.querySelectorAll<HTMLElement>(".cm-editor, .cm-content, pre.cm-content")
+  );
+  let best = "";
+  let bestScore = -1;
+  for (const el of editors) {
+    const fromCm6 = codeMirror6DocText(el);
+    const scrolled = await extractCodeMirrorByScrolling(el);
+    for (const text of [fromCm6, scrolled]) {
+      if (!text) continue;
+      const score = scoreAssistantCodeBlock(text);
+      if (score > bestScore) {
+        bestScore = score;
+        best = text;
+      }
+    }
+    if (best && completeJsonFromText(best)) return best;
+  }
+  return best;
+}
+
 function extractCodeMirrorBlock(root: ParentNode): string {
   let best = "";
   let bestScore = -1;
 
-  // Prefer concatenating .cm-line nodes — more complete than virtualized textContent.
+  const consider = (text: string) => {
+    const trimmed = text.trim();
+    if (trimmed.length < 2) return;
+    if (!trimmed.includes("{") && !trimmed.startsWith("[")) return;
+    const score = scoreAssistantCodeBlock(trimmed);
+    if (score > bestScore) {
+      bestScore = score;
+      best = trimmed;
+    }
+  };
+
+  root.querySelectorAll<HTMLElement>(".cm-editor, .cm-content, pre.cm-content").forEach((el) => {
+    const fromCm6 = codeMirror6DocText(el);
+    if (fromCm6) consider(fromCm6);
+  });
+  if (best && extractValidJsonString(best)) return best;
+
   root.querySelectorAll<HTMLElement>(".cm-content, pre.cm-content").forEach((content) => {
     const lines = content.querySelectorAll(".cm-line");
     const text =
@@ -977,27 +1075,14 @@ function extractCodeMirrorBlock(root: ParentNode): string {
             .join("\n")
             .trim()
         : (content.textContent ?? "").trim();
-    if (text.length < 2) return;
-    if (!text.includes("{") && !text.startsWith("[")) return;
-    const score = scoreAssistantCodeBlock(text);
-    if (score > bestScore) {
-      bestScore = score;
-      best = text;
-    }
+    consider(text);
   });
   if (best) return best;
 
   for (const selector of CODE_MIRROR_SELECTORS) {
     const elements = root.querySelectorAll<HTMLElement>(selector);
     for (let i = elements.length - 1; i >= 0; i--) {
-      const text = (elements[i].textContent ?? "").trim();
-      if (text.length < 2) continue;
-      if (!text.includes("{") && !text.startsWith("[")) continue;
-      const score = scoreAssistantCodeBlock(text);
-      if (score > bestScore) {
-        bestScore = score;
-        best = text;
-      }
+      consider(codeMirror6DocText(elements[i]) || (elements[i].textContent ?? ""));
     }
   }
   return best;
@@ -1148,23 +1233,164 @@ function hasMeaningfulAssistantResponse(text: string): boolean {
   return trimmed.length > 5;
 }
 
-async function waitForAssistantResponse(
-  timeoutMs: number,
-  intervalMs: number,
-  initialDelayMs: number
-): Promise<string> {
-  if (initialDelayMs > 0) await sleep(initialDelayMs);
+function looksLikeJsonPayload(text: string): boolean {
+  const t = (text || "").trim();
+  if (!t) return false;
+  if (t.startsWith("{") || t.startsWith("[")) return true;
+  if (/```(?:json)?/i.test(t)) return true;
+  if (t.includes('"original"') && t.includes('"updated"')) return true;
+  if (t.includes('"exp_add"') || t.includes('"skills_add"')) return true;
+  if (t.includes('"info"') && (t.includes('"experience"') || t.includes('"exp"'))) return true;
+  if (t.includes('"answers"')) return true;
+  return false;
+}
 
-  const start = Date.now();
-  let lastText = "";
-  while (Date.now() - start < timeoutMs) {
-    lastText = getLastAssistantRawText();
-    if (hasMeaningfulAssistantResponse(lastText) && !isGenerating()) {
-      return lastText;
+/** Slice the first `{` … matching `}` so a nested complete object is not treated as "done". */
+function closedRootObjectSlice(raw: string): string | null {
+  const text = raw || "";
+  const start = text.indexOf("{");
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      continue;
     }
-    await sleep(intervalMs);
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, i + 1);
+      if (depth < 0) return null;
+    }
   }
-  return lastText || getLastAssistantRawText();
+  return null;
+}
+
+function completeJsonFromText(text: string): string | null {
+  const root = closedRootObjectSlice(text);
+  if (!root) return null;
+  return extractValidJsonString(root);
+}
+
+function herexSlot(): string {
+  try {
+    return new URLSearchParams(location.search).get("herex_slot") || "resume";
+  } catch {
+    return "resume";
+  }
+}
+
+function installPageClipboardHook(): void {
+  const scope = globalThis as typeof globalThis & { __herexClipHookInstalled?: boolean };
+  if (scope.__herexClipHookInstalled) return;
+  scope.__herexClipHookInstalled = true;
+  const script = document.createElement("script");
+  script.textContent = `(() => {
+    if (window.__herexClipHook) return;
+    window.__herexClipHook = true;
+    const orig = navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText = async (text) => {
+      const value = String(text || "");
+      window.dispatchEvent(new CustomEvent("herex-chatgpt-copy", { detail: value }));
+      try {
+        return await orig(value);
+      } catch {
+        return undefined;
+      }
+    };
+  })();`;
+  const parent = document.documentElement || document.head || document.body;
+  parent.appendChild(script);
+  script.remove();
+}
+
+/** Code-block header Copy next to the JSON label — not the message-footer copy. */
+function getJsonCodeBlockCopyButton(root: ParentNode): HTMLButtonElement | null {
+  const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('button[aria-label="Copy"]'));
+  for (const btn of buttons) {
+    if (btn.getAttribute("data-testid") === "copy-turn-action-button") continue;
+    if (btn.closest('[data-testid="copy-turn-action-button"]')) continue;
+    const toolbar = btn.closest("div.flex.w-full");
+    if (toolbar && /\bJSON\b/i.test(toolbar.textContent || "")) return btn;
+  }
+  for (const btn of buttons) {
+    if (btn.closest('[class*="code-block"]')) return btn;
+  }
+  return (
+    buttons.find(
+      (btn) =>
+        btn.getAttribute("data-testid") !== "copy-turn-action-button" &&
+        !btn.closest('[data-testid="copy-turn-action-button"]')
+    ) ?? null
+  );
+}
+
+async function copyJsonFromCodeBlockButton(root: ParentNode): Promise<string> {
+  installPageClipboardHook();
+  const btn = getJsonCodeBlockCopyButton(root);
+  if (!btn) return "";
+
+  let captured = "";
+  const onCopy = (event: Event) => {
+    const detail = (event as CustomEvent<string>).detail;
+    if (typeof detail === "string" && detail.trim()) captured = detail.trim();
+  };
+  window.addEventListener("herex-chatgpt-copy", onCopy);
+
+  try {
+    window.parent.postMessage(
+      { type: "HEREX_FOCUS_CHATGPT_FRAME", slot: herexSlot() },
+      "*"
+    );
+    window.focus();
+    btn.focus();
+    await sleep(60);
+    btn.click();
+    const started = Date.now();
+    while (Date.now() - started < 1500) {
+      if (captured) break;
+      await sleep(50);
+    }
+    if (captured) return captured;
+    try {
+      return (await navigator.clipboard.readText()).trim();
+    } catch {
+      return "";
+    }
+  } finally {
+    window.removeEventListener("herex-chatgpt-copy", onCopy);
+  }
+}
+
+async function captureAssistantReplyAfterStop(): Promise<string> {
+  const turn = getLastAssistantTurnEl() ?? document.body;
+
+  const copied = await copyJsonFromCodeBlockButton(turn);
+  const parsedCopy = copied ? completeJsonFromText(copied) : null;
+  if (parsedCopy) return parsedCopy;
+  if (copied && looksLikeJsonPayload(copied)) return copied;
+
+  const fromScroll = await extractFullCodeMirrorJson(turn);
+  const parsedScroll = fromScroll ? completeJsonFromText(fromScroll) : null;
+  if (parsedScroll) return parsedScroll;
+
+  const raw = getLastAssistantRawText();
+  return completeJsonFromText(raw) || copied || fromScroll || raw;
 }
 
 function countAssistantTurns(): number {
@@ -1382,127 +1608,65 @@ async function submitPromptAndGetCode(
   });
   if (!sendReady) throw new Error("Send button not available after setting prompt.");
 
-  // Finish detection ground truth:
-  // copy/thumbs on a *new/changed* assistant turn (not the previous reply's actions).
-  const turnsBeforeSend = countAssistantTurns();
-  const assistantNodesBefore = document.querySelectorAll(
-    '[data-message-author-role="assistant"]'
-  ).length;
-  const baselineText = getLastAssistantRawText();
-  const baselineLen = baselineText.length;
-  let lastDiagEmit = 0;
-  let lastSeenLen = -1;
-  let stableTicks = 0;
-
-  /** ChatGPT often reuses the same turn; new reply can be shorter than the previous one. */
-  const isNewReplyText = (text: string): boolean => {
-    if (!text || text === baselineText) return false;
-    if (Math.abs(text.length - baselineLen) >= 30) return true;
-    if (text.slice(0, 160) !== baselineText.slice(0, 160)) return true;
-    if (text.slice(-160) !== baselineText.slice(-160)) return true;
-    return false;
-  };
-
-  const replyStarted = (): boolean => {
-    if (isGenerating()) {
-      return true;
-    }
-    if (countAssistantTurns() > turnsBeforeSend) return true;
-    if (
-      document.querySelectorAll('[data-message-author-role="assistant"]').length >
-      assistantNodesBefore
-    ) {
-      return true;
-    }
-    return isNewReplyText(getLastAssistantRawText());
-  };
-
-  const replyFinished = (): boolean => {
-    const last = getLastAssistantTurnEl();
-    const text = getLastAssistantRawText();
-    const newTurn =
-      countAssistantTurns() > turnsBeforeSend ||
-      document.querySelectorAll('[data-message-author-role="assistant"]').length >
-        assistantNodesBefore;
-    const changed = isNewReplyText(text);
-    const hasActions = turnHasFinishedActions(last);
-    const stop = hasVisibleStopButton();
-    const streaming = turnIsStreaming(last);
-
-    if (stop || (streaming && !hasActions)) {
-      stableTicks = 0;
-      lastSeenLen = text.length;
-      const now = Date.now();
-      if (now - lastDiagEmit > 1500) {
-        lastDiagEmit = now;
-        emitProgress(
-          `Generating… stop=${stop ? 1 : 0} stream=${streaming ? 1 : 0} actions=${hasActions ? 1 : 0} chars=${text.length}`
-        );
-      }
-      return false;
-    }
-
-    // Must see a new turn OR different reply text (may be shorter than previous).
-    if (!newTurn && !changed) {
-      const now = Date.now();
-      if (now - lastDiagEmit > 1500) {
-        lastDiagEmit = now;
-        emitProgress(
-          `Waiting new reply… turns=${countAssistantTurns()}/${turnsBeforeSend} chars=${text.length} base=${baselineLen}`
-        );
-      }
-      return false;
-    }
-
-    if (text.length === lastSeenLen) stableTicks += 1;
-    else {
-      stableTicks = 0;
-      lastSeenLen = text.length;
-    }
-
-    // Ground truth: finished action row on the new/changed turn.
-    if (hasActions) return true;
-
-    // Fallback: streaming/Stop ended and text stopped changing.
-    if (
-      hasMeaningfulAssistantResponse(text) &&
-      !stop &&
-      !streaming &&
-      stableTicks >= 2
-    ) {
-      return true;
-    }
-
-    const now = Date.now();
-    if (now - lastDiagEmit > 1500) {
-      lastDiagEmit = now;
-      emitProgress(
-        `Waiting finish… actions=${hasActions ? 1 : 0} stable=${stableTicks} chars=${text.length}`
-      );
-    }
-    return false;
-  };
-
   const sent = clickSendPrompt();
   if (!sent) throw new Error("Send button not available.");
 
-  emitProgress("Sent to ChatGPT — waiting for reply…");
+  emitProgress("Sent to ChatGPT — waiting for Stop answering…");
   await sleep(50);
 
-  const started = await waitUntil(replyStarted, {
+  const stopAppeared = await waitUntil(() => hasVisibleStopButton(), {
     timeoutMs: Math.min(timeoutMs, 45000),
     intervalMs: 100,
   });
-  if (!started) {
-    throw new Error("ChatGPT did not start generating a new reply after send.");
+  if (!stopAppeared) {
+    throw new Error(
+      "ChatGPT did not show Stop answering after send. Keep the ChatGPT tab focused and try again."
+    );
   }
 
-  emitProgress("ChatGPT is generating — waiting until finished…");
-  const finished = await waitUntil(replyFinished, { timeoutMs, intervalMs: 100 });
-  if (!finished) throw new Error("Timed out waiting for response to finish.");
+  emitProgress("Stop answering visible — waiting until it disappears…");
+  let lastStopEmit = 0;
+  const stopDeadline = Date.now() + timeoutMs;
+  let goneTicks = 0;
+  while (Date.now() < stopDeadline) {
+    if (hasVisibleStopButton()) {
+      goneTicks = 0;
+      const now = Date.now();
+      if (now - lastStopEmit > 1500) {
+        lastStopEmit = now;
+        emitProgress("Stop answering visible — GPT still writing…");
+      }
+      await sleep(150);
+      continue;
+    }
+    goneTicks += 1;
+    if (goneTicks >= 4) break;
+    await sleep(150);
+  }
+  if (hasVisibleStopButton() || goneTicks < 4) {
+    throw new Error("Timed out waiting for Stop answering to disappear.");
+  }
 
-  emitProgress("ChatGPT finished — capturing reply…");
-  const raw = await waitForAssistantResponse(Math.min(timeoutMs, 15000), 100, 0);
+  emitProgress("Stop answering gone — capturing full JSON…");
+  await sleep(400);
+
+  let raw = "";
+  const captureDeadline = Date.now() + Math.min(timeoutMs, 60000);
+  while (Date.now() < captureDeadline) {
+    if (hasVisibleStopButton()) {
+      emitProgress("Stop answering came back — still writing…");
+      await waitUntil(() => !hasVisibleStopButton(), { timeoutMs, intervalMs: 150 });
+      await sleep(400);
+    }
+    emitProgress("Copying JSON from code-block Copy button…");
+    raw = await captureAssistantReplyAfterStop();
+    if (completeJsonFromText(raw) || (!looksLikeJsonPayload(raw) && hasMeaningfulAssistantResponse(raw))) {
+      break;
+    }
+    emitProgress("Copied JSON incomplete — retrying Copy button…");
+    await sleep(400);
+  }
+
   if (!hasMeaningfulAssistantResponse(raw)) {
     throw new Error("ChatGPT returned an empty answer");
   }

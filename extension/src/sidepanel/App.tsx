@@ -968,6 +968,7 @@ export default function App() {
             error: itemErrorMessage,
             phase: "generate",
           });
+          processedInCurrentChat += 1;
           setAutoLastError(itemErrorMessage);
           setAutoStatus("Skipped one failed JSON and continuing...");
           await waitBetweenJobs("after error");
@@ -1138,6 +1139,7 @@ export default function App() {
             error: itemErrorMessage,
             phase: "update",
           });
+          processedInCurrentChat += 1;
           setAutoUpdateLastError(itemErrorMessage);
           setAutoUpdateStatus("Skipped one failed JSON and continuing...");
           await waitBetweenJobs("after error");

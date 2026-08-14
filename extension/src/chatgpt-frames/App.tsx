@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 type FrameKey = "resume" | "bidqa";
 
@@ -13,6 +13,8 @@ export function ChatGptFramesApp() {
   const [resumeReady, setResumeReady] = useState(false);
   const [bidReady, setBidReady] = useState(false);
   const [status, setStatus] = useState("Load chatgpt.com in both frames, then log in.");
+  const resumeRef = useRef<HTMLIFrameElement>(null);
+  const bidRef = useRef<HTMLIFrameElement>(null);
 
   const reload = useCallback((which: FrameKey | "both") => {
     if (which === "resume" || which === "both") {
@@ -50,6 +52,21 @@ export function ChatGptFramesApp() {
     return () => window.clearTimeout(t);
   }, [bidReady, bidKey]);
 
+  useEffect(() => {
+    const onMsg = (e: MessageEvent) => {
+      if (e.data?.type !== "HEREX_FOCUS_CHATGPT_FRAME") return;
+      const frame = e.data.slot === "bidqa" ? bidRef.current : resumeRef.current;
+      try {
+        window.focus();
+        frame?.focus();
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener("message", onMsg);
+    return () => window.removeEventListener("message", onMsg);
+  }, []);
+
   return (
     <div className="layout">
       <div className="main">
@@ -68,6 +85,7 @@ export function ChatGptFramesApp() {
               </span>
             </div>
             <iframe
+              ref={resumeRef}
               key={resumeKey}
               name="chatgpt-resume"
               title="ChatGPT Resume"
@@ -86,6 +104,7 @@ export function ChatGptFramesApp() {
               </span>
             </div>
             <iframe
+              ref={bidRef}
               key={bidKey}
               name="chatgpt-bidqa"
               title="ChatGPT Bid QA"

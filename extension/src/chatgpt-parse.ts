@@ -11,8 +11,55 @@ function stripLanguagePrefix(text: string): string {
   return text.replace(/^(?:json|javascript|js|typescript|ts)\s*\r?\n/i, "").trim();
 }
 
+function stripInvisibleJsonChars(raw: string): string {
+  return (raw || "")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\u00A0/g, " ");
+}
+
+function repairUnescapedControlsInJsonStrings(raw: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        out += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = false;
+        out += ch;
+        continue;
+      }
+      if (ch === "\n") {
+        out += "\\n";
+        continue;
+      }
+      if (ch === "\r") continue;
+      if (ch === "\t") {
+        out += "\\t";
+        continue;
+      }
+      if (ch.charCodeAt(0) < 32) continue;
+      out += ch;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    out += ch;
+  }
+  return out;
+}
+
 function stripMarkdownCodeFences(raw: string): string {
-  const text = (raw || "").trim();
+  const text = stripInvisibleJsonChars(raw || "").trim();
   const fenced = text.match(/^```(?:json|javascript|js)?\s*([\s\S]*?)\s*```$/i);
   if (fenced) return stripLanguagePrefix(fenced[1].trim());
   const inline = text.match(/```(?:json|javascript|js)?\s*([\s\S]*?)\s*```/i);
@@ -21,7 +68,7 @@ function stripMarkdownCodeFences(raw: string): string {
 }
 
 function normalizeJsonText(raw: string): string {
-  return raw
+  return stripInvisibleJsonChars(raw)
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2018\u2019]/g, "'")
     // GPT markdown-escapes underscores (`question\_123`) — invalid JSON, breaks parse.
@@ -58,10 +105,13 @@ function extractJsonCandidates(raw: string): string[] {
 
 function tryParseJson(raw: string): unknown {
   for (const candidate of extractJsonCandidates(raw)) {
-    try {
-      return JSON.parse(normalizeJsonText(candidate));
-    } catch {
-      // try next candidate
+    const normalized = normalizeJsonText(candidate);
+    for (const attempt of [normalized, repairUnescapedControlsInJsonStrings(normalized)]) {
+      try {
+        return JSON.parse(attempt);
+      } catch {
+        // try next
+      }
     }
   }
   return null;
