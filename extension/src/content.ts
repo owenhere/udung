@@ -973,78 +973,6 @@ function codeMirror6DocText(el: Element | null): string {
   return "";
 }
 
-function collectVisibleCmLines(content: HTMLElement): Map<number, string> {
-  const byTop = new Map<number, string>();
-  content.querySelectorAll(".cm-line").forEach((line) => {
-    const top = Math.round((line as HTMLElement).offsetTop);
-    byTop.set(top, line.textContent ?? "");
-  });
-  return byTop;
-}
-
-function joinCmLines(byTop: Map<number, string>): string {
-  return [...byTop.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([, text]) => text)
-    .join("\n")
-    .trim();
-}
-
-/** Scroll a virtualized CodeMirror so every line is collected — no clipboard. */
-async function extractCodeMirrorByScrolling(content: HTMLElement): Promise<string> {
-  const scroller = (content.closest(".cm-scroller") || content.parentElement) as HTMLElement | null;
-  const fromCm6 = codeMirror6DocText(content);
-  if (fromCm6 && completeJsonFromText(fromCm6)) return fromCm6;
-
-  if (!scroller) {
-    return joinCmLines(collectVisibleCmLines(content)) || (content.textContent ?? "").trim();
-  }
-
-  const byTop = new Map<number, string>();
-  const collect = () => {
-    collectVisibleCmLines(content).forEach((text, top) => byTop.set(top, text));
-  };
-
-  const orig = scroller.scrollTop;
-  try {
-    scroller.scrollTop = 0;
-    await sleep(40);
-    collect();
-    const max = scroller.scrollHeight;
-    const step = Math.max(60, Math.floor(scroller.clientHeight * 0.7) || 120);
-    for (let y = step; y <= max + step; y += step) {
-      scroller.scrollTop = y;
-      await sleep(25);
-      collect();
-    }
-  } finally {
-    scroller.scrollTop = orig;
-  }
-  return joinCmLines(byTop) || fromCm6 || (content.textContent ?? "").trim();
-}
-
-async function extractFullCodeMirrorJson(root: ParentNode): Promise<string> {
-  const editors = Array.from(
-    root.querySelectorAll<HTMLElement>(".cm-editor, .cm-content, pre.cm-content")
-  );
-  let best = "";
-  let bestScore = -1;
-  for (const el of editors) {
-    const fromCm6 = codeMirror6DocText(el);
-    const scrolled = await extractCodeMirrorByScrolling(el);
-    for (const text of [fromCm6, scrolled]) {
-      if (!text) continue;
-      const score = scoreAssistantCodeBlock(text);
-      if (score > bestScore) {
-        bestScore = score;
-        best = text;
-      }
-    }
-    if (best && completeJsonFromText(best)) return best;
-  }
-  return best;
-}
-
 function extractCodeMirrorBlock(root: ParentNode): string {
   let best = "";
   let bestScore = -1;
@@ -1060,29 +988,18 @@ function extractCodeMirrorBlock(root: ParentNode): string {
     }
   };
 
-  root.querySelectorAll<HTMLElement>(".cm-editor, .cm-content, pre.cm-content").forEach((el) => {
+  // Full CodeMirror document (not the on-screen viewport).
+  root.querySelectorAll<HTMLElement>(".cm-editor, .cm-content, pre.cm-content, #code-block-viewer").forEach((el) => {
     const fromCm6 = codeMirror6DocText(el);
     if (fromCm6) consider(fromCm6);
   });
   if (best && extractValidJsonString(best)) return best;
 
-  root.querySelectorAll<HTMLElement>(".cm-content, pre.cm-content").forEach((content) => {
-    const lines = content.querySelectorAll(".cm-line");
-    const text =
-      lines.length > 0
-        ? Array.from(lines)
-            .map((line) => line.textContent ?? "")
-            .join("\n")
-            .trim()
-        : (content.textContent ?? "").trim();
-    consider(text);
-  });
-  if (best) return best;
-
+  // Old path: last matching node's textContent — ChatGPT keeps the full JSON here.
   for (const selector of CODE_MIRROR_SELECTORS) {
     const elements = root.querySelectorAll<HTMLElement>(selector);
     for (let i = elements.length - 1; i >= 0; i--) {
-      consider(codeMirror6DocText(elements[i]) || (elements[i].textContent ?? ""));
+      consider((elements[i].textContent ?? "").trim());
     }
   }
   return best;
@@ -1206,8 +1123,7 @@ function extractLastJsonLikeBlock(root: ParentNode = document.body): string {
 }
 
 function getLastAssistantRawText(): string {
-  const messages = getAssistantMessageElements();
-  const last = messages[messages.length - 1];
+  const last = getLastAssistantTurnEl();
   if (last) {
     const text = extractTextFromAssistantNode(last);
     if (text.length > 0) return text;
@@ -1285,112 +1201,6 @@ function completeJsonFromText(text: string): string | null {
   const root = closedRootObjectSlice(text);
   if (!root) return null;
   return extractValidJsonString(root);
-}
-
-function herexSlot(): string {
-  try {
-    return new URLSearchParams(location.search).get("herex_slot") || "resume";
-  } catch {
-    return "resume";
-  }
-}
-
-function installPageClipboardHook(): void {
-  const scope = globalThis as typeof globalThis & { __herexClipHookInstalled?: boolean };
-  if (scope.__herexClipHookInstalled) return;
-  scope.__herexClipHookInstalled = true;
-  const script = document.createElement("script");
-  script.textContent = `(() => {
-    if (window.__herexClipHook) return;
-    window.__herexClipHook = true;
-    const orig = navigator.clipboard.writeText.bind(navigator.clipboard);
-    navigator.clipboard.writeText = async (text) => {
-      const value = String(text || "");
-      window.dispatchEvent(new CustomEvent("herex-chatgpt-copy", { detail: value }));
-      try {
-        return await orig(value);
-      } catch {
-        return undefined;
-      }
-    };
-  })();`;
-  const parent = document.documentElement || document.head || document.body;
-  parent.appendChild(script);
-  script.remove();
-}
-
-/** Code-block header Copy next to the JSON label — not the message-footer copy. */
-function getJsonCodeBlockCopyButton(root: ParentNode): HTMLButtonElement | null {
-  const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('button[aria-label="Copy"]'));
-  for (const btn of buttons) {
-    if (btn.getAttribute("data-testid") === "copy-turn-action-button") continue;
-    if (btn.closest('[data-testid="copy-turn-action-button"]')) continue;
-    const toolbar = btn.closest("div.flex.w-full");
-    if (toolbar && /\bJSON\b/i.test(toolbar.textContent || "")) return btn;
-  }
-  for (const btn of buttons) {
-    if (btn.closest('[class*="code-block"]')) return btn;
-  }
-  return (
-    buttons.find(
-      (btn) =>
-        btn.getAttribute("data-testid") !== "copy-turn-action-button" &&
-        !btn.closest('[data-testid="copy-turn-action-button"]')
-    ) ?? null
-  );
-}
-
-async function copyJsonFromCodeBlockButton(root: ParentNode): Promise<string> {
-  installPageClipboardHook();
-  const btn = getJsonCodeBlockCopyButton(root);
-  if (!btn) return "";
-
-  let captured = "";
-  const onCopy = (event: Event) => {
-    const detail = (event as CustomEvent<string>).detail;
-    if (typeof detail === "string" && detail.trim()) captured = detail.trim();
-  };
-  window.addEventListener("herex-chatgpt-copy", onCopy);
-
-  try {
-    window.parent.postMessage(
-      { type: "HEREX_FOCUS_CHATGPT_FRAME", slot: herexSlot() },
-      "*"
-    );
-    window.focus();
-    btn.focus();
-    await sleep(60);
-    btn.click();
-    const started = Date.now();
-    while (Date.now() - started < 1500) {
-      if (captured) break;
-      await sleep(50);
-    }
-    if (captured) return captured;
-    try {
-      return (await navigator.clipboard.readText()).trim();
-    } catch {
-      return "";
-    }
-  } finally {
-    window.removeEventListener("herex-chatgpt-copy", onCopy);
-  }
-}
-
-async function captureAssistantReplyAfterStop(): Promise<string> {
-  const turn = getLastAssistantTurnEl() ?? document.body;
-
-  const copied = await copyJsonFromCodeBlockButton(turn);
-  const parsedCopy = copied ? completeJsonFromText(copied) : null;
-  if (parsedCopy) return parsedCopy;
-  if (copied && looksLikeJsonPayload(copied)) return copied;
-
-  const fromScroll = await extractFullCodeMirrorJson(turn);
-  const parsedScroll = fromScroll ? completeJsonFromText(fromScroll) : null;
-  if (parsedScroll) return parsedScroll;
-
-  const raw = getLastAssistantRawText();
-  return completeJsonFromText(raw) || copied || fromScroll || raw;
 }
 
 function countAssistantTurns(): number {
@@ -1647,24 +1457,25 @@ async function submitPromptAndGetCode(
     throw new Error("Timed out waiting for Stop answering to disappear.");
   }
 
-  emitProgress("Stop answering gone — capturing full JSON…");
-  await sleep(400);
+  emitProgress("Stop answering gone — reading JSON from editor…");
+  await sleep(500);
 
   let raw = "";
-  const captureDeadline = Date.now() + Math.min(timeoutMs, 60000);
+  const captureDeadline = Date.now() + Math.min(timeoutMs, 30000);
   while (Date.now() < captureDeadline) {
     if (hasVisibleStopButton()) {
       emitProgress("Stop answering came back — still writing…");
       await waitUntil(() => !hasVisibleStopButton(), { timeoutMs, intervalMs: 150 });
       await sleep(400);
     }
-    emitProgress("Copying JSON from code-block Copy button…");
-    raw = await captureAssistantReplyAfterStop();
-    if (completeJsonFromText(raw) || (!looksLikeJsonPayload(raw) && hasMeaningfulAssistantResponse(raw))) {
+    raw = getLastAssistantRawText();
+    const parsed = completeJsonFromText(raw) || extractValidJsonString(raw);
+    if (parsed) {
+      raw = parsed;
       break;
     }
-    emitProgress("Copied JSON incomplete — retrying Copy button…");
-    await sleep(400);
+    if (!looksLikeJsonPayload(raw) && hasMeaningfulAssistantResponse(raw)) break;
+    await sleep(250);
   }
 
   if (!hasMeaningfulAssistantResponse(raw)) {

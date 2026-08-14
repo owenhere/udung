@@ -137,8 +137,56 @@ function stripLanguagePrefix(text: string): string {
   return text.replace(/^(?:json|javascript|js|typescript|ts)\s*\r?\n/i, "").trim();
 }
 
+function stripInvisibleJsonChars(raw: string): string {
+  // CodeMirror cm-line uses ZWSP as a cursor placeholder — invalid JSON outside strings.
+  return (raw || "")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\u00A0/g, " ");
+}
+
+function repairUnescapedControlsInJsonStrings(raw: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        out += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = false;
+        out += ch;
+        continue;
+      }
+      if (ch === "\n") {
+        out += "\\n";
+        continue;
+      }
+      if (ch === "\r") continue;
+      if (ch === "\t") {
+        out += "\\t";
+        continue;
+      }
+      if (ch.charCodeAt(0) < 32) continue;
+      out += ch;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    out += ch;
+  }
+  return out;
+}
+
 export function stripMarkdownCodeFences(raw: string): string {
-  const text = (raw || "").trim();
+  const text = stripInvisibleJsonChars(raw || "").trim();
   const fenced = text.match(/^```(?:json|javascript|js)?\s*([\s\S]*?)\s*```$/i);
   if (fenced) return stripLanguagePrefix(fenced[1].trim());
   const inline = text.match(/```(?:json|javascript|js)?\s*([\s\S]*?)\s*```/i);
@@ -147,8 +195,7 @@ export function stripMarkdownCodeFences(raw: string): string {
 }
 
 function normalizeJsonText(raw: string): string {
-  return raw
-    .replace(/^\uFEFF/, "")
+  return stripInvisibleJsonChars(raw)
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/\\_/g, "_")
@@ -157,10 +204,10 @@ function normalizeJsonText(raw: string): string {
 
 /**
  * Parse a ChatGPT resume/update payload that may be wrapped in markdown fences,
- * a `json` language label, prose, trailing commas, or smart quotes.
+ * a `json` language label, CodeMirror ZWSP, prose, trailing commas, or smart quotes.
  */
 export function parseJsonObjectFromModelText(raw: string): Record<string, unknown> | null {
-  const text = (raw || "").trim();
+  const text = stripInvisibleJsonChars(raw || "").trim();
   if (!text) return null;
   const stripped = stripMarkdownCodeFences(text);
   const candidates = new Set<string>();
@@ -171,13 +218,16 @@ export function parseJsonObjectFromModelText(raw: string): Record<string, unknow
     if (start >= 0 && end > start) candidates.add(source.slice(start, end + 1));
   }
   for (const candidate of candidates) {
-    try {
-      const parsed: unknown = JSON.parse(normalizeJsonText(candidate));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
+    const normalized = normalizeJsonText(candidate);
+    for (const attempt of [normalized, repairUnescapedControlsInJsonStrings(normalized)]) {
+      try {
+        const parsed: unknown = JSON.parse(attempt);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      } catch {
+        // try next
       }
-    } catch {
-      // try next candidate
     }
   }
   return null;
