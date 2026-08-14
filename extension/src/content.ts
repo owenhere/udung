@@ -2117,6 +2117,13 @@ function registerMessageListener(): void {
         Boolean(msg.preFilled)
       );
       const code = normalizeAssistantCode(raw);
+      console.log("[HereX] GPT answer received", {
+        slot: getHerexSlot() ?? "",
+        rawLength: raw.length,
+        codeLength: code.length,
+        raw,
+        code,
+      });
       sendResponse({ ok: true, code, raw });
       return;
     }

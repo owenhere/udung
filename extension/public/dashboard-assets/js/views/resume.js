@@ -228,6 +228,12 @@ export function mount(root) {
       status,
       state?.lastError ? `Last error: ${state.lastError}` : "",
     ].filter(Boolean));
+    if (state?.lastAnswer) {
+      box.insertAdjacentHTML(
+        "beforeend",
+        `<pre class="meta" style="margin-top:8px;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word">${escapeHtml(state.lastAnswer)}</pre>`
+      );
+    }
     startBtn.disabled = running;
     stopBtn.disabled = !running;
   }
@@ -253,6 +259,12 @@ export function mount(root) {
         processed: typeof msg.processed === "number" ? msg.processed : undefined,
         inChat: typeof msg.inChat === "number" ? msg.inChat : undefined,
         chatEvery: typeof msg.chatEvery === "number" ? msg.chatEvery : undefined,
+        lastAnswer:
+          typeof msg.lastAnswer === "string"
+            ? msg.lastAnswer
+            : typeof msg.lastAnswerPreview === "string"
+              ? msg.lastAnswerPreview
+              : undefined,
         lastError:
           phase === "error" && typeof msg.status === "string" ? msg.status : undefined,
       });

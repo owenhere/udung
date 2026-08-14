@@ -103,6 +103,7 @@ export interface BidBatchProgress {
   currentJob: BidJob | null;
   status: string;
   lastError: string;
+  lastGptAnswer?: string;
   results: Array<{
     filename: string;
     company: string;
@@ -1022,6 +1023,7 @@ async function resolveBatchQuestionAnswers(
   promptConditions?: string,
   opts?: {
     greenhouseRemixEmbed?: boolean;
+    onGptAnswer?: (raw: string) => void;
     cardTemplates?: Record<
       string,
       Array<{ label: string; type: string; options?: string[] }>
@@ -1308,6 +1310,7 @@ async function resolveBatchQuestionAnswers(
       answered = await waitForQaAnswer(qaJob.id, { timeoutMs: 240000 });
     }
     const raw = answered.rawChatGptResponse || answered.answer || "";
+    opts?.onGptAnswer?.(raw);
     const chunkPending = chunk.map((field) => ({
       label: field.label,
       inputName: gptAnswerKey(field),
@@ -1323,7 +1326,7 @@ async function resolveBatchQuestionAnswers(
       Boolean(findAnswerForInputName(chunkAnswers, id)?.trim())
     ).length;
 
-    console.log("[HereX BG] GPT raw response from QA job", {
+    console.log("[HereX BG] GPT answer received", {
       qaJobId: qaJob.id,
       chunkIndex: chunkIndex + 1,
       chunkTotal,
@@ -1333,14 +1336,8 @@ async function resolveBatchQuestionAnswers(
       parsedKeyCount: Object.keys(chunkAnswers).length,
       matchedIdCount,
       usedRawChatGptResponse: Boolean(answered.rawChatGptResponse?.trim()),
-      answerFieldLength: answered.answer?.length ?? 0,
-      rawPreview: raw.slice(0, 800),
-      parsedEntries: Object.entries(chunkAnswers)
-        .slice(0, 8)
-        .map(([key, value]) => ({
-          key: key.slice(0, 80),
-          answer: value.slice(0, 80),
-        })),
+      raw,
+      parsedAnswers: chunkAnswers,
     });
 
     if (matchedIdCount < Math.min(chunk.length, 3)) {
@@ -1933,6 +1930,7 @@ async function applySingleJob(
     autoSubmit: boolean;
     useChatGpt: boolean;
     onStatus?: (status: string) => void;
+    onGptAnswer?: (raw: string) => void;
   }
 ): Promise<{ status: string; error?: string; pdfLog?: string }> {
   const status = (msg: string) => options.onStatus?.(msg);
@@ -2269,7 +2267,11 @@ async function applySingleJob(
       scanRes.fields,
       options.useChatGpt,
       promptConditions,
-      { greenhouseRemixEmbed, cardTemplates: scanRes.cardTemplates }
+      {
+        greenhouseRemixEmbed,
+        cardTemplates: scanRes.cardTemplates,
+        onGptAnswer: options.onGptAnswer,
+      }
     );
 
     const gptResolvableFields = dedupeScanFields(scanRes.fields).filter((field) =>
@@ -2644,6 +2646,7 @@ export async function runSingleBidJob(options: {
       autoSubmit: options.autoSubmit === true,
       useChatGpt: options.useChatGpt !== false,
       onStatus: (status) => notify({ status }),
+      onGptAnswer: (raw) => notify({ lastGptAnswer: raw, status: "ChatGPT answers received" }),
     });
     progress.results.push({
       filename: job.filename,
@@ -2748,6 +2751,11 @@ export async function runBidBatch(options: {
             useChatGpt: options.useChatGpt !== false,
             onStatus: (status) => {
               progress.status = status;
+              notify();
+            },
+            onGptAnswer: (raw) => {
+              progress.lastGptAnswer = raw;
+              progress.status = "ChatGPT answers received";
               notify();
             },
           });

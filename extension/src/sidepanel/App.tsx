@@ -154,6 +154,7 @@ export default function App() {
   const [qaWorkerStatus, setQaWorkerStatus] = useState("Idle");
   const [qaWorkerProcessed, setQaWorkerProcessed] = useState(0);
   const [qaWorkerLastError, setQaWorkerLastError] = useState("");
+  const [qaLastAnswer, setQaLastAnswer] = useState("");
   const [qaTestQuestion, setQaTestQuestion] = useState("");
   const [qaTestLoading, setQaTestLoading] = useState(false);
   const [qaTestAnswer, setQaTestAnswer] = useState("");
@@ -163,6 +164,7 @@ export default function App() {
   const [bidRunning, setBidRunning] = useState(false);
   const [bidStatus, setBidStatus] = useState("Idle");
   const [bidLastError, setBidLastError] = useState("");
+  const [bidGptAnswer, setBidGptAnswer] = useState("");
   const [bidPreviewJobs, setBidPreviewJobs] = useState<BidJob[]>([]);
   const [bidFailedCount, setBidFailedCount] = useState(0);
   const [bidFailedSamples, setBidFailedSamples] = useState<string[]>([]);
@@ -428,6 +430,8 @@ export default function App() {
         processed?: number;
         success?: number;
         lastError?: string;
+        lastAnswer?: string;
+        lastAnswerPreview?: string;
         progress?: {
           running?: boolean;
           status?: string;
@@ -468,6 +472,11 @@ export default function App() {
         const phase = msg.phase as string;
         if (typeof msg.status === "string") setQaWorkerStatus(msg.status);
         if (typeof msg.processed === "number") setQaWorkerProcessed(msg.processed);
+        if (typeof msg.lastAnswer === "string" && msg.lastAnswer.trim()) {
+          setQaLastAnswer(msg.lastAnswer);
+        } else if (typeof msg.lastAnswerPreview === "string" && msg.lastAnswerPreview.trim()) {
+          setQaLastAnswer(msg.lastAnswerPreview);
+        }
         if (typeof msg.lastError === "string") {
           // Sticky ChatGPT recovery is status-only — don't keep it as a red error.
           const err = msg.lastError.trim();
@@ -497,6 +506,7 @@ export default function App() {
           running?: boolean;
           status?: string;
           lastError?: string;
+          lastGptAnswer?: string;
           results?: Array<{
             filename: string;
             company: string;
@@ -515,6 +525,9 @@ export default function App() {
               ? ""
               : err
           );
+        }
+        if (typeof progress.lastGptAnswer === "string" && progress.lastGptAnswer.trim()) {
+          setBidGptAnswer(progress.lastGptAnswer);
         }
         if (Array.isArray(progress.results)) setBidResults(progress.results);
         setBidRunning(!!progress.running);
@@ -1368,6 +1381,7 @@ export default function App() {
 
   const handleApplyFirstBidJob = useCallback(async () => {
     setBidLastError("");
+    setBidGptAnswer("");
     setBidResults([]);
     setBidRunning(true);
     setBidStatus("Starting job #1...");
@@ -1408,6 +1422,7 @@ export default function App() {
 
   const handleStartBidBatch = useCallback(async () => {
     setBidLastError("");
+    setBidGptAnswer("");
     setBidResults([]);
     setBidRunning(true);
     setBidStatus("Starting bid batch...");
@@ -1897,6 +1912,24 @@ export default function App() {
             <p style={{ margin: "0 0 6px", fontSize: "11px", color: "#3f3f46" }}>
               Status: {qaWorkerStatus} · Answered: {qaWorkerProcessed}
             </p>
+            {qaLastAnswer && (
+              <pre
+                style={{
+                  margin: "0 0 6px",
+                  maxHeight: "180px",
+                  overflow: "auto",
+                  fontSize: "10px",
+                  whiteSpace: "pre-wrap",
+                  wordBreak: "break-word",
+                  color: "#3f3f46",
+                  background: "#f4f4f5",
+                  padding: "6px",
+                  borderRadius: "6px",
+                }}
+              >
+                {qaLastAnswer}
+              </pre>
+            )}
             {qaWorkerLastError && <p className="error">{qaWorkerLastError}</p>}
           </>
         )}
@@ -2041,6 +2074,24 @@ export default function App() {
           </p>
         )}
         <p style={{ margin: "0 0 4px", fontSize: "11px", color: "#3f3f46" }}>Status: {bidStatus}</p>
+        {bidGptAnswer && (
+          <pre
+            style={{
+              margin: "0 0 6px",
+              maxHeight: "220px",
+              overflow: "auto",
+              fontSize: "10px",
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-word",
+              color: "#3f3f46",
+              background: "#f4f4f5",
+              padding: "6px",
+              borderRadius: "6px",
+            }}
+          >
+            {bidGptAnswer}
+          </pre>
+        )}
         {bidLastError && (
           <p style={{ margin: "0 0 4px", fontSize: "11px", color: "#b91c1c", whiteSpace: "pre-wrap" }}>
             {bidLastError}

@@ -180,6 +180,20 @@ export async function runQaWorkerLoop(options: {
           throw new Error("ChatGPT returned an empty answer");
         }
 
+        console.log("[HereX Worker] GPT answer received", {
+          jobId: job.id,
+          question: job.questionLabel,
+          company: (job.context as Record<string, unknown> | null)?.company || "",
+          platform: (job.context as Record<string, unknown> | null)?.platform || "",
+          batch: Boolean(
+            job.context &&
+              typeof job.context === "object" &&
+              (job.context as Record<string, unknown>).batch === true
+          ),
+          rawLength: raw.length,
+          raw,
+        });
+
         let answer = "";
         const isBatch =
           job.context &&
@@ -216,22 +230,16 @@ export async function runQaWorkerLoop(options: {
             Object.keys(batchAnswers).filter((k) => k.toLowerCase() !== "error").length +
             Object.keys(leverAnswers).filter((k) => k.toLowerCase() !== "error").length;
 
-          console.log("[HereX Worker] GPT batch response", {
+          console.log("[HereX Worker] GPT batch parsed", {
             jobId: job.id,
             company: (ctx?.company as string) || "",
             platform: (ctx?.platform as string) || "",
             questionCount: questionLabels?.length ?? 0,
             rawLength: raw.length,
-            rawPreview: raw.slice(0, 600),
             parsedKeyCount: Object.keys(batchAnswers).length,
             leverKeyCount: Object.keys(leverAnswers).length,
             mergedCount,
-            parsedEntries: Object.entries({ ...batchAnswers, ...leverAnswers })
-              .slice(0, 12)
-              .map(([key, value]) => ({
-                key: key.slice(0, 70),
-                answer: value.slice(0, 80),
-              })),
+            parsedAnswers: { ...batchAnswers, ...leverAnswers },
           });
 
           // Accept compact {id,answer} arrays even when label-keyed parse is empty.
@@ -250,6 +258,11 @@ export async function runQaWorkerLoop(options: {
               Object.values(batchAnswers)[0] ||
               raw;
           }
+          console.log("[HereX Worker] GPT single answer parsed", {
+            jobId: job.id,
+            question: job.questionLabel,
+            answer,
+          });
         }
 
         if (!answer.trim() && raw.trim()) {
@@ -269,7 +282,8 @@ export async function runQaWorkerLoop(options: {
           processed: processedTotal,
           inChat: processedInCurrentChat,
           chatEvery: batchSize,
-          lastAnswerPreview: answer.slice(0, 200),
+          lastAnswer: answer.trim(),
+          lastAnswerPreview: answer.slice(0, 400),
           lastError: "",
         });
       } catch (err) {
