@@ -28,6 +28,18 @@ export function mount(root) {
       <button type="button" class="danger" id="jr-stop" disabled>Stop</button>
       <span class="meta" id="jr-runner-health">Runner: …</span>
     </div>
+    <div class="jr-dup" id="jr-dup">
+      <span class="jr-dup-title">Duplicate skip</span>
+      <label class="check-row" style="margin:0">
+        <input type="checkbox" id="jr-dup-never" checked />
+        Never
+      </label>
+      <label class="check-row" style="margin:0">
+        Months
+        <input type="number" id="jr-dup-months" min="1" max="120" value="1" disabled />
+      </label>
+      <span class="meta" id="jr-dup-hint">Skip company+email if it was ever saved.</span>
+    </div>
     <table>
       <thead>
         <tr>
@@ -45,6 +57,55 @@ export function mount(root) {
       Connect opens a new Chrome — not your extension browser tab.
     </p>
   `;
+
+  const DUP_NEVER_KEY = "jobrightDuplicateNever";
+  const DUP_MONTHS_KEY = "jobrightDuplicateMonths";
+
+  function dupNeverEl() {
+    return root.querySelector("#jr-dup-never");
+  }
+  function dupMonthsEl() {
+    return root.querySelector("#jr-dup-months");
+  }
+  function dupHintEl() {
+    return root.querySelector("#jr-dup-hint");
+  }
+
+  function syncDupUi() {
+    const never = dupNeverEl();
+    const months = dupMonthsEl();
+    const hint = dupHintEl();
+    if (!never || !months) return;
+    months.disabled = never.checked;
+    if (hint) {
+      hint.textContent = never.checked
+        ? "Skip company+email if it was ever saved."
+        : `Allow the same company+email again after ${months.value || "1"} month(s).`;
+    }
+  }
+
+  async function loadDupPolicy() {
+    const data = await chrome.storage.local.get([DUP_NEVER_KEY, DUP_MONTHS_KEY]);
+    const never = dupNeverEl();
+    const months = dupMonthsEl();
+    if (never) never.checked = data[DUP_NEVER_KEY] !== false;
+    if (months) {
+      const n = Number(data[DUP_MONTHS_KEY]);
+      months.value = String(Number.isFinite(n) && n >= 1 ? Math.min(120, Math.trunc(n)) : 1);
+    }
+    syncDupUi();
+  }
+
+  async function saveDupPolicy() {
+    const never = dupNeverEl();
+    const months = dupMonthsEl();
+    const n = Number(months?.value);
+    await chrome.storage.local.set({
+      [DUP_NEVER_KEY]: never?.checked !== false,
+      [DUP_MONTHS_KEY]: Number.isFinite(n) && n >= 1 ? Math.min(120, Math.trunc(n)) : 1,
+    });
+    syncDupUi();
+  }
 
   function captureDrafts() {
     root.querySelectorAll('input[type="checkbox"][data-id]').forEach((cb) => {
@@ -275,6 +336,12 @@ export function mount(root) {
   );
   root.querySelector("#jr-start").addEventListener("click", startRun);
   root.querySelector("#jr-stop").addEventListener("click", stopRun);
+  root.querySelector("#jr-dup-never")?.addEventListener("change", () => {
+    saveDupPolicy().catch((e) => showFlash("err", e.message));
+  });
+  root.querySelector("#jr-dup-months")?.addEventListener("change", () => {
+    saveDupPolicy().catch((e) => showFlash("err", e.message));
+  });
 
   root.querySelector("#jr-tbody").addEventListener("click", (ev) => {
     const t = ev.target;
@@ -300,6 +367,7 @@ export function mount(root) {
     }
   });
 
+  loadDupPolicy().catch(() => {});
   loadProfiles().catch((e) => {
     if (alive) showFlash("err", e.message);
   });

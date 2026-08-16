@@ -134,12 +134,22 @@ button.ghost {
   font-size: 0.75rem;
 }
 button.danger-text { color: #fca5a5; border-color: transparent; }
-.jr-actions {
+.jr-dup {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
   align-items: center;
+  gap: 12px 16px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
 }
+.jr-dup-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.jr-dup input[type="number"] { width: 72px; }
 
 table {
   width: 100%;

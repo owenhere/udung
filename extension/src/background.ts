@@ -17,6 +17,7 @@ import {
   isResumeWorkerRunning,
 } from "./dashboard-workers";
 import { runnerFetch, runnerHealth } from "./jobright-runner-client";
+import { getJobRightDuplicatePolicy } from "./jobright-duplicate-policy";
 
 function openSidePanel(windowId: number) {
   chrome.sidePanel.open({ windowId }).catch(() => {});
@@ -767,6 +768,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 linkedin: true,
               });
             } else if (jobData?.ok) {
+              const duplicatePolicy = await getJobRightDuplicatePolicy();
               const response = await fetch(`${baseUrl}/api/extension/store`, {
                 method: "POST",
                 headers: {
@@ -784,6 +786,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                   matchProfiles: true,
                   templateId: templateId || undefined,
                   skipGoogleSheet: true,
+                  duplicateNever: duplicatePolicy.duplicateNever,
+                  duplicateGraceMonths: duplicatePolicy.duplicateGraceMonths,
                 }),
               });
 

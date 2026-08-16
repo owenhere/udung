@@ -12,6 +12,7 @@ import {
   stopResumeWorker,
 } from "./background-resume-worker";
 import { runnerFetch } from "./jobright-runner-client";
+import { getJobRightDuplicatePolicy, type JobRightDuplicatePolicy } from "./jobright-duplicate-policy";
 
 export type JrJob = {
   profileId: string;
@@ -129,9 +130,11 @@ export async function startJobRightRun(jobs: JrJob[]): Promise<void> {
     );
   }
 
+  const duplicatePolicy: JobRightDuplicatePolicy = await getJobRightDuplicatePolicy();
+
   await runnerFetch("/api/run/start", {
     method: "POST",
-    body: JSON.stringify({ jobs, herexCookie }),
+    body: JSON.stringify({ jobs, herexCookie, ...duplicatePolicy }),
   });
 
   jrRun = {
