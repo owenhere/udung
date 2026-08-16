@@ -8,7 +8,6 @@ import {
 } from "../qa-api";
 import {
   fetchBidJobs,
-  fetchFailedBidJobs,
   resetFailedBidJobsApi,
   type BidJob,
 } from "../bid/shared/api";
@@ -1332,28 +1331,32 @@ export default function App() {
     setBidLastError("");
     try {
       const folder = bidRunFolder.trim() || undefined;
-      const [data, failed] = await Promise.all([
-        fetchBidJobs({
-          runFolder: folder,
-          limit: 100,
-        }),
-        fetchFailedBidJobs({ runFolder: folder }).catch(() => ({
-          count: 0,
-          samples: [] as string[],
-          runFolder: null,
-        })),
-      ]);
+      const data = await fetchBidJobs({
+        runFolder: folder,
+        limit: 100,
+        skipSubmitted: false,
+      });
       if (data.runFolder) setBidRunFolder(data.runFolder);
-      setBidPreviewJobs(data.jobs);
-      setBidFailedCount(failed.count);
-      setBidFailedSamples(failed.samples);
-      const failedNote = failed.count > 0 ? ` · ${failed.count} failed (reset to retry)` : "";
-      if (data.jobs.length) {
-        setBidStatus(`Loaded ${data.jobs.length} pending job(s) from ${data.runFolder}${failedNote}`);
+      const pendingJobs = data.jobs.filter(
+        (job) => job.bidStatus !== "failed" && job.bidStatus !== "submitted"
+      );
+      setBidPreviewJobs(pendingJobs);
+      setBidFailedCount(data.failedCount);
+      setBidFailedSamples(data.failedSamples);
+      const failedNote =
+        data.failedCount > 0 ? ` · ${data.failedCount} failed (reset to retry)` : "";
+      if (pendingJobs.length) {
+        setBidStatus(
+          `Loaded ${pendingJobs.length} pending job(s) from ${data.runFolder}${failedNote}`
+        );
       } else if (data.runFolderFallback) {
-        setBidStatus(`No jobs in ${data.requestedRunFolder}; using ${data.runFolder}${failedNote}`);
+        setBidStatus(
+          `No jobs in ${data.requestedRunFolder}; using ${data.runFolder}${failedNote}`
+        );
       } else if (data.folders?.length) {
-        setBidStatus(`No pending jobs. Available folders: ${data.folders.join(", ")}${failedNote}`);
+        setBidStatus(
+          `No pending jobs. Available folders: ${data.folders.join(", ")}${failedNote}`
+        );
       } else {
         setBidStatus(`No jobs in data/auto/job${failedNote}`);
       }

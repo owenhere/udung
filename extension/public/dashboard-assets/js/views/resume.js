@@ -266,7 +266,11 @@ export function mount(root) {
               ? msg.lastAnswerPreview
               : undefined,
         lastError:
-          phase === "error" && typeof msg.status === "string" ? msg.status : undefined,
+          typeof msg.lastError === "string"
+            ? msg.lastError
+            : phase === "error" && typeof msg.status === "string"
+              ? msg.status
+              : undefined,
       });
     }
   };
@@ -458,11 +462,22 @@ export function mount(root) {
     const countEl = root.querySelector("#failedBidJobCount");
     const statusEl = root.querySelector("#failedBidJobStatus");
     try {
-      const data = await herexApi("/api/extension/bid-jobs/reset-failed");
-      const count = typeof data.count === "number" ? data.count : 0;
-      const samples = Array.isArray(data.samples) && data.samples.length
-        ? ` · e.g. ${data.samples.slice(0, 3).join(", ")}`
-        : "";
+      const data = await herexApi("/api/extension/bid-jobs?limit=100&skipSubmitted=false");
+      const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+      const failedJobs = jobs.filter((job) => job.bidStatus === "failed");
+      const count =
+        typeof data.failedCount === "number" && data.failedCount > 0
+          ? data.failedCount
+          : failedJobs.length;
+      const samplesFromJobs = failedJobs.slice(0, 3).map((job) => {
+        const err = job.bidError ? ` — ${String(job.bidError).slice(0, 80)}` : "";
+        return `${job.company}${err}`;
+      });
+      const samples = Array.isArray(data.failedSamples) && data.failedSamples.length
+        ? ` · e.g. ${data.failedSamples.slice(0, 3).join(", ")}`
+        : samplesFromJobs.length
+          ? ` · e.g. ${samplesFromJobs.join(", ")}`
+          : "";
       if (countEl) countEl.textContent = `Failed apply: ${count}${samples}`;
       return count;
     } catch (e) {

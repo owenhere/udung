@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   getLatestRunFolder,
+  listFailedBidJobs,
   listRunFolders,
   loadBidJobs,
   resolveRunFolder,
@@ -34,12 +35,15 @@ export async function GET(request: Request) {
         runFolder: null,
         jobs: [],
         remaining: 0,
+        failedCount: 0,
+        failedSamples: [],
         folders: await listRunFolders(),
       });
     }
 
     const jobs = await loadBidJobs({ runFolder, limit, skipSubmitted });
     const allPending = await loadBidJobs({ runFolder, limit: 100, skipSubmitted: true });
+    const failed = await listFailedBidJobs({ runFolder });
     const runFolderFallback =
       requestedRunFolder !== null && requestedRunFolder !== runFolder;
 
@@ -51,6 +55,11 @@ export async function GET(request: Request) {
       folders: await listRunFolders(),
       jobs,
       remaining: allPending.length,
+      failedCount: failed.jobs.length,
+      failedSamples: failed.jobs.slice(0, 8).map((job) => {
+        const err = job.error ? ` — ${job.error.slice(0, 80)}` : "";
+        return `${job.company} [${job.runFolder}]${err}`;
+      }),
     });
   } catch (error) {
     console.error("GET /api/extension/bid-jobs failed:", error);

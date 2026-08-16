@@ -209,7 +209,7 @@ export async function runQaWorkerLoop(options: {
             : questionLabels;
 
           const refusal = extractGptBatchRefusalMessage(raw);
-          if (refusal) {
+          if (refusal && !looksLikeBatchJson(raw)) {
             throw new Error(
               /length|unable to provide|too long/i.test(refusal)
                 ? `ChatGPT hit response length limit (reload extension for smaller Paylocity batches). ${refusal.slice(0, 160)}`

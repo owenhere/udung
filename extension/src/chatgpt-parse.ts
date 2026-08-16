@@ -879,6 +879,13 @@ export function looksLikeBatchJson(raw: string): boolean {
 export function extractGptBatchRefusalMessage(raw: string): string | null {
   const text = stripMarkdownCodeFences(raw || "").trim();
   if (!text) return null;
+  // Real apply JSON copies long question text; do not treat it as a model refusal.
+  if (/"answer"\s*:/.test(text) && (/"uniqids"\s*:/.test(text) || /"question"\s*:/.test(text))) {
+    const parsedOk = tryParseJson(text);
+    if (Array.isArray(parsedOk) || (parsedOk && typeof parsedOk === "object")) {
+      return null;
+    }
+  }
   const parsed = tryParseJson(text);
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     const err = (parsed as Record<string, unknown>).error;
@@ -1458,6 +1465,8 @@ export function formatQuestionForPrompt(q: {
   maxLength?: number;
   /** Ashby (and similar) location typeahead — answer with country only. */
   locationCountryOnly?: boolean;
+  /** Calendar / datepicker — answer with MM/DD/YYYY, not words like Immediately. */
+  datePicker?: boolean;
 }): string {
   const opts = (q.options ?? []).filter(Boolean);
   const optsStr = opts.join(", ");
@@ -1468,6 +1477,10 @@ export function formatQuestionForPrompt(q: {
   let base: string;
   if (q.locationCountryOnly) {
     base = `${q.label} [location — country name only, e.g. United States]`;
+  } else if (q.datePicker || q.type === "date") {
+    const now = new Date();
+    const today = `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}/${now.getFullYear()}`;
+    base = `${q.label} [date picker — answer with a calendar date as MM/DD/YYYY only, e.g. ${today}. Do not write Immediately, ASAP, or now; if you can start right away, use ${today}]`;
   } else if (q.type === "number") {
     base = `${q.label} [number — digits only, e.g. 5 not "5 years" or "5+"]`;
   } else if (isPhoneQuestionForPrompt(q.label) && mode !== "single" && mode !== "multi") {
@@ -1524,6 +1537,7 @@ export function buildBatchQuestionPayloadItem(q: {
   preferredAnswer?: string;
   maxLength?: number;
   locationCountryOnly?: boolean;
+  datePicker?: boolean;
 }): BatchQuestionPayloadItem {
   const id = q.inputName?.trim() || q.label.trim();
   const question = formatQuestionForPrompt({ ...q, inputName: undefined });
@@ -1554,6 +1568,7 @@ export function buildBatchQuestionsJsonPrompt(params: {
     preferredAnswer?: string;
     maxLength?: number;
     locationCountryOnly?: boolean;
+    datePicker?: boolean;
   }>;
   answerKeyField?: "label" | "inputName";
   responseFormat?: "object" | "array";

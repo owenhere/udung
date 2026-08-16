@@ -272,7 +272,7 @@ function getAshbyMeta(
 
 function isAshbyPlainTextMeta(meta?: AshbyFieldMeta): boolean {
   if (!meta) return false;
-  return ["String", "Email", "Phone", "Number", "Url", "SocialProfile"].includes(meta.type);
+  return ["String", "Email", "Phone", "Number", "Url", "SocialProfile", "Date"].includes(meta.type);
 }
 
 function findAshbyTextInput(block: HTMLElement): HTMLInputElement | null {
@@ -385,6 +385,26 @@ function isAshbyNumberInput(
   return input instanceof HTMLInputElement && (input.type || "").toLowerCase() === "number";
 }
 
+function isAshbyDatePickerBlock(block: HTMLElement, meta?: AshbyFieldMeta): boolean {
+  if (meta?.type === "Date") return true;
+  if (block.querySelector(".react-datepicker-wrapper, .react-datepicker__input-container")) {
+    return true;
+  }
+  const input = findAshbyTextInput(block);
+  if (!input) return false;
+  if ((input.type || "").toLowerCase() === "date") return true;
+  const hint = `${input.placeholder || ""} ${input.getAttribute("aria-label") || ""}`;
+  return /pick date|mm\/dd\/yyyy|select date|choose date/i.test(hint);
+}
+
+function findAshbyDatePickerInput(block: HTMLElement): HTMLInputElement | null {
+  return (
+    block.querySelector<HTMLInputElement>(
+      ".react-datepicker-wrapper input, .react-datepicker__input-container input"
+    ) ?? findAshbyTextInput(block)
+  );
+}
+
 function findAshbyCombobox(block: HTMLElement): HTMLInputElement | null {
   return block.querySelector<HTMLInputElement>(
     'input[role="combobox"][aria-autocomplete="list"]'
@@ -487,7 +507,8 @@ function ashbyInputMaxLength(
 }
 
 function isAshbyValueSelect(block: HTMLElement, meta?: AshbyFieldMeta): boolean {
-  if (meta?.type === "Location") return false;
+  if (meta?.type === "Location" || meta?.type === "Date") return false;
+  if (isAshbyDatePickerBlock(block, meta)) return false;
   if (meta?.type === "ValueSelect" || meta?.type === "MultiValueSelect") return true;
   return !!findCustomSelectControl(block);
 }
@@ -706,7 +727,8 @@ export function collectAshbyFields(): BidFormField[] {
     ) {
       seenInputs.add(textInput);
       const isLocation = meta?.type === "Location";
-      const isNumber = isAshbyNumberInput(textInput, meta);
+      const isDate = isAshbyDatePickerBlock(block, meta);
+      const isNumber = !isDate && isAshbyNumberInput(textInput, meta);
       fields.push({
         key,
         label,
@@ -716,6 +738,7 @@ export function collectAshbyFields(): BidFormField[] {
         input: textInput,
         ashbyFieldPath: fieldPath,
         ashbyLocation: isLocation,
+        datePicker: isDate || undefined,
         maxLength: ashbyInputMaxLength(textInput),
       });
       return;
@@ -760,7 +783,8 @@ export function collectAshbyFields(): BidFormField[] {
 
     if (textInput && !seenInputs.has(textInput)) {
       seenInputs.add(textInput);
-      const isNumber = isAshbyNumberInput(textInput, meta);
+      const isDate = isAshbyDatePickerBlock(block, meta);
+      const isNumber = !isDate && isAshbyNumberInput(textInput, meta);
       fields.push({
         key,
         label,
@@ -769,6 +793,7 @@ export function collectAshbyFields(): BidFormField[] {
         element: block,
         input: textInput,
         ashbyFieldPath: fieldPath,
+        datePicker: isDate || undefined,
         maxLength: ashbyInputMaxLength(textInput),
       });
     }
@@ -1453,6 +1478,171 @@ async function typeAshbyInputValue(
   await sleep(60);
 }
 
+const ASHBY_MONTH_NAMES = [
+  "january",
+  "february",
+  "march",
+  "april",
+  "may",
+  "june",
+  "july",
+  "august",
+  "september",
+  "october",
+  "november",
+  "december",
+];
+
+function padAshbyDatePart(value: number | string): string {
+  return String(value).padStart(2, "0");
+}
+
+function ashbyTodayDateParts(): { month: number; day: number; year: number } {
+  const now = new Date();
+  return { month: now.getMonth() + 1, day: now.getDate(), year: now.getFullYear() };
+}
+
+function formatAshbyDateMmDdYyyy(parts = ashbyTodayDateParts()): string {
+  return `${padAshbyDatePart(parts.month)}/${padAshbyDatePart(parts.day)}/${parts.year}`;
+}
+
+function formatAshbyDateIso(parts = ashbyTodayDateParts()): string {
+  return `${parts.year}-${padAshbyDatePart(parts.month)}-${padAshbyDatePart(parts.day)}`;
+}
+
+function looksLikeAshbyDateValue(value: string): boolean {
+  const v = (value || "").trim();
+  return /^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$/.test(v) || /^\d{4}-\d{1,2}-\d{1,2}$/.test(v);
+}
+
+function parseAshbyDateParts(value: string): { month: number; day: number; year: number } | null {
+  const raw = value.trim();
+  if (!raw) return ashbyTodayDateParts();
+  if (
+    /^(immediately|asap|now|today|earliest|available now|as soon as possible)\b/i.test(raw) ||
+    /^n\/?a$/i.test(raw)
+  ) {
+    return ashbyTodayDateParts();
+  }
+
+  const iso = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (iso) return { year: Number(iso[1]), month: Number(iso[2]), day: Number(iso[3]) };
+
+  const mdy = raw.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/);
+  if (mdy) {
+    let year = Number(mdy[3]);
+    if (year < 100) year += 2000;
+    return { month: Number(mdy[1]), day: Number(mdy[2]), year };
+  }
+
+  const named = raw.match(
+    /\b([A-Za-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?(?:,)?\s+(\d{4})\b/
+  );
+  if (named) {
+    const monthIndex = ASHBY_MONTH_NAMES.findIndex(
+      (name) =>
+        name === normalizeText(named[1]) || name.startsWith(normalizeText(named[1]))
+    );
+    if (monthIndex >= 0) {
+      return { month: monthIndex + 1, day: Number(named[2]), year: Number(named[3]) };
+    }
+  }
+
+  if (!/\d/.test(raw)) return ashbyTodayDateParts();
+  return null;
+}
+
+function resolveAshbyDatePickerInput(field: BidFormField): HTMLInputElement | null {
+  const block = findAshbyFieldBlock(field) ?? field.element;
+  if (block) {
+    const live = findAshbyDatePickerInput(block);
+    if (live) return live;
+  }
+  return field.input instanceof HTMLInputElement ? field.input : null;
+}
+
+function ashbyDateDayOrdinal(day: number): string {
+  const v = day % 100;
+  if (v >= 11 && v <= 13) return `${day}th`;
+  if (v % 10 === 1) return `${day}st`;
+  if (v % 10 === 2) return `${day}nd`;
+  if (v % 10 === 3) return `${day}rd`;
+  return `${day}th`;
+}
+
+function clickAshbyDatepickerDay(parts: { month: number; day: number; year: number }): boolean {
+  const picker = document.querySelector(".react-datepicker");
+  if (!(picker instanceof HTMLElement)) return false;
+  const monthName = new Date(parts.year, parts.month - 1, 1).toLocaleString("en-US", {
+    month: "long",
+  });
+  const ordinal = ashbyDateDayOrdinal(parts.day);
+  const days = Array.from(
+    picker.querySelectorAll<HTMLElement>(
+      ".react-datepicker__day:not(.react-datepicker__day--outside-month)"
+    )
+  );
+  for (const el of days) {
+    const label = el.getAttribute("aria-label") || "";
+    const text = (el.textContent || "").trim();
+    if (text !== String(parts.day)) continue;
+    if (
+      new RegExp(monthName, "i").test(label) &&
+      label.includes(String(parts.year)) &&
+      (label.includes(ordinal) || new RegExp(`\\b${parts.day}\\b`).test(label))
+    ) {
+      el.click();
+      return true;
+    }
+  }
+  const today = picker.querySelector<HTMLElement>(".react-datepicker__day--today");
+  const now = ashbyTodayDateParts();
+  if (today && parts.day === now.day && parts.month === now.month && parts.year === now.year) {
+    today.click();
+    return true;
+  }
+  return false;
+}
+
+async function fillAshbyDatePicker(field: BidFormField, answer: string): Promise<boolean> {
+  const input = resolveAshbyDatePickerInput(field);
+  if (!input) return false;
+  const parts = parseAshbyDateParts(answer) ?? ashbyTodayDateParts();
+  const nativeType = (input.type || "text").toLowerCase();
+  if (nativeType === "date") {
+    setReactInputValue(input, formatAshbyDateIso(parts));
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    input.blur();
+    await sleep(80);
+    return looksLikeAshbyDateValue(input.value);
+  }
+
+  input.scrollIntoView({ block: "center", behavior: "instant" });
+  input.click();
+  await sleep(220);
+  if (clickAshbyDatepickerDay(parts)) {
+    await sleep(140);
+    if (looksLikeAshbyDateValue(input.value)) return true;
+  }
+
+  await typeAshbyInputValue(input, formatAshbyDateMmDdYyyy(parts));
+  input.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+  );
+  input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+  input.blur();
+  await sleep(100);
+  if (looksLikeAshbyDateValue(input.value)) return true;
+
+  input.click();
+  await sleep(220);
+  clickAshbyDatepickerDay(parts);
+  await sleep(140);
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  return looksLikeAshbyDateValue(input.value);
+}
+
 async function settleAfterAshbyField(block?: HTMLElement | null): Promise<void> {
   block?.scrollIntoView({ block: "nearest", behavior: "instant" });
   await sleep(ASHBY_FIELD_SETTLE_MS);
@@ -1833,31 +2023,62 @@ function ashbyChoiceNeedsFill(field: BidFormField, answer: string): boolean {
   return !isAshbyFieldFilled(field);
 }
 
-function setAshbyCheckboxFromAnswer(input: HTMLInputElement, answer: string, options?: string[]): boolean {
+function isAshbyAcknowledgmentField(field: BidFormField): boolean {
+  if (field.type !== "checkbox") return false;
+  if ((field.groupInputs?.length ?? 0) > 1) return false;
+  if ((field.options?.length ?? 0) > 1) return false;
+  const blob = `${field.label} ${(field.options || []).join(" ")}`;
+  return /hereby certify|confirm i have read|i have read the above|i confirm|i agree|i acknowledge|certify that|terms and conditions|privacy policy|to the best of my knowledge/i.test(
+    blob
+  );
+}
+
+function isAshbyDeclineCheckboxAnswer(answer: string): boolean {
+  return /^(no|false|decline|disagree|do not agree|don't agree)\b/i.test(answer.trim());
+}
+
+async function setAshbyCheckboxFromAnswer(
+  input: HTMLInputElement,
+  answer: string,
+  options?: string[]
+): Promise<boolean> {
   const target = normalizeText(answer);
   if (!target) return false;
   if (options?.length) {
     const match = options.find(
-      (opt) => normalizeText(opt) === target || normalizeText(opt).includes(target) || target.includes(normalizeText(opt))
+      (opt) =>
+        normalizeText(opt) === target ||
+        normalizeText(opt).includes(target) ||
+        target.includes(normalizeText(opt))
     );
     if (match) {
-      const wantYes = /yes|true|agree|accept|acknowledge|authorized|eligible|male|female|select/i.test(match);
-      if (wantYes && !input.checked) input.click();
-      else if (!wantYes && input.checked) input.click();
-      return true;
+      // Matching a listed option means check that box (e.g. "I confirm I have read the above.").
+      return clickAshbyCheckbox(input);
     }
   }
-  const wantChecked = /yes|true|agree|accept|acknowledge|authorized|eligible|checked|select/i.test(target);
-  const wantUnchecked = /no|false|decline|uncheck|deselect|not/i.test(target);
-  if (wantChecked && !input.checked) {
-    input.click();
-    return true;
-  }
-  if (wantUnchecked && input.checked) {
-    input.click();
-    return true;
+  const wantChecked =
+    /yes|true|agree|accept|acknowledge|authorized|eligible|checked|select|confirm|certify|read the above/i.test(
+      target
+    );
+  const wantUnchecked = /^(no|false|decline|uncheck|deselect)\b/i.test(target);
+  if (wantChecked) return clickAshbyCheckbox(input);
+  if (wantUnchecked && isAshbyCheckboxSelected(input)) {
+    await clickAshbyCheckbox(input, { force: true });
+    return !isAshbyCheckboxSelected(input);
   }
   return false;
+}
+
+async function fillAshbySingleCheckbox(field: BidFormField, answer: string): Promise<boolean> {
+  const checkboxes = resolveAshbyCheckboxGroupInputs(field);
+  const input = checkboxes[0] ?? (field.input instanceof HTMLInputElement ? field.input : null);
+  if (!input) return false;
+  if (isAshbyCheckboxSelected(input)) return true;
+  if (isAshbyAcknowledgmentField(field) && !isAshbyDeclineCheckboxAnswer(answer)) {
+    return clickAshbyCheckbox(input);
+  }
+  if (!answer) return false;
+  return setAshbyCheckboxFromAnswer(input, answer, field.options);
 }
 
 function isAshbyYesNoChoiceField(field: BidFormField): boolean {
@@ -1904,6 +2125,10 @@ function isAshbyFieldFilledLive(field: BidFormField): boolean {
     if (field.customSelect || field.type === "select") {
       if (isAshbyValueSelectFilled(block)) return true;
     }
+    if (field.datePicker) {
+      const dateInput = findAshbyDatePickerInput(block);
+      if (dateInput && looksLikeAshbyDateValue(dateInput.value)) return true;
+    }
   }
   return isAshbyFieldFilled(field);
 }
@@ -1932,6 +2157,10 @@ function isAshbyFieldFilled(field: BidFormField): boolean {
     const block = findAshbyFieldBlock(field);
     const control = block ? findAshbyCombobox(block) : null;
     if (control instanceof HTMLInputElement) return !!control.value?.trim();
+  }
+  if (field.datePicker) {
+    const input = resolveAshbyDatePickerInput(field);
+    return looksLikeAshbyDateValue(input?.value || "");
   }
   if (field.type === "select" && field.input instanceof HTMLSelectElement) {
     const sel = (resolveAshbyControl(field) as HTMLSelectElement | null) ?? field.input;
@@ -2027,8 +2256,14 @@ async function retryAshbyAnswerFields(
       continue;
     }
 
-    if (!value) continue;
-    if (!ashbyChoiceNeedsFill(field, value)) continue;
+    if (
+      !value &&
+      !(field.type === "checkbox" && isAshbyAcknowledgmentField(field)) &&
+      !field.datePicker
+    ) {
+      continue;
+    }
+    if (!ashbyChoiceNeedsFill(field, value || "yes")) continue;
 
     if (field.type === "radio" && isAshbyYesNoChoiceField(field) && block) {
       if (setAshbyBooleanFromAnswer(block, value)) filledCount++;
@@ -2053,9 +2288,14 @@ async function retryAshbyAnswerFields(
       const checkboxes = resolveAshbyCheckboxGroupInputs(field);
       if (checkboxes.length > 1) {
         if (await setAshbyCheckboxGroupFromAnswer(checkboxes, value, clickOpts)) filledCount++;
-      } else if (setAshbyCheckboxFromAnswer(field.input, value, field.options)) {
+      } else if (await fillAshbySingleCheckbox(field, value)) {
         filledCount++;
       }
+      await settleAfterAshbyField(block);
+      continue;
+    }
+    if (field.datePicker) {
+      if (await fillAshbyDatePicker(field, value || "today")) filledCount++;
       await settleAfterAshbyField(block);
       continue;
     }
@@ -2277,7 +2517,7 @@ export async function fillAshbyBidForm(params: {
         else if (field.required || fromAnswers) {
           pushAshbyUnanswered(unanswered, field, unansweredKeys);
         }
-      } else if (fromAnswers && setAshbyCheckboxFromAnswer(field.input, fromAnswers, field.options)) {
+      } else if (await fillAshbySingleCheckbox(field, fromAnswers)) {
         filledCount++;
       } else if (field.required || fromAnswers) {
         pushAshbyUnanswered(unanswered, field, unansweredKeys);
@@ -2321,6 +2561,13 @@ export async function fillAshbyBidForm(params: {
         field.input = control;
       }
       if (isAshbyFieldFilled(field)) filledCount++;
+      else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
+      await settleAfterAshbyField(fieldBlock);
+      continue;
+    }
+
+    if (field.datePicker) {
+      if (await fillAshbyDatePicker(field, value || "today")) filledCount++;
       else if (field.required || fromAnswers) pushAshbyUnanswered(unanswered, field, unansweredKeys);
       await settleAfterAshbyField(fieldBlock);
       continue;

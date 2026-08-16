@@ -1,8 +1,73 @@
 (() => {
+  function turnIdContainerValue(el) {
+    if (!el || typeof el.closest !== "function") return "";
+    try {
+      const host = el.closest("[data-turn-id-container]");
+      return (host && host.getAttribute("data-turn-id-container")) || "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function isAssistantTurnIdContainer(el) {
+    return /request-WEB/i.test(turnIdContainerValue(el));
+  }
+
+  function isUserTurnIdContainer(el) {
+    const value = turnIdContainerValue(el);
+    return Boolean(value) && !/request-WEB/i.test(value);
+  }
+
+  function isUserOrComposerNode(el) {
+    if (!el || typeof el.closest !== "function") return false;
+    if (isAssistantTurnIdContainer(el)) return false;
+    if (isUserTurnIdContainer(el)) return true;
+    try {
+      return Boolean(
+        el.closest('form[data-type="unified-composer"]') ||
+          el.closest("#prompt-textarea") ||
+          el.closest('[data-message-author-role="user"]') ||
+          el.closest('section[data-turn="user"]') ||
+          el.closest('[data-testid^="conversation-turn-"][data-turn="user"]')
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function looksLikePrompt(text) {
+    const t = String(text || "");
+    if (hasRealQaAnswers(t)) return false;
+    let hits = 0;
+    if (/You are helping complete a job application/i.test(t)) hits += 1;
+    if (/You must answer ALL \d+ questions/i.test(t)) hits += 1;
+    if (/Candidate answer conditions/i.test(t)) hits += 1;
+    if (/CORRECT — array of/i.test(t)) hits += 1;
+    if (/Questions \(\d+ total/i.test(t)) hits += 1;
+    if (/<answer for question/i.test(t)) hits += 1;
+    if (/Respond with ONLY valid JSON/i.test(t) && /Do not include any text outside/i.test(t)) hits += 1;
+    return hits >= 2 || /^\s*You are helping complete a job application/i.test(t);
+  }
+
+  function hasRealQaAnswers(text) {
+    const t = String(text || "");
+    const matches = t.match(/"answer"\s*:\s*"(?:\\.|[^"\\])*"/g) || [];
+    let real = 0;
+    for (let i = 0; i < matches.length; i++) {
+      const val = matches[i].replace(/^"answer"\s*:\s*"/, "").replace(/"$/, "").trim();
+      if (!val || /^<answer for question/i.test(val) || /^\\<answer for question/i.test(val)) continue;
+      real += 1;
+    }
+    return real > 0;
+  }
+
   function scoreDoc(text) {
     const t = String(text || "");
-    let score = t.length;
-    if (t.includes('"answer"') || t.includes('"answers"') || t.includes('"uniqids"')) score += 50000;
+    let score = Math.min(t.length, 25000);
+    if (looksLikePrompt(t)) score -= 500000;
+    if (hasRealQaAnswers(t)) score += 80000;
+    if (t.includes('"answer"') || t.includes('"answers"')) score += 20000;
+    if (t.includes('"uniqids"') && !hasRealQaAnswers(t)) score -= 150000;
     if (t.includes('"original"') && t.includes('"updated"')) score += 50000;
     if (t.includes('"exp_add"') || t.includes('"skills_add"')) score += 25000;
     if (t.includes('"exp"') || t.includes('"experience"')) score += 10000;
@@ -11,11 +76,49 @@
   }
 
   function lastAssistantRoot() {
-    const turns = document.querySelectorAll('[data-message-author-role="assistant"]');
-    for (let i = turns.length - 1; i >= 0; i--) {
-      if (turns[i].querySelector(".cm-editor, .cm-content, pre[data-end]")) return turns[i];
+    const selectors = [
+      '[data-turn-id-container*="request-WEB"]',
+      'section[data-turn="assistant"]',
+      'article[data-turn="assistant"]',
+      '[data-testid^="conversation-turn-"][data-turn="assistant"]',
+      '[data-message-author-role="assistant"]',
+    ];
+    const seen = new Set();
+    const turns = [];
+    const byTurnId = document.querySelectorAll("[data-turn-id-container]");
+    for (let i = 0; i < byTurnId.length; i++) {
+      const el = byTurnId[i];
+      if (!/request-WEB/i.test(el.getAttribute("data-turn-id-container") || "")) continue;
+      if (seen.has(el) || isUserOrComposerNode(el)) continue;
+      seen.add(el);
+      turns.push(el);
     }
-    return turns[turns.length - 1] || document.body;
+    for (let s = 0; s < selectors.length && !turns.length; s++) {
+      const nodes = document.querySelectorAll(selectors[s]);
+      for (let i = 0; i < nodes.length; i++) {
+        const el = nodes[i];
+        if (seen.has(el) || isUserOrComposerNode(el)) continue;
+        seen.add(el);
+        turns.push(el);
+      }
+    }
+    if (!turns.length) {
+      const nodes = document.querySelectorAll(
+        'article, [data-testid*="conversation-turn"], .agent-turn, [class*="markdown"]'
+      );
+      for (let i = 0; i < nodes.length; i++) {
+        const el = nodes[i];
+        if (isUserOrComposerNode(el) || isUserTurnIdContainer(el)) continue;
+        const head = String(el.textContent || "").slice(0, 240);
+        if (/You are helping complete a job application/i.test(head)) continue;
+        if (el.querySelector(".markdown, .cm-editor, pre, code")) turns.push(el);
+      }
+    }
+    if (!turns.length) return null;
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (turns[i].querySelector(".cm-editor, .cm-content, pre[data-end], pre, code")) return turns[i];
+    }
+    return turns[turns.length - 1];
   }
 
   function docToString(doc) {
@@ -107,6 +210,7 @@
     while (stack.length) {
       const el = stack.pop();
       if (!el) continue;
+      if (el !== root && el.nodeType === 1 && isUserOrComposerNode(el)) continue;
       add(cmDocFromNode(el));
       const children = el.children;
       if (children) {
@@ -141,7 +245,8 @@
   function considerString(text, best) {
     const t = String(text || "").trim();
     if (t.length < 40) return;
-    if (t.indexOf("{") < 0) return;
+    if (t.indexOf("{") < 0 && t.indexOf("[") < 0) return;
+    if (looksLikePrompt(t)) return;
     const score = scoreDoc(t);
     if (score > best.score) {
       best.score = score;
@@ -215,6 +320,7 @@
     while (stack.length) {
       const el = stack.pop();
       if (!el) continue;
+      if (el !== root && el.nodeType === 1 && isUserOrComposerNode(el)) continue;
       visitFiberTree(getFiber(el), best, seenFibers, seenValues);
       const children = el.children;
       if (children) {
@@ -226,13 +332,10 @@
 
   function readFullAssistantJson() {
     const root = lastAssistantRoot();
+    if (!root) return "";
     const fromCm = collectCodeMirrorDoc(root);
-    if (fromCm && scoreDoc(fromCm) > 1000) {
-      const fromReact = collectReactMessage(root);
-      return scoreDoc(fromReact) > scoreDoc(fromCm) ? fromReact : fromCm;
-    }
     const fromReact = collectReactMessage(root);
-    const candidates = [fromCm, fromReact].filter(Boolean);
+    const candidates = [fromCm, fromReact].filter((t) => t && !looksLikePrompt(t));
     candidates.sort((a, b) => scoreDoc(b) - scoreDoc(a));
     return candidates[0] || "";
   }
@@ -252,7 +355,8 @@
         data.type === "HEREX_READ_CODEMIRROR" ||
         data.type === "HEREX_SCROLL_AND_READ_CODEMIRROR"
       ) {
-        const text = readFullAssistantJson();
+        const fn = window.__herexReadCodeMirror;
+        const text = typeof fn === "function" ? fn() : "";
         window.postMessage({ type: "HEREX_CODEMIRROR_TEXT", text, requestId: data.requestId }, "*");
       }
     });

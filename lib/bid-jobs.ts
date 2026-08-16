@@ -503,7 +503,13 @@ export async function listFailedBidJobs(options?: {
   runFolder?: string | null;
 }): Promise<{ jobs: FailedBidJobRef[]; runFolders: string[] }> {
   const preferred = options?.runFolder?.trim();
-  const runFolders = preferred ? [preferred] : await listRunFolders();
+  let runFolders: string[];
+  if (preferred) {
+    const resolved = await resolveRunFolder(preferred);
+    runFolders = resolved ? [resolved] : [preferred];
+  } else {
+    runFolders = await listRunFolders();
+  }
   const jobs: FailedBidJobRef[] = [];
   for (const folder of runFolders) {
     jobs.push(...(await listFailedBidJobsInFolder(folder)));

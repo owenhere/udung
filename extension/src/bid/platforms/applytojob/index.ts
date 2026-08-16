@@ -129,14 +129,21 @@ function collectAddressField(group: HTMLElement): BidFormField | null {
   };
 }
 
-/** Multi-select questionnaire: checkbox options + hidden answer field (JazzHR / ApplyToJob). */
+function questionnaireCheckboxOptionLabel(group: HTMLElement, cb: HTMLInputElement): string {
+  const lab = group.querySelector(`label[for="${CSS.escape(cb.id)}"]`);
+  const fromLabel = cleanFieldLabel(lab?.textContent || "");
+  const fromValue = (cb.value || "").trim();
+  return fromLabel || fromValue;
+}
+
+/** Questionnaire checkboxes + hidden answer field (JazzHR / ApplyToJob), including single Yes acknowledgments. */
 function collectQuestionnaireCheckboxField(group: HTMLElement): BidFormField | null {
   const checkboxes = Array.from(
     group.querySelectorAll<HTMLInputElement>(
       "input.resumator-questionnaire-checkbox[type='checkbox'], label.checkbox input[type='checkbox']"
     )
   ).filter((cb) => isVisible(cb) || isVisible(cb.closest("label") || cb));
-  if (checkboxes.length < 2) return null;
+  if (checkboxes.length === 0) return null;
 
   const hidden =
     group.querySelector<HTMLInputElement>(
@@ -149,18 +156,13 @@ function collectQuestionnaireCheckboxField(group: HTMLElement): BidFormField | n
   const key = fieldKeyFromInput(
     hidden ||
       ({
-        id: controlLabel?.id || "",
+        id: controlLabel?.id || checkboxes[0]?.id || "",
         name: checkboxes[0]?.name?.replace(/-\d+$/, "") || "",
       } as HTMLInputElement)
   );
   // Prefer visible label text (e.g. "None") over raw value (e.g. "N/A") for GPT.
   const options = checkboxes
-    .map((cb) => {
-      const lab = group.querySelector(`label[for="${CSS.escape(cb.id)}"]`);
-      const fromLabel = cleanFieldLabel(lab?.textContent || "");
-      const fromValue = (cb.value || "").trim();
-      return fromLabel || fromValue;
-    })
+    .map((cb) => questionnaireCheckboxOptionLabel(group, cb))
     .filter(Boolean);
 
   return {
@@ -170,9 +172,9 @@ function collectQuestionnaireCheckboxField(group: HTMLElement): BidFormField | n
     required: isFieldRequired(group, label, hidden || checkboxes[0]),
     element: group,
     input: hidden || checkboxes[0]!,
-    options,
+    options: options.length ? options : checkboxes.length === 1 ? ["Yes"] : options,
     groupInputs: checkboxes,
-    choiceMode: "multi",
+    choiceMode: checkboxes.length > 1 ? "multi" : "single",
     inputName: hidden?.name || checkboxes[0]?.name,
   };
 }
@@ -243,6 +245,56 @@ function parseMultiSelectTargets(answer: string): string[] {
   return parts.length ? parts : [cleaned];
 }
 
+function isApplytojobAcknowledgmentCheckbox(field: BidFormField): boolean {
+  if (field.type !== "checkbox") return false;
+  if ((field.groupInputs?.length ?? 0) > 1) return false;
+  if ((field.options?.length ?? 0) > 1) return false;
+  const blob = `${field.label} ${(field.options || []).join(" ")}`;
+  return /hereby|acknowledge|consent|confirm|agree|privacy|terms|i have read|certify/i.test(blob);
+}
+
+function isApplytojobDeclineCheckboxAnswer(answer: string): boolean {
+  return /^(no|false|decline|disagree|do not agree|don't agree)\b/i.test(answer.trim());
+}
+
+function isApplytojobAffirmativeCheckboxAnswer(answer: string): boolean {
+  return /yes|true|agree|accept|acknowledge|consent|confirm|certify|checked/i.test(answer);
+}
+
+async function setApplytojobCheckboxState(
+  cb: HTMLInputElement,
+  shouldCheck: boolean
+): Promise<boolean> {
+  if (cb.checked === shouldCheck) return shouldCheck;
+  const label = cb.closest("label") || document.querySelector(`label[for="${CSS.escape(cb.id)}"]`);
+  clickElement((label instanceof HTMLElement ? label : cb) as HTMLElement);
+  await sleep(40);
+  if (cb.checked !== shouldCheck) {
+    cb.checked = shouldCheck;
+    cb.dispatchEvent(new Event("input", { bubbles: true }));
+    cb.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  return cb.checked === shouldCheck;
+}
+
+function syncApplytojobCheckboxHidden(
+  field: BidFormField,
+  checkboxes: HTMLInputElement[]
+): void {
+  const hidden =
+    field.input instanceof HTMLInputElement && field.input.type === "hidden"
+      ? field.input
+      : field.element?.querySelector<HTMLInputElement>(
+          "input.resumator-questionnaire-checkbox-answer[type='hidden']"
+        );
+  if (!hidden) return;
+  const selected = checkboxes
+    .filter((cb) => cb.checked)
+    .map((cb) => (cb.value || "").trim())
+    .filter(Boolean);
+  setInputValue(hidden, selected.join(","));
+}
+
 async function fillQuestionnaireCheckboxes(
   field: BidFormField,
   answer: string
@@ -255,6 +307,28 @@ async function fillQuestionnaireCheckboxes(
       ) || []
     );
   if (checkboxes.length === 0) return false;
+
+  if (checkboxes.length === 1) {
+    const cb = checkboxes[0]!;
+    if (isApplytojobDeclineCheckboxAnswer(answer)) {
+      await setApplytojobCheckboxState(cb, false);
+      syncApplytojobCheckboxHidden(field, checkboxes);
+      return !cb.checked;
+    }
+    const shouldCheck =
+      isApplytojobAcknowledgmentCheckbox(field) ||
+      isApplytojobAffirmativeCheckboxAnswer(answer) ||
+      checkboxOptionMatches(
+        (cb.value || "").trim(),
+        questionnaireCheckboxOptionLabel(field.element, cb),
+        answer
+      ) ||
+      (!answer.trim() && field.required === true);
+    if (!shouldCheck) return false;
+    const ok = await setApplytojobCheckboxState(cb, true);
+    syncApplytojobCheckboxHidden(field, checkboxes);
+    return ok;
+  }
 
   const targets = parseMultiSelectTargets(answer);
   if (targets.length === 0) return false;
@@ -285,20 +359,7 @@ async function fillQuestionnaireCheckboxes(
     if (cb.checked) checked++;
   }
 
-  const hidden =
-    field.input instanceof HTMLInputElement && field.input.type === "hidden"
-      ? field.input
-      : field.element?.querySelector<HTMLInputElement>(
-          "input.resumator-questionnaire-checkbox-answer[type='hidden']"
-        );
-  if (hidden) {
-    const selected = checkboxes
-      .filter((cb) => cb.checked)
-      .map((cb) => (cb.value || "").trim())
-      .filter(Boolean);
-    setInputValue(hidden, selected.join(","));
-  }
-
+  syncApplytojobCheckboxHidden(field, checkboxes);
   return checked > 0;
 }
 
@@ -580,7 +641,7 @@ export function collectApplytojobFormFields(): BidFormField[] {
       continue;
     }
 
-    // Multi-select / radio questionnaire groups (must run before per-checkbox text fields).
+    // Multi-select / radio / single Yes questionnaire groups (must run before per-input fields).
     const checkboxField = collectQuestionnaireCheckboxField(group);
     if (checkboxField && !seen.has(checkboxField.key)) {
       seen.add(checkboxField.key);
@@ -608,7 +669,35 @@ export function collectApplytojobFormFields(): BidFormField[] {
     }
   }
 
+  const resumeField = collectResumeFileField(root);
+  if (resumeField && !seen.has(resumeField.key)) {
+    fields.push(resumeField);
+  }
+
   return fields;
+}
+
+function collectResumeFileField(root: HTMLElement): BidFormField | null {
+  const input = root.querySelector<HTMLInputElement>("#resumator-resume-value, input[name='resumator-resume-value'][type='file']");
+  if (!input) return null;
+  const group =
+    (input.closest("#resumator-resume") as HTMLElement | null) ||
+    (input.closest(".form-group") as HTMLElement | null) ||
+    root;
+  const label =
+    cleanFieldLabel(
+      group.querySelector<HTMLElement>("#resumator-resume-label, label.control-label")?.textContent ||
+        "Resume"
+    ) || "Resume";
+  return {
+    key: "applytojob-resume",
+    label,
+    type: "file",
+    required: true,
+    element: group,
+    input,
+    inputName: input.name || "resumator-resume-value",
+  };
 }
 
 export async function collectApplytojobFormFieldsAsync(): Promise<BidFormField[]> {
@@ -627,15 +716,88 @@ export function applytojobShouldSendToGpt(field: { type: string }): boolean {
   return field.type !== "file";
 }
 
-async function ensureResumeUploadVisible(): Promise<void> {
-  const wrapper = document.getElementById("resumator-resume-upload-wrapper");
-  if (wrapper && !wrapper.classList.contains("none") && isVisible(wrapper)) return;
+function isApplytojobResumeFilled(): boolean {
+  const input = document.querySelector<HTMLInputElement>(
+    "#resumator-resume-value, input[name='resumator-resume-value'][type='file']"
+  );
+  if (input?.files && input.files.length > 0) return true;
+  const uploaded = document.querySelector<HTMLInputElement>("#uploaded-file");
+  if (uploaded?.value?.trim()) return true;
+  const received = document.getElementById("resumator-two-stage-resume-toggle");
+  if (received && !received.classList.contains("none") && isVisible(received)) return true;
+  const paste = document.querySelector<HTMLTextAreaElement>("#resumator-resumetext-value");
+  const pasteWrap = document.getElementById("resumator-resume-paste-wrapper");
+  if (paste?.value?.trim() && pasteWrap && !pasteWrap.classList.contains("none")) return true;
+  return false;
+}
 
+function isApplytojobResumeRequired(): boolean {
+  const w = window as Window & { resumeRequired?: boolean };
+  if (w.resumeRequired === true) return true;
+  const label = document.querySelector("#resumator-resume-label, #resumator-resume .asterisk");
+  if (label?.closest("#resumator-resume")?.querySelector(".asterisk")) return true;
+  return !!document.getElementById("resumator-resume-value");
+}
+
+async function ensureResumeUploadVisible(): Promise<void> {
+  const switchUpload = document.getElementById("resumator-resume-switch-upload");
+  const pasteWrap = document.getElementById("resumator-resume-paste-wrapper");
+  if (switchUpload && pasteWrap && !pasteWrap.classList.contains("none")) {
+    clickElement(switchUpload);
+    await sleep(400);
+  }
+
+  const options = document.getElementById("resumator-resume-options");
   const chooseUpload = document.getElementById("resumator-choose-upload");
-  if (chooseUpload) {
+  if (chooseUpload && options && !options.classList.contains("none")) {
+    clickElement(chooseUpload);
+    await sleep(500);
+  } else if (chooseUpload && !document.getElementById("resumator-resume-value")) {
     clickElement(chooseUpload);
     await sleep(500);
   }
+
+  const wrapper = document.getElementById("resumator-resume-upload-wrapper");
+  if (wrapper?.classList.contains("none")) {
+    wrapper.classList.remove("none");
+  }
+}
+
+function assignFileToInput(input: HTMLInputElement, file: File): boolean {
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  input.files = dt.files;
+  input.dispatchEvent(
+    new InputEvent("input", { bubbles: true, cancelable: true, composed: true })
+  );
+  input.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }));
+  input.dispatchEvent(new Event("blur", { bubbles: true }));
+  return (input.files?.length ?? 0) > 0;
+}
+
+async function uploadResume(pdfBytes: ArrayBuffer): Promise<boolean> {
+  await ensureResumeUploadVisible();
+  const input = document.querySelector<HTMLInputElement>(
+    "#resumator-resume-value, input[name='resumator-resume-value'][type='file']"
+  );
+  if (!input) return false;
+  if (input.files && input.files.length > 0) return true;
+
+  input.scrollIntoView({ block: "center", behavior: "instant" });
+  input.focus({ preventScroll: true });
+  const file = new File([pdfBytes], "resume.pdf", { type: "application/pdf" });
+  if (!assignFileToInput(input, file)) return false;
+  await sleep(400);
+  const live = document.querySelector<HTMLInputElement>(
+    "#resumator-resume-value, input[name='resumator-resume-value'][type='file']"
+  );
+  return !!(live?.files && live.files.length > 0);
+}
+
+async function ensureApplytojobResumeUploaded(pdfBytes?: ArrayBuffer | null): Promise<boolean> {
+  if (isApplytojobResumeFilled()) return true;
+  if (!pdfBytes || pdfBytes.byteLength === 0) return false;
+  return uploadResume(pdfBytes);
 }
 
 /** Scroll to the Resumator form on the job page. */
@@ -671,20 +833,6 @@ export async function prepareApplytojobApplyPage(): Promise<{
     steps: applyLink ? 1 : 0,
     error: "Could not find ApplyToJob application form on this page.",
   };
-}
-
-async function uploadResume(pdfBytes: ArrayBuffer): Promise<boolean> {
-  await ensureResumeUploadVisible();
-  const input = document.querySelector<HTMLInputElement>("#resumator-resume-value");
-  if (!input) return false;
-  const file = new File([pdfBytes], "resume.pdf", { type: "application/pdf" });
-  const dt = new DataTransfer();
-  dt.items.add(file);
-  input.files = dt.files;
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  input.dispatchEvent(new Event("change", { bubbles: true }));
-  await sleep(300);
-  return !!input.files?.length;
 }
 
 function answerForField(field: BidFormField, answers: Record<string, string>): string {
@@ -739,9 +887,13 @@ async function fillField(
     return uploadResume(pdfBytes);
   }
 
-  if (!value.trim()) return false;
+  if (!value.trim()) {
+    if (!(field.type === "checkbox" && isApplytojobAcknowledgmentCheckbox(field))) {
+      return false;
+    }
+  }
 
-  if (field.type === "checkbox" && (field.groupInputs?.length || field.choiceMode === "multi")) {
+  if (field.type === "checkbox" && (field.groupInputs?.length || field.choiceMode === "multi" || field.choiceMode === "single")) {
     return fillQuestionnaireCheckboxes(field, value);
   }
 
@@ -1058,11 +1210,13 @@ export async function fillApplytojobBidForm(params: {
   const shouldFillProfile = fillMode === "all" || fillMode === "profile";
   const shouldFillAnswers = fillMode === "all" || fillMode === "answers";
 
+  if (pdfBytes && (shouldFillProfile || shouldFillAnswers)) {
+    if (await ensureApplytojobResumeUploaded(pdfBytes)) filledCount++;
+  }
+
   for (const field of fields) {
     if (field.type === "file") {
-      if (shouldFillProfile && pdfBytes) {
-        if (await fillField(field, "resume.pdf", pdfBytes)) filledCount++;
-      }
+      if (pdfBytes && (await ensureApplytojobResumeUploaded(pdfBytes))) filledCount++;
       continue;
     }
 
@@ -1087,7 +1241,7 @@ export async function fillApplytojobBidForm(params: {
     if (!shouldFillAnswers) continue;
 
     const value = answerForField(field, answers);
-    if (!value.trim()) {
+    if (!value.trim() && !(isApplytojobAcknowledgmentCheckbox(field) && field.required)) {
       if (field.required && !unansweredSeen.has(field.key)) {
         unansweredSeen.add(field.key);
         unanswered.push({ label: field.label, key: field.key, suggestedCategory: "other" });
@@ -1095,7 +1249,20 @@ export async function fillApplytojobBidForm(params: {
       continue;
     }
 
-    if (await fillField(field, value)) filledCount++;
+    if (await fillField(field, value || field.options?.[0] || "Yes")) filledCount++;
+  }
+
+  if (pdfBytes && (await ensureApplytojobResumeUploaded(pdfBytes))) filledCount++;
+
+  if (isApplytojobResumeRequired() && !isApplytojobResumeFilled()) {
+    if (!unansweredSeen.has("applytojob-resume")) {
+      unansweredSeen.add("applytojob-resume");
+      unanswered.push({
+        label: "Resume",
+        key: "applytojob-resume",
+        suggestedCategory: "other",
+      });
+    }
   }
 
   if (fillMode === "profile") {
@@ -1108,7 +1275,9 @@ export async function fillApplytojobBidForm(params: {
     };
   }
 
-  const submitResult = await submitApplytojobApplication(autoSubmit);
+  const submitResult = await submitApplytojobApplication(
+    autoSubmit === true && !unanswered.some((u) => u.key === "applytojob-resume")
+  );
 
   return {
     ok: true,

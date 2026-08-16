@@ -66,10 +66,13 @@ export function parseBidJobLimit(value: string | number | undefined, fallback = 
 export async function fetchBidJobs(options?: {
   runFolder?: string;
   limit?: number;
+  skipSubmitted?: boolean;
 }): Promise<{
   runFolder: string | null;
   jobs: BidJob[];
   remaining: number;
+  failedCount: number;
+  failedSamples: string[];
   folders?: string[];
   runFolderFallback?: boolean;
   requestedRunFolder?: string | null;
@@ -77,12 +80,15 @@ export async function fetchBidJobs(options?: {
   const params = new URLSearchParams();
   if (options?.runFolder) params.set("runFolder", options.runFolder);
   params.set("limit", String(parseBidJobLimit(options?.limit, 5)));
+  if (options?.skipSubmitted === false) params.set("skipSubmitted", "false");
   const res = await fetchWithAuth(`/api/extension/bid-jobs?${params.toString()}`);
   const data = await readApiJson<{
     success?: boolean;
     runFolder?: string | null;
     jobs?: BidJob[];
     remaining?: number;
+    failedCount?: number;
+    failedSamples?: string[];
     folders?: string[];
     runFolderFallback?: boolean;
     requestedRunFolder?: string | null;
@@ -91,10 +97,25 @@ export async function fetchBidJobs(options?: {
   if (!res.ok || !data.success) {
     throw new Error(data.error || "Failed to load bid jobs");
   }
+  const jobs = data.jobs ?? [];
+  const failedJobs = jobs.filter((job) => job.bidStatus === "failed");
+  const folderLabel = data.runFolder || options?.runFolder || "queue";
+  const samplesFromJobs = failedJobs.slice(0, 8).map((job) => {
+    const err = job.bidError ? ` — ${job.bidError.slice(0, 80)}` : "";
+    return `${job.company} [${folderLabel}]${err}`;
+  });
   return {
     runFolder: data.runFolder ?? null,
-    jobs: data.jobs ?? [],
+    jobs,
     remaining: data.remaining ?? 0,
+    failedCount:
+      typeof data.failedCount === "number" && data.failedCount > 0
+        ? data.failedCount
+        : failedJobs.length,
+    failedSamples:
+      Array.isArray(data.failedSamples) && data.failedSamples.length > 0
+        ? data.failedSamples
+        : samplesFromJobs,
     folders: data.folders,
     runFolderFallback: data.runFolderFallback,
     requestedRunFolder: data.requestedRunFolder,

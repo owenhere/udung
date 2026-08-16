@@ -323,7 +323,9 @@ const SELECTORS = {
     'form[data-type="unified-composer"] button[aria-label*="Stop" i]',
   ],
   assistantMsg: [
+    '[data-turn-id-container*="request-WEB"]',
     'section[data-turn="assistant"]',
+    'article[data-turn="assistant"]',
     '[data-testid^="conversation-turn-"][data-turn="assistant"]',
     '[data-message-author-role="assistant"]',
     '[data-testid="assistant-message"]',
@@ -834,9 +836,33 @@ function getComposerPromptText(): string {
   return (clone.textContent ?? "").trim();
 }
 
+function turnIdContainerValue(el: Element | null): string {
+  if (!el || typeof el.closest !== "function") return "";
+  const host = el.closest("[data-turn-id-container]");
+  return (host?.getAttribute("data-turn-id-container") || "").trim();
+}
+
+/** ChatGPT assistant/answer turns use `data-turn-id-container="request-WEB:..."`. */
+function isAssistantTurnIdContainer(el: Element | null): boolean {
+  return /request-WEB/i.test(turnIdContainerValue(el));
+}
+
+/** ChatGPT user/prompt turns use a bare UUID in `data-turn-id-container` (no `request-WEB`). */
+function isUserTurnIdContainer(el: Element | null): boolean {
+  const value = turnIdContainerValue(el);
+  return Boolean(value) && !/request-WEB/i.test(value);
+}
+
 function getAssistantTurnSections(): HTMLElement[] {
+  const byTurnId = Array.from(
+    document.querySelectorAll<HTMLElement>("[data-turn-id-container]")
+  ).filter((el) => /request-WEB/i.test(el.getAttribute("data-turn-id-container") || ""));
+  if (byTurnId.length > 0) return byTurnId;
+
   const sections = Array.from(
-    document.querySelectorAll<HTMLElement>('section[data-turn="assistant"]')
+    document.querySelectorAll<HTMLElement>(
+      'section[data-turn="assistant"], article[data-turn="assistant"]'
+    )
   );
   if (sections.length > 0) return sections;
 
@@ -855,6 +881,19 @@ async function waitForSendButton({
     await sleep(minDelayMs);
   }
   return waitUntil(() => isSendButtonAvailable(), { timeoutMs, intervalMs: 200 });
+}
+
+function isUserOrComposerElement(el: Element | null): boolean {
+  if (!el || typeof el.closest !== "function") return false;
+  if (isAssistantTurnIdContainer(el)) return false;
+  if (isUserTurnIdContainer(el)) return true;
+  return Boolean(
+    el.closest('form[data-type="unified-composer"]') ||
+      el.closest("#prompt-textarea") ||
+      el.closest('[data-message-author-role="user"]') ||
+      el.closest('section[data-turn="user"]') ||
+      el.closest('[data-testid^="conversation-turn-"][data-turn="user"]')
+  );
 }
 
 function getLastAssistantTurnEl(): HTMLElement | null {
@@ -908,7 +947,7 @@ function isGenerating(): boolean {
 }
 
 function getAssistantMessageElements(): HTMLElement[] {
-  const turns = getAssistantTurnSections();
+  const turns = getAssistantTurnSections().filter((el) => !isUserOrComposerElement(el));
   if (turns.length > 0) return turns;
 
   const seen = new Set<HTMLElement>();
@@ -916,22 +955,26 @@ function getAssistantMessageElements(): HTMLElement[] {
 
   for (const selector of SELECTORS.assistantMsg) {
     document.querySelectorAll<HTMLElement>(selector).forEach((el) => {
-      if (seen.has(el)) return;
+      if (seen.has(el) || isUserOrComposerElement(el)) return;
       seen.add(el);
       found.push(el);
     });
   }
   if (found.length > 0) return found;
 
-  const articles = Array.from(document.querySelectorAll<HTMLElement>("article"));
-  const assistantArticles = articles.filter(
-    (article) =>
-      article.querySelector('[data-message-author-role="assistant"]') ||
-      article.querySelector(".markdown.prose, .markdown-new-styling, .markdown")
-  );
-  if (assistantArticles.length > 0) return assistantArticles;
-
-  return articles;
+  const candidates = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      'article, [data-testid*="conversation-turn"], .agent-turn'
+    )
+  ).filter((el) => !isUserOrComposerElement(el) && !el.closest('[data-turn="user"]') && !isUserTurnIdContainer(el));
+  return candidates.filter((el) => {
+    const head = (el.textContent || "").slice(0, 240);
+    if (/You are helping complete a job application/i.test(head)) return false;
+    return Boolean(
+      isAssistantTurnIdContainer(el) ||
+        el.querySelector(".markdown, .cm-editor, pre, code, [data-message-author-role='assistant'], [data-turn-id-container*='request-WEB']")
+    );
+  });
 }
 
 function findMarkdownContent(root: ParentNode): HTMLElement | null {
@@ -1025,15 +1068,39 @@ function expectedCodeBlockLength(root: ParentNode): number {
   return max;
 }
 
-function pickBestJsonCandidate(...candidates: string[]): string {
-  const texts = candidates.map((raw) => (raw || "").trim()).filter(Boolean);
+function pickBestJsonCandidate(candidates: string[], expectQa = false): string {
+  if (expectQa) {
+    let best = "";
+    let bestN = 0;
+    for (const raw of candidates) {
+      const slice = bestQaJsonFromText(raw || "");
+      if (!slice) continue;
+      try {
+        const n = countRealAnswerRowsFromParsed(JSON.parse(slice));
+        if (n > bestN) {
+          bestN = n;
+          best = slice;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    if (best) return best;
+  }
+  const texts = candidates
+    .map((raw) => (raw || "").trim())
+    .filter((text) => text && !looksLikeGptPrompt(text) && !looksLikeJobInputPayload(text));
   let bestRaw = "";
   for (const text of texts) {
     if (text.length > bestRaw.length) bestRaw = text;
   }
   const qa = texts.filter((text) => isQaReplyJson(text));
-  const pool = qa.length > 0 ? qa : texts.filter((text) => isRootResumeJson(text));
-  if (pool.length === 0) return bestRaw;
+  const pool = expectQa
+    ? qa
+    : qa.length > 0
+      ? qa
+      : texts.filter((text) => isRootResumeJson(text));
+  if (pool.length === 0) return expectQa ? "" : bestRaw;
 
   let bestRoot = "";
   let bestRootScore = -1;
@@ -1045,11 +1112,12 @@ function pickBestJsonCandidate(...candidates: string[]): string {
       bestRoot = parsed;
     }
   }
-  return bestRoot || bestRaw;
+  return bestRoot || (expectQa ? "" : bestRaw);
 }
 
 /** True when the parsed object is the resume patch/profile, not a nested `{ original, updated }` slice. */
 function isRootResumeJson(text: string): boolean {
+  if (looksLikeGptPrompt(text) || looksLikeJobInputPayload(text)) return false;
   const parsed = completeJsonFromText(text) || extractValidJsonString(text);
   if (!parsed) return false;
   try {
@@ -1066,23 +1134,35 @@ function isRootResumeJson(text: string): boolean {
 
 /** Apply/QA reply: `{ question, answer }`, `[{ uniqids, answer }]`, or label-keyed strings. */
 function isQaReplyJson(text: string): boolean {
-  if (!text || looksLikeJobInputPayload(text)) return false;
+  if (!text || looksLikeJobInputPayload(text) || looksLikeGptPrompt(text)) return false;
+  if (bestQaJsonFromText(text)) return true;
   const parsed = completeJsonFromText(text) || extractValidJsonString(text);
   if (!parsed) return false;
   try {
     const data = JSON.parse(parsed) as unknown;
-    const isAnswerRow = (item: unknown): boolean => {
+    const isRealAnswerRow = (item: unknown): boolean => {
       if (!item || typeof item !== "object" || Array.isArray(item)) return false;
       const row = item as Record<string, unknown>;
-      return "answer" in row || "uniqids" in row;
+      if (typeof row.answer === "string") {
+        const a = row.answer.trim();
+        return Boolean(a) && !/^\\*<answer for question/i.test(a) && !a.includes("<answer for question");
+      }
+      return false;
     };
-    if (Array.isArray(data)) return data.some(isAnswerRow);
+    if (Array.isArray(data)) {
+      const filled = data.filter(isRealAnswerRow).length;
+      return filled > 0;
+    }
     if (!data || typeof data !== "object") return false;
     const obj = data as Record<string, unknown>;
     if (obj.jd != null && obj.profile != null) return false;
     if (obj.exp_add != null || obj.skills_add != null) return false;
     if (typeof obj.info === "object" && obj.info) return false;
-    if (isAnswerRow(obj) || Array.isArray(obj.answers)) return true;
+    if (isRealAnswerRow(obj)) return true;
+    if (Array.isArray(obj.answers)) {
+      const filled = obj.answers.filter(isRealAnswerRow).length;
+      return filled > 0;
+    }
     const values = Object.values(obj);
     return (
       values.length > 0 &&
@@ -1103,7 +1183,8 @@ function isCompleteReplyJson(text: string): boolean {
 }
 
 async function captureAssistantJsonFromEditor(
-  onProgress?: (status: string) => void
+  onProgress?: (status: string) => void,
+  expectQa = false
 ): Promise<string> {
   onProgress?.("Reading full JSON from ChatGPT editor…");
   const fromBg = await readCodeMirrorViaBackground();
@@ -1112,11 +1193,11 @@ async function captureAssistantJsonFromEditor(
       ? ""
       : await readCodeMirrorViaPostMessage("HEREX_READ_CODEMIRROR", 1200);
   const fromDom = getLastAssistantRawText();
-  const best = pickBestJsonCandidate(fromBg, fromPage, fromDom);
-  if (isCompleteReplyJson(best)) {
+  const best = pickBestJsonCandidate([fromBg, fromPage, fromDom], expectQa);
+  if (expectQa ? isQaReplyJson(best) : isCompleteReplyJson(best)) {
     return completeJsonFromText(best) || extractValidJsonString(best) || best;
   }
-  return best;
+  return expectQa && !isQaReplyJson(best) ? "" : best;
 }
 
 function extractCodeMirrorBlock(root: ParentNode): string {
@@ -1126,6 +1207,7 @@ function extractCodeMirrorBlock(root: ParentNode): string {
   const consider = (text: string) => {
     const trimmed = text.trim();
     if (trimmed.length < 2) return;
+    if (looksLikeGptPrompt(trimmed) || looksLikeJobInputPayload(trimmed)) return;
     if (!trimmed.includes("{") && !trimmed.startsWith("[")) return;
     const score = scoreAssistantCodeBlock(trimmed);
     if (score > bestScore) {
@@ -1136,6 +1218,7 @@ function extractCodeMirrorBlock(root: ParentNode): string {
 
   // Isolated world usually cannot see `cmView`; still try in case Chrome exposes it.
   root.querySelectorAll<HTMLElement>(".cm-editor, .cm-content, pre.cm-content, #code-block-viewer").forEach((el) => {
+    if (isUserOrComposerElement(el)) return;
     const fromCm6 = codeMirror6DocText(el);
     if (fromCm6) consider(fromCm6);
   });
@@ -1144,6 +1227,7 @@ function extractCodeMirrorBlock(root: ParentNode): string {
   for (const selector of CODE_MIRROR_SELECTORS) {
     const elements = root.querySelectorAll<HTMLElement>(selector);
     for (let i = elements.length - 1; i >= 0; i--) {
+      if (isUserOrComposerElement(elements[i])) continue;
       consider((elements[i].textContent ?? "").trim());
     }
   }
@@ -1159,11 +1243,157 @@ function looksLikeJobInputPayload(text: string): boolean {
   );
 }
 
+function looksLikeGptPrompt(text: string): boolean {
+  const t = text || "";
+  // GPT answers often acknowledge the instructions ("I'll respond with only valid JSON").
+  // Never treat a payload with real answer values as the sent prompt.
+  if (hasRealAnswerKeyValues(t)) return false;
+  let hits = 0;
+  if (/You are helping complete a job application/i.test(t)) hits += 1;
+  if (/You must answer ALL \d+ questions/i.test(t)) hits += 1;
+  if (/Candidate answer conditions/i.test(t)) hits += 1;
+  if (/CORRECT — array of/i.test(t)) hits += 1;
+  if (/Questions \(\d+ total/i.test(t)) hits += 1;
+  if (/<answer for question/i.test(t)) hits += 1;
+  if (/Respond with ONLY valid JSON/i.test(t) && /Do not include any text outside/i.test(t)) {
+    hits += 1;
+  }
+  if (hits >= 2) return true;
+  if (/^\s*You are helping complete a job application/i.test(t)) return true;
+  if (/Job description excerpt:/i.test(t) && /"uniqids"/i.test(t) && !hasRealAnswerKeyValues(t)) {
+    return true;
+  }
+  return false;
+}
+
+function isEchoOfSentPrompt(captured: string, sent: string): boolean {
+  const a = (captured || "").trim();
+  const b = (sent || "").trim();
+  if (!a || !b) return false;
+  if (hasRealAnswerKeyValues(a)) return false;
+  if (a === b) return true;
+  if (looksLikeGptPrompt(a)) return true;
+  const head = b.slice(0, 180).replace(/\s+/g, " ").trim();
+  if (head.length > 60 && a.replace(/\s+/g, " ").includes(head.slice(0, 120))) return true;
+  return false;
+}
+
+function expectedQuestionCount(prompt: string): number | null {
+  const match =
+    (prompt || "").match(/You must answer ALL (\d+) questions/i) ||
+    (prompt || "").match(/Questions \((\d+) total/i) ||
+    (prompt || "").match(/array MUST contain exactly (\d+) objects/i);
+  if (!match) return null;
+  const n = Number(match[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function qaReplyCoversPrompt(raw: string, prompt: string): boolean {
+  const slice = bestQaJsonFromText(raw);
+  if (!slice) return false;
+  const expected = expectedQuestionCount(prompt);
+  if (!expected) return true;
+  try {
+    const data = JSON.parse(slice) as unknown;
+    const filled = countRealAnswerRowsFromParsed(data);
+    return filled >= Math.max(1, Math.ceil(expected * 0.5));
+  } catch {
+    return false;
+  }
+}
+
+function isPlaceholderAnswer(value: string): boolean {
+  const a = (value || "").trim();
+  return !a || /^\\*<answer for question/i.test(a) || a.includes("<answer for question");
+}
+
+function hasRealAnswerKeyValues(text: string): boolean {
+  const matches = (text || "").match(/"answer"\s*:\s*"(?:\\.|[^"\\])*"/g) || [];
+  for (const match of matches) {
+    const val = match.replace(/^"answer"\s*:\s*"/, "").replace(/"$/, "").trim();
+    if (!isPlaceholderAnswer(val)) return true;
+  }
+  return false;
+}
+
+function countRealAnswerRowsFromParsed(data: unknown): number {
+  const rows = Array.isArray(data)
+    ? data
+    : data && typeof data === "object" && Array.isArray((data as { answers?: unknown }).answers)
+      ? (data as { answers: unknown[] }).answers
+      : data && typeof data === "object"
+        ? [data]
+        : [];
+  let filled = 0;
+  for (const item of rows) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const answer = (item as Record<string, unknown>).answer;
+    if (typeof answer !== "string" || isPlaceholderAnswer(answer)) continue;
+    filled += 1;
+  }
+  return filled;
+}
+
+function bestQaJsonFromText(text: string): string | null {
+  const t = text || "";
+  if (!t || !hasRealAnswerKeyValues(t)) return null;
+  let best: string | null = null;
+  let bestCount = 0;
+  const consider = (slice: string | null) => {
+    if (!slice) return;
+    try {
+      const parsed = extractValidJsonString(slice) || slice;
+      const data = JSON.parse(parsed) as unknown;
+      const n = countRealAnswerRowsFromParsed(data);
+      if (n > bestCount) {
+        bestCount = n;
+        best = typeof parsed === "string" ? parsed : JSON.stringify(data);
+      }
+    } catch {
+      /* ignore */
+    }
+  };
+  consider(completeJsonFromText(t));
+  consider(extractValidJsonString(t));
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "[" || ch === "{") {
+      const slice = closedRootSliceFrom(t, i, ch, ch === "[" ? "]" : "}");
+      if (slice && slice.length > 20) consider(slice);
+    }
+  }
+  return bestCount > 0 ? best : null;
+}
+
+function qaArrayHasRealAnswers(text: string): boolean {
+  return hasRealAnswerKeyValues(text);
+}
+
 function scoreAssistantCodeBlock(text: string): number {
-  let score = text.length;
-  if (looksLikeJobInputPayload(text)) score -= 200000;
+  let score = Math.min(text.length, 25000);
+  if (looksLikeGptPrompt(text) || looksLikeJobInputPayload(text)) score -= 500000;
+  if (qaArrayHasRealAnswers(text)) score += 80000;
   if (text.includes('"answer"')) score += 20000;
   if (text.includes('"answers"')) score += 20000;
+  if (text.includes('"uniqids"') && !qaArrayHasRealAnswers(text)) score -= 150000;
   // Update-mode patches (original/updated) — prefer over full profiles / job payloads.
   if (text.includes('"original"') && text.includes('"updated"')) score += 40000;
   if (text.includes('"exp_add"') || text.includes('"skills_add"')) score += 25000;
@@ -1184,7 +1414,7 @@ function extractBestCodeBlock(root: ParentNode): string {
   let best = "";
   let bestScore = -1;
   root.querySelectorAll("pre, code").forEach((el) => {
-    if (isCodeBlockWrapperPre(el)) return;
+    if (isUserOrComposerElement(el) || isCodeBlockWrapperPre(el)) return;
     if (el.tagName === "CODE") {
       if (el.closest("pre.cm-content, #code-block-viewer, .cm-editor")) {
         // CodeMirror keeps JSON inside pre.cm-content > code — do not skip.
@@ -1194,6 +1424,7 @@ function extractBestCodeBlock(root: ParentNode): string {
     }
     const text = (el.textContent ?? "").trim();
     if (text.length < 2) return;
+    if (looksLikeGptPrompt(text) || looksLikeJobInputPayload(text)) return;
     const score = scoreAssistantCodeBlock(text);
     if (score > bestScore) {
       bestScore = score;
@@ -1217,10 +1448,13 @@ function normalizeAssistantCode(raw: string): string {
 }
 
 function extractTextFromAssistantNode(node: HTMLElement): string {
-  const searchRoot =
-    node.matches('[data-message-author-role="assistant"]')
+  const searchRoot = isAssistantTurnIdContainer(node)
+    ? node
+    : node.matches('[data-message-author-role="assistant"]')
       ? node
-      : node.querySelector<HTMLElement>('[data-message-author-role="assistant"]') ?? node;
+      : node.querySelector<HTMLElement>(
+          '[data-turn-id-container*="request-WEB"], [data-message-author-role="assistant"]'
+        ) ?? node;
 
   const markdown = findMarkdownContent(searchRoot) ?? findMarkdownContent(node);
   const codeRoot = markdown ?? searchRoot;
@@ -1233,12 +1467,16 @@ function extractTextFromAssistantNode(node: HTMLElement): string {
   const pres = searchRoot.querySelectorAll("pre");
   for (let i = pres.length - 1; i >= 0; i--) {
     const text = (pres[i].textContent ?? "").trim();
-    if (text.length > 0) return text;
+    if (text.length > 0 && !looksLikeGptPrompt(text) && !looksLikeJobInputPayload(text)) return text;
   }
 
-  if (markdown) return (markdown.textContent ?? "").trim();
+  if (markdown) {
+    const md = (markdown.textContent ?? "").trim();
+    if (md && !looksLikeGptPrompt(md)) return md;
+  }
 
-  return (searchRoot.textContent ?? "").trim();
+  const fallback = (searchRoot.textContent ?? "").trim();
+  return looksLikeGptPrompt(fallback) ? "" : fallback;
 }
 
 function extractLastJsonLikeBlock(root: ParentNode = document.body): string {
@@ -1248,7 +1486,7 @@ function extractLastJsonLikeBlock(root: ParentNode = document.body): string {
   let best = "";
   let bestScore = -1;
   root.querySelectorAll("pre, code").forEach((el) => {
-    if (isCodeBlockWrapperPre(el)) return;
+    if (isUserOrComposerElement(el) || isCodeBlockWrapperPre(el)) return;
     if (el.tagName === "CODE") {
       if (el.closest("pre.cm-content, #code-block-viewer, .cm-editor")) {
         // keep CodeMirror code nodes
@@ -1258,6 +1496,7 @@ function extractLastJsonLikeBlock(root: ParentNode = document.body): string {
     }
     const text = (el.textContent ?? "").trim();
     if (!text.includes("{") && !text.startsWith("[")) return;
+    if (looksLikeGptPrompt(text) || looksLikeJobInputPayload(text)) return;
     const score = scoreAssistantCodeBlock(text);
     if (score > bestScore) {
       bestScore = score;
@@ -1271,16 +1510,17 @@ function getLastAssistantRawText(): string {
   const last = getLastAssistantTurnEl();
   if (last) {
     const text = extractTextFromAssistantNode(last);
-    if (text.length > 0) return text;
+    if (text.length > 0 && !looksLikeGptPrompt(text)) return text;
     const jsonFromTurn = extractLastJsonLikeBlock(last);
-    if (jsonFromTurn) return jsonFromTurn;
+    if (jsonFromTurn && !looksLikeGptPrompt(jsonFromTurn)) return jsonFromTurn;
   }
-  return extractLastJsonLikeBlock();
+  return "";
 }
 
 function hasMeaningfulAssistantResponse(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed.length < 2) return false;
+  if (looksLikeGptPrompt(trimmed)) return false;
   // Ignore the job JSON we just pasted if it somehow appears as "assistant" text.
   if (looksLikeJobInputPayload(trimmed) && !trimmed.includes('"original"')) return false;
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
@@ -1307,10 +1547,14 @@ function looksLikeJsonPayload(text: string): boolean {
 }
 
 /** Slice the first matching `{…}` or `[…]` root so a nested complete value is not treated as "done". */
-function closedRootSlice(raw: string, openChar: "{" | "[", closeChar: "}" | "]"): string | null {
+function closedRootSliceFrom(
+  raw: string,
+  start: number,
+  openChar: "{" | "[",
+  closeChar: "}" | "]"
+): string | null {
   const text = raw || "";
-  const start = text.indexOf(openChar);
-  if (start < 0) return null;
+  if (start < 0 || start >= text.length || text[start] !== openChar) return null;
   let depth = 0;
   let inString = false;
   let escaped = false;
@@ -1340,6 +1584,11 @@ function closedRootSlice(raw: string, openChar: "{" | "[", closeChar: "}" | "]")
     }
   }
   return null;
+}
+
+function closedRootSlice(raw: string, openChar: "{" | "[", closeChar: "}" | "]"): string | null {
+  const start = (raw || "").indexOf(openChar);
+  return closedRootSliceFrom(raw, start, openChar, closeChar);
 }
 
 function completeJsonFromText(text: string): string | null {
@@ -1611,6 +1860,7 @@ async function submitPromptAndGetCode(
   emitProgress("Stop answering gone — reading JSON from editor…");
   await sleep(400);
 
+  const expectQa = looksLikeGptPrompt(prompt);
   let raw = "";
   const captureDeadline = Date.now() + Math.min(timeoutMs, 45000);
   while (Date.now() < captureDeadline) {
@@ -1619,23 +1869,39 @@ async function submitPromptAndGetCode(
       await waitUntil(() => !hasVisibleStopButton(), { timeoutMs, intervalMs: 150 });
       await sleep(400);
     }
-    raw = await captureAssistantJsonFromEditor(emitProgress);
-    if (isCompleteReplyJson(raw)) {
+    raw = await captureAssistantJsonFromEditor(emitProgress, expectQa);
+    const qaSlice = expectQa ? bestQaJsonFromText(raw) : null;
+    if (qaSlice) raw = qaSlice;
+    if (!qaSlice && (isEchoOfSentPrompt(raw, prompt) || looksLikeGptPrompt(raw) || looksLikeJobInputPayload(raw))) {
+      emitProgress("Ignored ChatGPT prompt — waiting for assistant JSON…");
+      await sleep(250);
+      continue;
+    }
+    const complete = expectQa ? Boolean(qaSlice) && qaReplyCoversPrompt(raw, prompt) : isCompleteReplyJson(raw);
+    if (complete) {
       const parsed = completeJsonFromText(raw) || extractValidJsonString(raw) || raw;
       raw = parsed;
       emitProgress(`JSON ready (${parsed.length} chars).`);
       break;
     }
-    const expected = expectedCodeBlockLength(getLastAssistantTurnEl() ?? document.body);
+    const expected = expectedCodeBlockLength(getLastAssistantTurnEl() ?? document.createElement("div"));
     emitProgress(
       `Editor JSON incomplete (${raw.length}${expected ? `/${expected}` : ""} chars) — reading full document…`
     );
-    if (!looksLikeJsonPayload(raw) && hasMeaningfulAssistantResponse(raw)) break;
+    if (!expectQa && !looksLikeJsonPayload(raw) && hasMeaningfulAssistantResponse(raw)) break;
     await sleep(250);
   }
 
+  const qaSlice = bestQaJsonFromText(raw);
+  if (qaSlice) return qaSlice;
   if (!hasMeaningfulAssistantResponse(raw)) {
     throw new Error("ChatGPT returned an empty answer");
+  }
+  if (looksLikeGptPrompt(raw) || isEchoOfSentPrompt(raw, prompt)) {
+    throw new Error("Scraped ChatGPT prompt instead of assistant JSON");
+  }
+  if (expectQa && !qaReplyCoversPrompt(raw, prompt)) {
+    throw new Error("Could not read ChatGPT JSON answers from the assistant message");
   }
   if (
     looksLikeJobInputPayload(raw) &&
@@ -1793,6 +2059,7 @@ function registerMessageListener(): void {
           maxLength: field.maxLength,
           inputName: field.inputName,
           ashbyLocation: field.ashbyLocation === true ? true : undefined,
+          datePicker: field.datePicker === true ? true : undefined,
         }));
         if (platform === "greenhouse") {
           const remix = isGreenhouseRemixEmbedForm();

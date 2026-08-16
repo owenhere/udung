@@ -1018,6 +1018,7 @@ async function resolveBatchQuestionAnswers(
     maxLength?: number;
     inputName?: string;
     ashbyLocation?: boolean;
+    datePicker?: boolean;
   }[],
   useChatGpt: boolean,
   promptConditions?: string,
@@ -1249,6 +1250,7 @@ async function resolveBatchQuestionAnswers(
                 choiceMode: field.choiceMode,
                 maxLength: field.maxLength,
                 locationCountryOnly: locationCountryOnly || undefined,
+                datePicker: field.datePicker === true ? true : undefined,
                 preferredAnswer: locationPreferred,
               };
             }),
@@ -2008,6 +2010,7 @@ async function applySingleJob(
         maxLength?: number;
         inputName?: string;
         ashbyLocation?: boolean;
+        datePicker?: boolean;
       }[];
       cardTemplates?: Record<
         string,
@@ -2441,6 +2444,8 @@ async function applySingleJob(
       answers,
       autoSubmit: options.autoSubmit,
       fillMode: "answers" as const,
+      pdfBytes: Array.from(new Uint8Array(pdfBytes)),
+      pdfFilename: "resume.pdf",
       profileId: job.profileId,
       companyName: job.company,
       scanFields: scanFieldsForFill,

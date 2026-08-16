@@ -21,6 +21,8 @@ export interface BidFormField {
   ashbyFieldPath?: string;
   /** Ashby location autocomplete field. */
   ashbyLocation?: boolean;
+  /** Calendar / react-datepicker (Ashby Date fields, "Pick date..." inputs). */
+  datePicker?: boolean;
   /** Ashby async list combobox (`aria-autocomplete="list"`): type to search, pick first option. */
   ashbyAsyncListSelect?: boolean;
   /** Ashby SMS consent radios nested inside another field entry (e.g. Phone Number). */
