@@ -8,6 +8,7 @@ import {
   findDuplicateJob,
   normalizeJobCompany,
   normalizeJobEmail,
+  parseDuplicatePolicy,
 } from "@/lib/job-duplicate";
 
 const CORS_ALLOWED_ORIGINS = (process.env.CORS_ALLOWED_ORIGINS ?? "https://jobright.ai")
@@ -93,6 +94,13 @@ export async function GET(request: Request) {
         company: companyParam ?? "",
         profileId: profileId ?? undefined,
         email: emailNorm || undefined,
+        ...parseDuplicatePolicy(
+          {
+            duplicateNever: searchParams.get("duplicateNever"),
+            duplicateGraceMonths: searchParams.get("duplicateGraceMonths"),
+          },
+          true
+        ),
       });
       duplicate = duplicateResult.duplicate;
       duplicateInDb = duplicateResult.inDb;

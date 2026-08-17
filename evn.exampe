@@ -13,9 +13,6 @@ OPENAI_API_KEY=sk-proj--JA0RSQKaI8ZPd39r_JQkOTlcOCS0wbRCs8RuiQKfY7IzXoRzYLfgU9f_
 # Extension store: directory for JSON files (relative to project root or absolute path)
 EXTENSION_STORAGE_DIR=data/job-json
 
-# Re-allow same company+email after N months (save JSON + import/PDF). Default: 1
-JOB_DUPLICATE_GRACE_MONTHS=1
-
 # Extension store: Google Sheet (optional). Add header row in Sheet1: Timestamp | Company | Title | Link | About | JD | JSON
 GOOGLE_SHEET_ID=1bOyP6cc_0buNRkzrYvQw7sxjD192pnJ3nmDNzEG4Vhg
 # Path to service account JSON file (relative to project root or absolute)

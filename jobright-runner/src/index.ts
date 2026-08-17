@@ -195,6 +195,12 @@ app.post("/api/run/start", async (req, res) => {
       : typeof req.body?.mindungCookie === "string"
         ? req.body.mindungCookie.trim()
         : "";
+  const duplicateNever = req.body?.duplicateNever !== false;
+  const duplicateGraceMonthsRaw = Number(req.body?.duplicateGraceMonths);
+  const duplicateGraceMonths =
+    Number.isFinite(duplicateGraceMonthsRaw) && duplicateGraceMonthsRaw >= 1
+      ? Math.min(120, Math.trunc(duplicateGraceMonthsRaw))
+      : 1;
   type JobSpec = { profileId: string; profileName?: string; targetSaves?: number; delaySeconds?: number };
   const specs: JobSpec[] = jobs
     .map((j: JobSpec) => ({
@@ -255,6 +261,8 @@ app.post("/api/run/start", async (req, res) => {
             profileName: spec.profileName || spec.profileId,
             targetSaves: spec.targetSaves || 10,
             delayBetweenJobsMs: Math.round((spec.delaySeconds || 3) * 1000),
+            duplicateNever,
+            duplicateGraceMonths,
             shouldStop: () => Boolean(currentRun?.stopRequested),
             onProgress: (p) => {
               if (currentRun) currentRun.workers[p.profileId] = p;

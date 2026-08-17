@@ -5,8 +5,15 @@ import { getDb, collections } from "@/lib/db";
 import { getJobBucketRoot, getBucketBase } from "@/lib/bid-jobs";
 import { getExtensionStorageDir } from "@/lib/extension-job-json";
 
-/** Default: re-allow same company+email after this many months. Override via JOB_DUPLICATE_GRACE_MONTHS. */
-const DEFAULT_DUPLICATE_GRACE_MONTHS = 1;
+/** Import/PDF default when no months are provided. */
+export const DEFAULT_IMPORT_GRACE_MONTHS = 1;
+
+export type DuplicateCheckOptions = {
+  /** Any matching company+email is a duplicate, regardless of age. */
+  ignoreGrace?: boolean;
+  /** When ignoreGrace is false, processed records older than this many months are allowed. */
+  graceMonths?: number;
+};
 
 export function normalizeJobCompany(s: string): string {
   return (s || "").trim().toLowerCase();
@@ -25,19 +32,41 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Months before a prior application stops blocking save/import (env: JOB_DUPLICATE_GRACE_MONTHS). */
-export function getDuplicateGraceMonths(): number {
-  const raw = process.env.JOB_DUPLICATE_GRACE_MONTHS;
-  if (raw == null || raw.trim() === "") return DEFAULT_DUPLICATE_GRACE_MONTHS;
-  const n = Number.parseInt(raw, 10);
-  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_DUPLICATE_GRACE_MONTHS;
+function clampGraceMonths(value: unknown, fallback = DEFAULT_IMPORT_GRACE_MONTHS): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(120, Math.max(1, Math.trunc(n)));
 }
 
-/** Applications / processed JSON older than this date are not treated as duplicates. */
-export function getDuplicateGraceCutoffDate(now = new Date()): Date {
-  const months = getDuplicateGraceMonths();
+/**
+ * JobRight dashboard sends `duplicateNever` or `duplicateGraceMonths`.
+ * `fallbackNever` is used when neither field is present (store/check default to never).
+ */
+export function parseDuplicatePolicy(
+  input: { duplicateNever?: unknown; duplicateGraceMonths?: unknown },
+  fallbackNever = false
+): DuplicateCheckOptions {
+  const neverRaw = input.duplicateNever;
+  if (neverRaw === true || neverRaw === "true" || neverRaw === "1") {
+    return { ignoreGrace: true };
+  }
+  if (
+    neverRaw === false ||
+    neverRaw === "false" ||
+    neverRaw === "0" ||
+    input.duplicateGraceMonths != null && input.duplicateGraceMonths !== ""
+  ) {
+    return { ignoreGrace: false, graceMonths: clampGraceMonths(input.duplicateGraceMonths) };
+  }
+  return fallbackNever
+    ? { ignoreGrace: true }
+    : { ignoreGrace: false, graceMonths: DEFAULT_IMPORT_GRACE_MONTHS };
+}
+
+/** Applications / processed JSON older than this date are not treated as duplicates on import/PDF. */
+export function getDuplicateGraceCutoffDate(months = DEFAULT_IMPORT_GRACE_MONTHS, now = new Date()): Date {
   const cutoff = new Date(now);
-  cutoff.setMonth(cutoff.getMonth() - months);
+  cutoff.setMonth(cutoff.getMonth() - Math.max(0, months));
   return cutoff;
 }
 
@@ -206,12 +235,14 @@ function buildCompanyEmailDbFilter(companyNorm: string, emailNorm: string, profi
 }
 
 /**
- * True if a recent application exists with the same company + email.
- * Entries older than JOB_DUPLICATE_GRACE_MONTHS (default 1) are ignored.
+ * True if an application exists with the same company + email.
+ * Import/PDF: entries older than graceMonths (default 1) are ignored.
+ * JobRight (`ignoreGrace` / Never): any age counts as a duplicate.
  */
 export async function isDuplicateJobInDb(
   company: string,
-  email: string
+  email: string,
+  options?: DuplicateCheckOptions
 ): Promise<boolean> {
   const companyNorm = normalizeJobCompany(company);
   const emailNorm = normalizeJobEmail(email);
@@ -219,25 +250,31 @@ export async function isDuplicateJobInDb(
 
   const db = await getDb();
   const profileIds = await findProfileIdsByEmail(emailNorm);
-  const cutoff = getDuplicateGraceCutoffDate();
-
   const count = await db.collection(collections.applications).countDocuments({
     ...buildCompanyEmailDbFilter(companyNorm, emailNorm, profileIds),
-    createdAt: { $gte: cutoff },
+    ...(options?.ignoreGrace
+      ? {}
+      : {
+          createdAt: {
+            $gte: getDuplicateGraceCutoffDate(options?.graceMonths ?? DEFAULT_IMPORT_GRACE_MONTHS),
+          },
+        }),
   });
   return count > 0;
 }
 
 /**
  * True if a job JSON file exists with same company + email.
- * Pending job-json always blocks; processed auto/manually only if within grace window.
+ * Pending job-json always blocks.
+ * Processed auto/manually: import/PDF only if within grace window; JobRight collect always blocks.
  * Manually scans entire data/manually tree (legacy job/ + per-profile job/).
  * @param excludeFilePaths — ignore these paths (e.g. the file currently being imported)
  */
 export async function isDuplicateJobInFiles(
   company: string,
   email: string,
-  excludeFilePaths?: string[]
+  excludeFilePaths?: string[],
+  options?: DuplicateCheckOptions
 ): Promise<boolean> {
   const companyNorm = normalizeJobCompany(company);
   const emailNorm = normalizeJobEmail(email);
@@ -247,7 +284,9 @@ export async function isDuplicateJobInFiles(
     (excludeFilePaths || []).map((p) => path.resolve(p)).filter(Boolean)
   );
 
-  const graceCutoff = getDuplicateGraceCutoffDate();
+  const graceCutoff = options?.ignoreGrace
+    ? null
+    : getDuplicateGraceCutoffDate(options?.graceMonths ?? DEFAULT_IMPORT_GRACE_MONTHS);
   const storageDir = getExtensionStorageDir();
   // Active queue — no grace period.
   if (
@@ -300,6 +339,9 @@ export async function findDuplicateJob(params: {
   profileId?: string;
   /** Absolute/relative paths to ignore during file scan (import self-match). */
   excludeFilePaths?: string[];
+  /** JobRight: never re-save the same company+email. Import/PDF uses graceMonths. */
+  ignoreGrace?: boolean;
+  graceMonths?: number;
 }): Promise<{
   duplicate: boolean;
   inDb: boolean;
@@ -316,9 +358,13 @@ export async function findDuplicateJob(params: {
     return { duplicate: false, inDb: false, inFiles: false, email };
   }
 
+  const checkOpts: DuplicateCheckOptions = {
+    ignoreGrace: params.ignoreGrace === true,
+    graceMonths: params.graceMonths,
+  };
   const [inDb, inFiles] = await Promise.all([
-    isDuplicateJobInDb(company, email),
-    isDuplicateJobInFiles(company, email, params.excludeFilePaths),
+    isDuplicateJobInDb(company, email, checkOpts),
+    isDuplicateJobInFiles(company, email, params.excludeFilePaths, checkOpts),
   ]);
 
   return {

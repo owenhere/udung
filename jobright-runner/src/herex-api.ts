@@ -65,6 +65,8 @@ export async function storeJob(params: {
   jd: string;
   link: string;
   salary?: string;
+  duplicateNever?: boolean;
+  duplicateGraceMonths?: number;
 }): Promise<{
   ok: boolean;
   status: number;
@@ -87,6 +89,8 @@ export async function storeJob(params: {
       profileId: params.profileId,
       matchProfiles: true,
       skipGoogleSheet: true,
+      duplicateNever: params.duplicateNever === true,
+      duplicateGraceMonths: params.duplicateGraceMonths,
     }),
   });
 

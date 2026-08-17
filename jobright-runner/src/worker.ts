@@ -30,6 +30,8 @@ export type WorkerOptions = {
   profileName: string;
   targetSaves: number;
   delayBetweenJobsMs: number;
+  duplicateNever: boolean;
+  duplicateGraceMonths: number;
   onProgress: (p: WorkerProgress) => void;
   shouldStop: () => boolean;
 };
@@ -166,6 +168,8 @@ export async function runProfileWorker(
             jd: job.description?.trim() || "",
             link: applicationUrl,
             salary: job.salary?.trim() || "",
+            duplicateNever: options.duplicateNever,
+            duplicateGraceMonths: options.duplicateGraceMonths,
           });
 
           if (result.ok) {

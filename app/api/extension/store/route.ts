@@ -3,7 +3,7 @@ import { getDb, collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
 import { promises as fs } from "fs";
 import path from "path";
-import { findDuplicateJob, isLinkedInJobLink } from "@/lib/job-duplicate";
+import { findDuplicateJob, isLinkedInJobLink, parseDuplicatePolicy } from "@/lib/job-duplicate";
 import { getExtensionStorageDir } from "@/lib/extension-job-json";
 import {
   detectJobRoles,
@@ -172,6 +172,7 @@ export async function POST(request: Request) {
     const payload = body as Record<string, unknown>;
     const skipGoogleSheet = payload.skipGoogleSheet === true;
     const matchProfiles = payload.matchProfiles === true;
+    const duplicatePolicy = parseDuplicatePolicy(payload, true);
     const company = typeof payload.company === "string" ? payload.company.trim() : "";
     const profileId = typeof payload.profileId === "string" ? payload.profileId.trim() : "";
     const link = typeof payload.link === "string" ? payload.link.trim() : "";
@@ -280,7 +281,12 @@ export async function POST(request: Request) {
 
       let duplicateResult;
       try {
-        duplicateResult = await findDuplicateJob({ company, email: profileEmail });
+        duplicateResult = await findDuplicateJob({
+          company,
+          email: profileEmail,
+          ignoreGrace: duplicatePolicy.ignoreGrace,
+          graceMonths: duplicatePolicy.graceMonths,
+        });
       } catch (err) {
         console.error("Duplicate check failed:", err);
         return NextResponse.json(
@@ -302,7 +308,7 @@ export async function POST(request: Request) {
             email: profileEmail,
             inDb: duplicateResult.inDb,
             inFiles: duplicateResult.inFiles,
-            error: `A job for "${company}" with email ${profileEmail} already exists within the grace window.`,
+            error: `A job for "${company}" with email ${profileEmail} already exists.`,
           },
           { status: 409 }
         );
@@ -386,7 +392,12 @@ export async function POST(request: Request) {
 
         let duplicateResult;
         try {
-          duplicateResult = await findDuplicateJob({ company, email: profileEmail });
+          duplicateResult = await findDuplicateJob({
+          company,
+          email: profileEmail,
+          ignoreGrace: duplicatePolicy.ignoreGrace,
+          graceMonths: duplicatePolicy.graceMonths,
+        });
         } catch (err) {
           console.error("Duplicate check failed:", err);
           return NextResponse.json(
@@ -428,7 +439,7 @@ export async function POST(request: Request) {
             saved: [],
             skippedDuplicates,
             skippedNoEmail,
-            error: `All matching profiles already have "${company}" within the grace window.`,
+            error: `All matching profiles already have "${company}".`,
           },
           { status: 409 }
         );
@@ -509,7 +520,12 @@ export async function POST(request: Request) {
 
     let duplicateResult;
     try {
-      duplicateResult = await findDuplicateJob({ company, email: profileEmail });
+      duplicateResult = await findDuplicateJob({
+        company,
+        email: profileEmail,
+        ignoreGrace: duplicatePolicy.ignoreGrace,
+        graceMonths: duplicatePolicy.graceMonths,
+      });
     } catch (err) {
       console.error("Duplicate check failed:", err);
       return NextResponse.json(
