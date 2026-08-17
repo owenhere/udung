@@ -9,6 +9,7 @@ import {
   AlignmentType,
 } from "docx";
 import type { ResumeData } from "@/types";
+import { normalizeEmail, normalizeLinkedInUrl } from "@/lib/linkedin-url";
 
 export async function downloadResumeAsDocx(resume: ResumeData, filename: string): Promise<void> {
   const children: Paragraph[] = [];
@@ -30,11 +31,11 @@ export async function downloadResumeAsDocx(resume: ResumeData, filename: string)
       children: [
         new TextRun(info.location || ""),
         new TextRun(" | "),
-        new TextRun(info.email || ""),
+        new TextRun(normalizeEmail(info.email) || ""),
         new TextRun(" | "),
         new TextRun(info.phone || ""),
         new TextRun(" | "),
-        new TextRun(info.linkedin || ""),
+        new TextRun(normalizeLinkedInUrl(info.linkedin) || ""),
       ],
       alignment: AlignmentType.CENTER,
       spacing: { after: 240 },

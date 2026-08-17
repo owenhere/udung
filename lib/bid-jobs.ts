@@ -2,6 +2,7 @@ import { promises as fs } from "fs";
 import path from "path";
 import { ObjectId } from "mongodb";
 import { collections, getDb } from "@/lib/db";
+import { normalizeEmail, normalizeLinkedInUrl } from "@/lib/linkedin-url";
 
 export const BID_AUTO_BUCKET_DIR = process.env.BID_AUTO_BUCKET_DIR || "data/auto";
 export const BID_MANUAL_BUCKET_DIR = process.env.BID_MANUAL_BUCKET_DIR || "data/manually";
@@ -292,9 +293,23 @@ function readProfileInfo(profile: unknown): BidJobProfileInfo | null {
     name: typeof i.name === "string" ? i.name.trim() : "",
     title: typeof i.title === "string" ? i.title.trim() : "",
     location: typeof i.location === "string" ? i.location.trim() : "",
-    email: typeof i.email === "string" ? i.email.trim() : "",
+    email: typeof i.email === "string" ? normalizeEmail(i.email) : "",
     phone: typeof i.phone === "string" ? i.phone.trim() : "",
-    linkedin: typeof i.linkedin === "string" ? i.linkedin.trim() : "",
+    linkedin: typeof i.linkedin === "string" ? normalizeLinkedInUrl(i.linkedin) : "",
+  };
+}
+
+function sanitizeBidProfile(profile: Record<string, unknown>): Record<string, unknown> {
+  const info = profile.info;
+  if (!info || typeof info !== "object") return profile;
+  const i = info as Record<string, unknown>;
+  return {
+    ...profile,
+    info: {
+      ...i,
+      email: typeof i.email === "string" ? normalizeEmail(i.email) : i.email,
+      linkedin: typeof i.linkedin === "string" ? normalizeLinkedInUrl(i.linkedin) : i.linkedin,
+    },
   };
 }
 
@@ -424,7 +439,7 @@ export async function loadBidJobs(options?: {
       profileInfo,
       profile:
         job.profile && typeof job.profile === "object"
-          ? (job.profile as Record<string, unknown>)
+          ? sanitizeBidProfile(job.profile as Record<string, unknown>)
           : null,
       summary: typeof (job.profile as Record<string, unknown> | undefined)?.summary === "string"
         ? String((job.profile as Record<string, unknown>).summary)

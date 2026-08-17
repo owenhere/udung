@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import type { ProfileData, ResumeData, AssociatedJob } from "@/types";
+import { normalizeEmail, normalizeLinkedInUrl } from "@/lib/linkedin-url";
 
 function getOpenAI(): OpenAI {
   const key = process.env.OPENAI_API_KEY;
@@ -54,8 +55,16 @@ Job:
     coverLetter: string;
     interestStatement: string;
   };
+  const resume = parsed.resume;
+  if (resume?.info) {
+    resume.info = {
+      ...resume.info,
+      email: normalizeEmail(resume.info.email),
+      linkedin: normalizeLinkedInUrl(resume.info.linkedin),
+    };
+  }
   return {
-    resume: parsed.resume,
+    resume,
     coverLetter: parsed.coverLetter ?? "",
     interestStatement: parsed.interestStatement ?? "",
     fullPrompt,

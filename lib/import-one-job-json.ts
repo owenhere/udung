@@ -6,6 +6,7 @@ import { promises as fs } from "fs";
 import path from "path";
 import { ObjectId } from "mongodb";
 import { normalizeProfileExperienceFields } from "@/lib/extension-job-json";
+import { normalizeEmail, normalizeLinkedInUrl } from "@/lib/linkedin-url";
 import {
   classifyJobBucket,
   getBucketLinksPath,
@@ -79,9 +80,9 @@ function profileToResumeData(profile: unknown): ResumeData | null {
       name: String(info.name ?? ""),
       title: String(info.title ?? ""),
       location: String(info.location ?? ""),
-      email: String(info.email ?? ""),
+      email: normalizeEmail(info.email ?? ""),
       phone: String(info.phone ?? ""),
-      linkedin: String(info.linkedin ?? ""),
+      linkedin: normalizeLinkedInUrl(info.linkedin ?? ""),
     },
     summary: typeof p.summary === "string" ? p.summary : "",
     skills: Array.isArray(p.skills) ? (p.skills as ResumeData["skills"]) : [],

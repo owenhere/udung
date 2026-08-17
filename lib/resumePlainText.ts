@@ -1,4 +1,5 @@
 import type { ResumeData } from "@/types";
+import { normalizeEmail, normalizeLinkedInUrl } from "@/lib/linkedin-url";
 
 /** Plain text resume matching the style used in data/cluely.md (sections, line breaks). */
 export function resumeDataToPlainText(resume: ResumeData): string {
@@ -7,10 +8,10 @@ export function resumeDataToPlainText(resume: ResumeData): string {
 
   if (info.name?.trim()) lines.push(info.name.trim());
   if (info.title?.trim()) lines.push(info.title.trim());
-  if (info.email?.trim()) lines.push(info.email.trim());
+  if (info.email?.trim()) lines.push(normalizeEmail(info.email));
   if (info.phone?.trim()) lines.push(info.phone.trim());
   if (info.location?.trim()) lines.push(info.location.trim());
-  if (info.linkedin?.trim()) lines.push(info.linkedin.trim());
+  if (info.linkedin?.trim()) lines.push(normalizeLinkedInUrl(info.linkedin));
 
   if (resume.summary?.trim()) {
     lines.push("");

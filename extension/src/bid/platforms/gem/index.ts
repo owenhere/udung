@@ -1,6 +1,7 @@
 import type { BidFormField, BidFillResult } from "../../shared/types";
 import type { BidJobProfileInfo } from "../../shared/api";
 import { normalizeQuestionKey } from "../../../chatgpt-parse";
+import { normalizeEmail, normalizeLinkedInUrl } from "../../../linkedin-url";
 import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
 import { maybeAutoSubmitBidApplication } from "../../shared/submit";
 import {
@@ -319,9 +320,9 @@ function profileValueForGemField(field: BidFormField, profile: BidJobProfileInfo
     const parts = profile.name.trim().split(/\s+/);
     return parts.length > 1 ? parts.slice(1).join(" ") : "";
   }
-  if (key === "gem-email") return profile.email || "";
+  if (key === "gem-email") return normalizeEmail(profile.email);
   if (key === "gem-phone") return (profile.phone || "").replace(/\D/g, "").replace(/^1(\d{10})$/, "$1");
-  if (key === "gem-linkedin") return profile.linkedin || "";
+  if (key === "gem-linkedin") return normalizeLinkedInUrl(profile.linkedin);
   if (key === "gem-location") return profile.location || "";
   if (/full legal name/i.test(field.label)) return profile.name || "";
   return "";

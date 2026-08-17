@@ -2,6 +2,7 @@ import type { BidFormField, BidFillResult } from "../../shared/types";
 import type { BidJobProfileInfo } from "../../shared/api";
 import { mapFreeformAnswerToChoiceOptions } from "../../../answer-bank-classify";
 import { normalizeQuestionKey } from "../../../chatgpt-parse";
+import { normalizeEmail, normalizeLinkedInUrl } from "../../../linkedin-url";
 import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
 import { maybeAutoSubmitBidApplication } from "../../shared/submit";
 
@@ -968,11 +969,11 @@ function profileValueForField(field: BidFormField, profile: BidJobProfileInfo): 
 
   if (key === "paylocity-firstName" || label.startsWith("first name")) return first;
   if (key === "paylocity-lastName" || label.startsWith("last name")) return last;
-  if (key === "paylocity-email" || label.includes("email")) return profile.email || "";
+  if (key === "paylocity-email" || label.includes("email")) return normalizeEmail(profile.email);
   if (key === "paylocity-cellPhone" || label.includes("mobile") || label.includes("cell")) {
     return profile.phone || "";
   }
-  if (key === "paylocity-linkedin" || label.includes("linkedin")) return profile.linkedin || "";
+  if (key === "paylocity-linkedin" || label.includes("linkedin")) return normalizeLinkedInUrl(profile.linkedin);
   // Address Line 1: ONLY real street. Never dump "San Antonio, TX" into the street
   // autocomplete — that clears City/State on Paylocity's address widget.
   if (

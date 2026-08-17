@@ -12,6 +12,7 @@ import { isBidApplicationSubmitted } from "./submit";
 import { getBidPlatformHandlers } from "./handlers";
 import { getBidPlatformStrategy, shouldFillFieldInAnswersPass } from "./platform";
 import { maybeAutoSubmitBidApplication } from "./submit";
+import { normalizeEmail, normalizeLinkedInUrl } from "../../linkedin-url";
 function isDeclineIntent(answer: string): boolean {
   return /decline|do not wish|don't wish|prefer not|choose not|wish to answer|wish to self/i.test(answer);
 }
@@ -554,9 +555,9 @@ function profileValueForLabel(label: string, profile: BidJobProfileInfo): string
   }
   if (key.includes("first name")) return profile.name.split(" ")[0] ?? profile.name;
   if (key.includes("last name")) return profile.name.split(" ").slice(1).join(" ") || profile.name;
-  if (key.includes("email")) return profile.email;
+  if (key.includes("email")) return normalizeEmail(profile.email);
   if (key.includes("phone")) return profile.phone;
-  if (key.includes("linkedin")) return profile.linkedin;
+  if (key.includes("linkedin")) return normalizeLinkedInUrl(profile.linkedin);
   if (isCurrentLocationLabel(label)) return profile.location;
   if (key.includes("current title") || key.includes("job title")) return profile.title;
   return null;

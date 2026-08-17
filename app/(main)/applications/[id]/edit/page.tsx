@@ -7,6 +7,7 @@ import { ResumePreview } from "@/components/ResumePreview";
 import { JsonEditor } from "@/components/JsonEditor";
 import { downloadResumeAsDocx } from "@/lib/docx";
 import type { ResumeTemplateData } from "@/types";
+import { normalizeEmail, normalizeLinkedInUrl } from "@/lib/linkedin-url";
 
 const DEFAULT_RESUME_JSON = `{
   "info": {
@@ -113,9 +114,9 @@ export default function EditApplicationPage() {
               name: String(raw.info.name ?? ""),
               title: String(raw.info.title ?? ""),
               location: String(raw.info.location ?? ""),
-              email: String(raw.info.email ?? ""),
+              email: normalizeEmail(raw.info.email ?? ""),
               phone: String(raw.info.phone ?? ""),
-              linkedin: String(raw.info.linkedin ?? ""),
+              linkedin: normalizeLinkedInUrl(raw.info.linkedin ?? ""),
             }
           : { name: "", title: "", location: "", email: "", phone: "", linkedin: "" };
       return {

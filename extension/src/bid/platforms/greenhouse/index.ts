@@ -19,6 +19,7 @@ import {
   isGreenhouseRaceFieldLabel,
 } from "./eeoc";
 import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
+import { normalizeEmail, normalizeLinkedInUrl } from "../../../linkedin-url";
 
 export {
   greenhouseHispanicEthnicityAnswerFromMap,
@@ -1051,7 +1052,7 @@ export function greenhouseProfileAnswerFromInfo(
   if (id === "first_name" && name) return parts[0] ?? name;
   if (id === "last_name" && name) return parts.length > 1 ? parts.slice(1).join(" ") : name;
   if (id === "preferred_name" && name) return parts[0] ?? name;
-  if (id === "email") return profileInfo.email?.trim() ?? "";
+  if (id === "email") return normalizeEmail(profileInfo.email);
   if (id === "phone") return profileInfo.phone?.trim() ?? "";
   if (id === "country") return "United States";
   if (
@@ -3309,9 +3310,9 @@ function profileValueForLabel(label: string, profile: BidJobProfileInfo): string
   }
   if (key.includes("first name")) return profile.name.split(" ")[0] ?? profile.name;
   if (key.includes("last name")) return profile.name.split(" ").slice(1).join(" ") || profile.name;
-  if (key.includes("email")) return profile.email;
+  if (key.includes("email")) return normalizeEmail(profile.email);
   if (key.includes("phone")) return profile.phone;
-  if (key.includes("linkedin")) return profile.linkedin;
+  if (key.includes("linkedin")) return normalizeLinkedInUrl(profile.linkedin);
   if (key.includes("current title") || key.includes("job title")) return profile.title;
   return null;
 }

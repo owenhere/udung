@@ -1,5 +1,6 @@
 import { promises as fs } from "fs";
 import path from "path";
+import { normalizeEmail, normalizeLinkedInUrl } from "@/lib/linkedin-url";
 
 const EXTENSION_STORAGE_DIR = process.env.EXTENSION_STORAGE_DIR || "data/job-json";
 
@@ -303,6 +304,12 @@ export function normalizeProfileExperienceFields(profile: Record<string, unknown
       profileInfo.title = normalized.title;
     } else if (titleInInfo && !titleOnProfile) {
       normalized.title = profileInfo.title;
+    }
+    if (typeof profileInfo.linkedin === "string") {
+      profileInfo.linkedin = normalizeLinkedInUrl(profileInfo.linkedin);
+    }
+    if (typeof profileInfo.email === "string") {
+      profileInfo.email = normalizeEmail(profileInfo.email);
     }
     normalized.info = profileInfo;
   }

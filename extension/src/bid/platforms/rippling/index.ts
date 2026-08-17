@@ -9,6 +9,7 @@ import {
   normalizeQuestionKey,
   questionLabelForMatch,
 } from "../../../chatgpt-parse";
+import { normalizeEmail, normalizeLinkedInUrl } from "../../../linkedin-url";
 import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
 import { maybeAutoSubmitBidApplication } from "../../shared/submit";
 import {
@@ -1776,9 +1777,9 @@ function profileValueForLabel(label: string, profile: BidJobProfileInfo): string
 
   if (key.includes("first name")) return profile.name.split(" ")[0] ?? profile.name;
   if (key.includes("last name")) return profile.name.split(" ").slice(1).join(" ") || profile.name;
-  if (key.includes("email")) return profile.email;
+  if (key.includes("email")) return normalizeEmail(profile.email);
   if (key.includes("phone")) return stripPhoneCountryCode(profile.phone);
-  if (key.includes("linkedin")) return profile.linkedin;
+  if (key.includes("linkedin")) return normalizeLinkedInUrl(profile.linkedin);
   if (key.includes("signature") && key.includes("full name")) return profile.name;
   if (key.includes("location")) return profile.location;
   return null;

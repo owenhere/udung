@@ -3,6 +3,7 @@
 import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
 import type { ResumeData, ExperienceItem } from "@/types";
+import { normalizeEmail, normalizeLinkedInUrl } from "@/lib/linkedin-url";
 
 const PDF_MARGIN_MM = 12;
 const LINE_HEIGHT_MM = 5;
@@ -103,7 +104,14 @@ export async function generateResumePdfFromData(resume: ResumeData, filename: st
     pdf.text(resume.info.title, PDF_MARGIN_MM, y);
     y += LINE_HEIGHT_MM;
   }
-  const contact = [resume.info.location, resume.info.email, resume.info.phone, resume.info.linkedin].filter(Boolean).join(" | ");
+  const contact = [
+    resume.info.location,
+    normalizeEmail(resume.info.email),
+    resume.info.phone,
+    normalizeLinkedInUrl(resume.info.linkedin),
+  ]
+    .filter(Boolean)
+    .join(" | ");
   if (contact) {
     pdf.setFontSize(9);
     pdf.text(contact, PDF_MARGIN_MM, y);

@@ -4,6 +4,7 @@ import {
   isWorkAuthorizationQuestionLabel,
   normalizeQuestionKey,
 } from "./chatgpt-parse";
+import { normalizeEmail, normalizeLinkedInUrl } from "./linkedin-url";
 
 export type AnswerBankCategory = "personal" | "technical" | "other";
 
@@ -96,11 +97,11 @@ export function profileFieldAnswerFromInfo(
     const parts = name.split(/\s+/);
     return parts.length > 1 ? parts.slice(1).join(" ") : name;
   }
-  if (key.includes("email") && info.email?.trim()) return info.email.trim();
+  if (key.includes("email") && info.email?.trim()) return normalizeEmail(info.email);
   if ((/^phone\b/.test(key) || key === "phone number") && info.phone?.trim()) {
     return info.phone.trim();
   }
-  if (key.includes("linkedin") && info.linkedin?.trim()) return info.linkedin.trim();
+  if (key.includes("linkedin") && info.linkedin?.trim()) return normalizeLinkedInUrl(info.linkedin);
   if (isGreenhouseAsyncLocationLabel(label) && info.location?.trim()) {
     return info.location.trim();
   }
@@ -179,7 +180,7 @@ export function profileTextAnswerFromJob(
   if (key === "country") return "United States";
   if (key.includes("linkedin")) {
     const info = profile?.info as Record<string, string> | undefined;
-    if (info?.linkedin?.trim()) return info.linkedin.trim();
+    if (info?.linkedin?.trim()) return normalizeLinkedInUrl(info.linkedin);
   }
   if (isGreenhouseAsyncLocationLabel(label)) {
     const info = profile?.info as Record<string, string> | undefined;

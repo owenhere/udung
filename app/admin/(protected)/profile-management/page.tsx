@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { format } from "date-fns";
+import { normalizeLinkedInUrl } from "@/lib/linkedin-url";
 
 interface Profile {
   _id: string;
@@ -109,9 +110,9 @@ export default function ProfileManagementPage() {
                   {profile.profile?.info?.phone ?? "—"}
                 </td>
                 <td className="px-4 py-3 text-zinc-700 dark:text-zinc-300">
-                  {profile.profile?.info?.linkedin ? (
+                  {normalizeLinkedInUrl(profile.profile?.info?.linkedin) ? (
                     <a
-                      href={profile.profile.info.linkedin}
+                      href={normalizeLinkedInUrl(profile.profile.info.linkedin)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-blue-600 hover:underline"

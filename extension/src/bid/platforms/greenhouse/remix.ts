@@ -18,6 +18,7 @@ import {
   questionLabelForMatch,
   questionLabelsMatchForFuzzy,
 } from "../../../chatgpt-parse";
+import { normalizeEmail, normalizeLinkedInUrl } from "../../../linkedin-url";
 import {
   collectGreenhouseFormFields,
   collectGreenhouseFormFieldsAsync,
@@ -1153,13 +1154,13 @@ function remixAnswerForLiveField(
       const parts = profileInfo.name.trim().split(/\s+/);
       return parts.length > 1 ? parts.slice(1).join(" ") : profileInfo.name.trim();
     }
-    if (id === "email" && profileInfo.email?.trim()) return profileInfo.email.trim();
+    if (id === "email" && profileInfo.email?.trim()) return normalizeEmail(profileInfo.email);
     if (id === "phone" && profileInfo.phone?.trim()) return profileInfo.phone.trim();
     if (
       (id.startsWith("question_") && field.label.toLowerCase().includes("linkedin")) ||
       id === "linkedin"
     ) {
-      if (profileInfo.linkedin?.trim()) return profileInfo.linkedin.trim();
+      if (profileInfo.linkedin?.trim()) return normalizeLinkedInUrl(profileInfo.linkedin);
     }
   }
 
@@ -1329,13 +1330,16 @@ async function fillRemixLiveField(params: {
     return ensureGreenhouseConsentChecked(field);
   }
 
-  const answer = remixAnswerForLiveField(
+  let answer = remixAnswerForLiveField(
     field,
     params.answers,
     params.gptQuestionLabels,
     params.profileInfo,
     params.scanFields
   );
+  if (isLinkedInProfileLabel(field.label) || isLinkedInProfileLabel(remixFieldLabel(field))) {
+    answer = normalizeLinkedInUrl(answer);
+  }
   if (!answer) {
     remixLog("live skip: no answer", { id, label: remixFieldLabel(field) });
     return false;

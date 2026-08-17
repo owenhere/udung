@@ -26,6 +26,7 @@ import {
 } from "../../../chatgpt-parse";
 
 import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
+import { normalizeEmail, normalizeLinkedInUrl } from "../../../linkedin-url";
 import {
   COVER_LETTER_DOCX_FILENAME,
   COVER_LETTER_DOCX_MIME,
@@ -1680,9 +1681,9 @@ function profileValueForLabel(label: string, profile: BidJobProfileInfo): string
   }
   if (key.includes("first name")) return profile.name.split(" ")[0] ?? profile.name;
   if (key.includes("last name")) return profile.name.split(" ").slice(1).join(" ") || profile.name;
-  if (key.includes("email")) return profile.email;
+  if (key.includes("email")) return normalizeEmail(profile.email);
   if (key.includes("phone")) return profile.phone;
-  if (key.includes("linkedin")) return profile.linkedin;
+  if (key.includes("linkedin")) return normalizeLinkedInUrl(profile.linkedin);
   if (isLeverStructuredLocationLabel(label)) return null;
   if (isLeverCurrentLocationLabel(label)) return null;
   if (key.includes("where will you reside") && key.includes("city")) return profile.location;
