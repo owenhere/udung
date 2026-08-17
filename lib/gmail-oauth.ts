@@ -117,10 +117,12 @@ export function buildGmailOAuthUrl(profileId: string): string {
     config.clientSecret,
     config.redirectUri
   );
+  // Do not use include_granted_scopes — a prior email-only grant would otherwise
+  // succeed without gmail.readonly when that scope is missing from the consent screen.
   const authUrl = oauth2.generateAuthUrl({
     access_type: "offline",
     prompt: "consent",
-    include_granted_scopes: true,
+    include_granted_scopes: false,
     scope: [
       "openid",
       "https://www.googleapis.com/auth/userinfo.email",
