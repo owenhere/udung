@@ -1,9 +1,21 @@
 import type { BidFormField, BidFillResult } from "../../shared/types";
 import type { BidJobProfileInfo } from "../../shared/api";
-import { mapFreeformAnswerToChoiceOptions } from "../../../answer-bank-classify";
+import {
+  mapFreeformAnswerToChoiceOptions,
+  profileFieldAnswerFromInfo,
+} from "../../../answer-bank-classify";
 import { normalizeQuestionKey } from "../../../chatgpt-parse";
 import { filterGptScanFields, GPT_ONLY_BID_STRATEGY } from "../../shared/gpt-policy";
 import { findBidSubmitButton, maybeAutoSubmitBidApplication } from "../../shared/submit";
+
+type JobdivaScanField = {
+  key: string;
+  label: string;
+  type?: string;
+  required?: boolean;
+  options?: string[];
+  resolvedAnswer?: string;
+};
 
 /** JobDiva bid policy — GPT for all non-file fields. */
 export const JOBDIVA_BID_STRATEGY = GPT_ONLY_BID_STRATEGY;
@@ -67,6 +79,71 @@ function clickElement(el: HTMLElement): void {
   el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
   el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
   el.click();
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs: number, intervalMs = 80): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await sleep(intervalMs);
+  }
+  return predicate();
+}
+
+function setReactCheckbox(input: HTMLInputElement, checked: boolean): void {
+  if (input.checked === checked) return;
+  // Do not dispatch click after setting checked — native click would toggle it back off.
+  const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked")?.set;
+  if (nativeSetter) nativeSetter.call(input, checked);
+  else input.checked = checked;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function visibleButtonText(el: HTMLElement): string {
+  return (el.textContent || "").replace(/\s+/g, " ").trim();
+}
+
+function jobdivaFooterButton(root: HTMLElement, pattern: RegExp): HTMLButtonElement | null {
+  const footer = root.querySelector(".job-app-btns") || root;
+  return (
+    [...footer.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
+      pattern.test(visibleButtonText(btn))
+    ) || null
+  );
+}
+
+function jobdivaModalMainTitle(root: HTMLElement): string {
+  return visibleButtonText(root.querySelector(".job-app-title-1") || document.createElement("div"));
+}
+
+function jobdivaSectionTitle(row: HTMLElement): string {
+  return visibleButtonText(row.querySelector(".job-app-field-sub-1") || document.createElement("div"));
+}
+
+function jobdivaSectionRows(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(".job-app-field-main")].filter((row) => {
+    return !!jobdivaSectionTitle(row) && isVisible(row);
+  });
+}
+
+function isJobdivaSectionIncomplete(row: HTMLElement): boolean {
+  const action = visibleButtonText(row.querySelector(".job-app-field-sub-2") || document.createElement("div"));
+  return /^add$/i.test(action);
+}
+
+function isJobdivaNestedSectionForm(root: HTMLElement): boolean {
+  const title = jobdivaModalMainTitle(root);
+  if (!title || /^my application$/i.test(title)) return false;
+  return !!jobdivaFooterButton(root, /^save$/i) && !!jobdivaFooterButton(root, /^back$/i);
+}
+
+function jobdivaHasSectionList(root: HTMLElement): boolean {
+  return jobdivaSectionRows(root).length > 0 && !isJobdivaNestedSectionForm(root);
+}
+
+function isConsentLabel(label: string): boolean {
+  return /consent|agree|text messages/i.test(label);
 }
 
 function isJobdivaModalOpen(id: string): boolean {
@@ -177,6 +254,7 @@ function collectCustomDropdownField(layout: HTMLElement, label: string): BidForm
     input: button as unknown as HTMLInputElement,
     options,
     choiceMode: "dropdown",
+    customSelect: true,
   };
 }
 
@@ -307,7 +385,7 @@ function collectLayoutField(layout: HTMLElement): BidFormField | null {
 
 function collectScreeningFields(root: HTMLElement): BidFormField[] {
   const fields: BidFormField[] = [];
-  root.querySelectorAll<HTMLElement>(".job-app-text-field").forEach((block, index) => {
+  root.querySelectorAll<HTMLElement>(".job-app-text-field").forEach((block) => {
     if (isJobdivaSmsConsentBlock(block)) return;
     const layout = block.querySelector<HTMLElement>(".jd-form-layout");
     if (!layout) return;
@@ -316,9 +394,31 @@ function collectScreeningFields(root: HTMLElement): BidFormField[] {
     const field = collectLayoutField(layout);
     if (!field) return;
     if (PROFILE_FIELD_KEYS.has(field.key)) return;
-    field.key = `jobdiva-screening-${normalizeQuestionKey(label) || index}`;
     fields.push(field);
   });
+  return fields;
+}
+
+function collectConsentFields(root: HTMLElement): BidFormField[] {
+  const fields: BidFormField[] = [];
+  for (const box of root.querySelectorAll<HTMLLabelElement>("label.jd-checkbox")) {
+    if (!isVisible(box)) continue;
+    const input = box.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    if (!input) continue;
+    const label = shortenConsentLabel(box.textContent || "");
+    if (!label || !isConsentLabel(label)) continue;
+    fields.push({
+      key: fieldKeyForLabel(label),
+      label,
+      type: "checkbox",
+      required: true,
+      element: box,
+      input,
+      groupInputs: [input],
+      options: ["Yes", "No"],
+      choiceMode: "single",
+    });
+  }
   return fields;
 }
 
@@ -351,6 +451,7 @@ function collectResumeField(root: HTMLElement): BidFormField | null {
 export function isJobdivaQuickApplyFormReady(): boolean {
   const root = jobdivaQuickApplyRoot();
   if (!root) return false;
+  if (jobdivaHasSectionList(root) || isJobdivaNestedSectionForm(root)) return true;
   const layouts = jobdivaFormLayouts(root);
   const hasNameOrEmail = layouts.some((layout) => {
     const label = normalizeText(labelFromLayout(layout));
@@ -476,11 +577,80 @@ export function collectJobdivaFormFields(): BidFormField[] {
     fields.push(field);
   }
 
+  for (const field of collectConsentFields(root)) {
+    if (seen.has(field.key)) continue;
+    seen.add(field.key);
+    fields.push(field);
+  }
+
   return fields;
 }
 
+async function openJobdivaSection(row: HTMLElement): Promise<boolean> {
+  const addLabel = [...row.querySelectorAll<HTMLElement>(".job-app-field-sub-2")].find((el) =>
+    /^add$/i.test(visibleButtonText(el))
+  );
+  clickElement(addLabel || row);
+  const opened = await waitUntil(() => {
+    const root = jobdivaQuickApplyRoot();
+    return !!root && isJobdivaNestedSectionForm(root);
+  }, 8000);
+  if (opened) await sleep(250);
+  return opened;
+}
+
+async function saveJobdivaNestedSection(): Promise<boolean> {
+  const enabled = await waitUntil(() => {
+    const current = jobdivaQuickApplyRoot();
+    const save = current ? jobdivaFooterButton(current, /^save$/i) : null;
+    return !!save && !save.disabled;
+  }, 4000, 120);
+  const root = jobdivaQuickApplyRoot();
+  const save = root ? jobdivaFooterButton(root, /^save$/i) : null;
+  if (!enabled || !save || save.disabled) return false;
+  clickElement(save);
+  return waitUntil(() => {
+    const next = jobdivaQuickApplyRoot();
+    return !!next && jobdivaHasSectionList(next);
+  }, 8000);
+}
+
+async function backFromJobdivaNestedSection(): Promise<void> {
+  const root = jobdivaQuickApplyRoot();
+  if (!root || !isJobdivaNestedSectionForm(root)) return;
+  const back = jobdivaFooterButton(root, /^back$/i);
+  if (back) clickElement(back);
+  await waitUntil(() => {
+    const next = jobdivaQuickApplyRoot();
+    return !!next && jobdivaHasSectionList(next);
+  }, 6000);
+}
+
 export async function collectJobdivaFormFieldsAsync(): Promise<BidFormField[]> {
-  return collectJobdivaFormFields();
+  const root = jobdivaQuickApplyRoot();
+  if (!root) return [];
+  if (!jobdivaHasSectionList(root)) return collectJobdivaFormFields();
+
+  const merged: BidFormField[] = [];
+  const seen = new Set<string>();
+  const titles = jobdivaSectionRows(root).map(jobdivaSectionTitle);
+
+  for (const title of titles) {
+    const current = jobdivaQuickApplyRoot();
+    if (!current) break;
+    const row = jobdivaSectionRows(current).find((r) => jobdivaSectionTitle(r) === title);
+    if (!row || !isJobdivaSectionIncomplete(row)) continue;
+    if (!(await openJobdivaSection(row))) continue;
+    for (const field of collectJobdivaFormFields()) {
+      if (seen.has(field.key)) continue;
+      seen.add(field.key);
+      merged.push(field);
+    }
+    await backFromJobdivaNestedSection();
+    await sleep(200);
+  }
+
+  return merged.length ? merged : collectJobdivaFormFields();
 }
 
 async function uploadPdfToJobdiva(fileInput: HTMLInputElement, pdfBytes: ArrayBuffer): Promise<void> {
@@ -516,21 +686,85 @@ async function uploadResumeViaDropzone(root: HTMLElement, pdfBytes: ArrayBuffer)
   return !!root.querySelector(".jd-dropzone-filecard");
 }
 
-function answerForField(field: BidFormField, answers: Record<string, string>): string {
+function jobdivaResumeAlreadyUploaded(root: HTMLElement): boolean {
+  return !!root.querySelector(".jd-dropzone-filecard");
+}
+
+function isJobdivaIdentityField(field: BidFormField): boolean {
+  if (field.type === "file") return false;
+  return PROFILE_FIELD_KEYS.has(field.key) || isJobdivaProfileLabel(field.label);
+}
+
+function shouldFillJobdivaField(
+  field: BidFormField,
+  fillMode: "all" | "profile" | "answers"
+): boolean {
+  if (fillMode === "all") return true;
+  if (field.type === "file") return true;
+  if (isJobdivaIdentityField(field) || isConsentLabel(field.label)) return true;
+  return fillMode === "answers";
+}
+
+function shouldOpenJobdivaSection(
+  title: string,
+  fillMode: "all" | "profile" | "answers"
+): boolean {
+  if (fillMode !== "profile") return true;
+  return /basic info/i.test(title) || /\bresume\b/i.test(title);
+}
+
+function applyJobdivaScanFieldHints(fields: BidFormField[], scanFields?: JobdivaScanField[]): void {
+  if (!scanFields?.length) return;
+  const byKey = new Map(scanFields.map((field) => [field.key, field]));
+  for (const field of fields) {
+    const snap =
+      byKey.get(field.key) ||
+      scanFields.find(
+        (item) => normalizeQuestionKey(item.label) === normalizeQuestionKey(field.label)
+      );
+    if (snap?.options?.length) field.options = snap.options;
+    if (snap?.type === "radio") field.type = "radio";
+    if (snap?.type === "select") field.type = "select";
+    if (snap?.type === "textarea") field.type = "textarea";
+  }
+}
+
+function resolveJobdivaAnswer(
+  field: BidFormField,
+  answers: Record<string, string>,
+  scanFields: JobdivaScanField[] | undefined,
+  profileInfo: BidJobProfileInfo
+): string {
+  const screeningKey = `jobdiva-screening-${normalizeQuestionKey(field.label)}`;
   const variants = [
     field.key,
+    screeningKey,
     normalizeQuestionKey(field.label),
     field.label.toLowerCase(),
     normalizeText(field.label),
   ];
   for (const key of variants) {
-    if (key && answers[key]) return answers[key];
+    if (key && answers[key]?.trim()) return answers[key].trim();
   }
-  return (
-    Object.entries(answers).find(
-      ([k]) => normalizeQuestionKey(k) === normalizeQuestionKey(field.label)
-    )?.[1] || ""
+  const fuzzy = Object.entries(answers).find(
+    ([key, value]) =>
+      value?.trim() && normalizeQuestionKey(key) === normalizeQuestionKey(field.label)
+  )?.[1];
+  if (fuzzy?.trim()) return fuzzy.trim();
+
+  const scan = scanFields?.find(
+    (item) =>
+      item.key === field.key ||
+      item.key === screeningKey ||
+      normalizeQuestionKey(item.label) === normalizeQuestionKey(field.label)
   );
+  if (scan?.resolvedAnswer?.trim()) return scan.resolvedAnswer.trim();
+
+  const fromProfile = profileFieldAnswerFromInfo(field.label, profileInfo);
+  if (fromProfile?.trim()) return fromProfile.trim();
+
+  if (isConsentLabel(field.label)) return "Yes";
+  return "";
 }
 
 async function fillTextField(input: HTMLInputElement | HTMLTextAreaElement, value: string): Promise<void> {
@@ -607,22 +841,23 @@ async function fillCustomDropdownField(field: BidFormField, value: string): Prom
 
   const menu = customSelect.querySelector<HTMLElement>(".dropdown-menu");
   const menuOpen = () =>
-    !!menu &&
-    (menu.classList.contains("show") ||
-      getComputedStyle(menu).display !== "none" ||
-      button.getAttribute("aria-expanded") === "true");
+    button.getAttribute("aria-expanded") === "true" ||
+    !!menu?.classList.contains("show") ||
+    (!!menu && getComputedStyle(menu).display !== "none");
 
   if (!menuOpen()) {
     clickElement(button);
-    await sleep(280);
+    await waitUntil(menuOpen, 1600, 80);
+    await sleep(60);
   }
 
-  const items = [...customSelect.querySelectorAll<HTMLElement>(".dropdown-item")].filter(isVisible);
+  // Closed Bootstrap menus are display:none; do not require isVisible.
+  const items = [...customSelect.querySelectorAll<HTMLElement>(".dropdown-item")];
   const match =
     items.find((item) => normalizeText(item.textContent || "") === target) ||
     items.find((item) => {
-      const t = normalizeText(item.textContent || "");
-      return t.includes(target) || target.includes(t);
+      const text = normalizeText(item.textContent || "");
+      return text === target || text.includes(target) || target.includes(text);
     });
 
   if (!match) {
@@ -630,9 +865,27 @@ async function fillCustomDropdownField(field: BidFormField, value: string): Prom
     return false;
   }
 
-  clickElement(match);
-  await sleep(200);
-  return true;
+  const checkbox = match.querySelector<HTMLInputElement>('input[type="checkbox"]');
+  if (checkbox) clickElement(checkbox);
+  else clickElement(match);
+  await sleep(80);
+  if (checkbox) {
+    if (!checkbox.checked) setReactCheckbox(checkbox, true);
+  } else {
+    clickElement(match);
+  }
+  for (const item of items) {
+    if (item === match) continue;
+    const other = item.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    if (other?.checked) setReactCheckbox(other, false);
+  }
+  await sleep(180);
+  if (menuOpen()) {
+    clickElement(button);
+    await sleep(80);
+  }
+  const selectedText = normalizeText(button.textContent || "");
+  return !checkbox || checkbox.checked || selectedText.includes(target) || target.includes(selectedText);
 }
 
 function shouldCheckConsentCheckbox(value: string): boolean {
@@ -652,9 +905,11 @@ async function fillSingleCheckbox(field: BidFormField, value: string): Promise<b
       (field.element.querySelector(`label[for="${input.id}"]`) as HTMLElement | null) ||
       input;
     clickElement(clickTarget);
-    await sleep(100);
+    await sleep(80);
+    if (input.checked !== shouldCheck) setReactCheckbox(input, shouldCheck);
+    await sleep(80);
   }
-  return shouldCheck === input.checked || shouldCheck;
+  return input.checked === shouldCheck;
 }
 
 async function fillJobdivaField(
@@ -704,6 +959,109 @@ async function fillJobdivaField(
   return false;
 }
 
+function mergeUnanswered(
+  into: BidFillResult["unanswered"],
+  seen: Set<string>,
+  extra: BidFillResult["unanswered"]
+): void {
+  for (const item of extra) {
+    if (seen.has(item.key)) continue;
+    seen.add(item.key);
+    into.push(item);
+  }
+}
+
+async function fillVisibleJobdivaFields(params: {
+  profileInfo: BidJobProfileInfo;
+  answers: Record<string, string>;
+  pdfBytes?: ArrayBuffer | null;
+  fillMode: "all" | "profile" | "answers";
+  scanFields?: JobdivaScanField[];
+}): Promise<{ filledCount: number; unanswered: BidFillResult["unanswered"] }> {
+  const { profileInfo, answers, pdfBytes, fillMode, scanFields } = params;
+  const root = jobdivaQuickApplyRoot();
+  if (!root) return { filledCount: 0, unanswered: [] };
+
+  const fields = collectJobdivaFormFields();
+  applyJobdivaScanFieldHints(fields, scanFields);
+
+  let filledCount = 0;
+  const unanswered: BidFillResult["unanswered"] = [];
+  const unansweredSeen = new Set<string>();
+  const reportUnanswered = fillMode === "all" || fillMode === "answers";
+
+  for (const field of fields) {
+    if (!shouldFillJobdivaField(field, fillMode)) continue;
+
+    if (field.type === "file") {
+      if (!pdfBytes) continue;
+      const current = jobdivaQuickApplyRoot();
+      if (current && jobdivaResumeAlreadyUploaded(current)) continue;
+      const uploaded = await fillJobdivaField(field, "resume.pdf", pdfBytes);
+      if (uploaded) filledCount++;
+      continue;
+    }
+
+    const answer = resolveJobdivaAnswer(field, answers, scanFields, profileInfo);
+    if (!answer.trim()) {
+      if (reportUnanswered && field.required && !unansweredSeen.has(field.key)) {
+        unansweredSeen.add(field.key);
+        unanswered.push({
+          label: field.label,
+          key: field.key,
+          suggestedCategory: "other",
+        });
+      }
+      continue;
+    }
+    if (await fillJobdivaField(field, answer, pdfBytes)) filledCount++;
+  }
+
+  return { filledCount, unanswered };
+}
+
+async function fillJobdivaSectionedForm(params: {
+  profileInfo: BidJobProfileInfo;
+  answers: Record<string, string>;
+  pdfBytes?: ArrayBuffer | null;
+  fillMode: "all" | "profile" | "answers";
+  scanFields?: JobdivaScanField[];
+}): Promise<{ filledCount: number; unanswered: BidFillResult["unanswered"] }> {
+  let filledCount = 0;
+  const unanswered: BidFillResult["unanswered"] = [];
+  const unansweredSeen = new Set<string>();
+
+  const applyResult = (result: { filledCount: number; unanswered: BidFillResult["unanswered"] }) => {
+    filledCount += result.filledCount;
+    mergeUnanswered(unanswered, unansweredSeen, result.unanswered);
+  };
+
+  let root = jobdivaQuickApplyRoot();
+  if (root && isJobdivaNestedSectionForm(root)) {
+    applyResult(await fillVisibleJobdivaFields(params));
+    if (!(await saveJobdivaNestedSection())) await backFromJobdivaNestedSection();
+    await sleep(200);
+  }
+
+  root = jobdivaQuickApplyRoot();
+  if (!root) return { filledCount, unanswered };
+
+  const titles = jobdivaSectionRows(root).map(jobdivaSectionTitle);
+  for (const title of titles) {
+    if (!shouldOpenJobdivaSection(title, params.fillMode)) continue;
+    const current = jobdivaQuickApplyRoot();
+    if (!current) break;
+    const row = jobdivaSectionRows(current).find((item) => jobdivaSectionTitle(item) === title);
+    if (!row || !isJobdivaSectionIncomplete(row)) continue;
+    if (!(await openJobdivaSection(row))) continue;
+    applyResult(await fillVisibleJobdivaFields(params));
+    if (!(await saveJobdivaNestedSection())) await backFromJobdivaNestedSection();
+    await sleep(200);
+  }
+
+  return { filledCount, unanswered };
+}
+
 export async function fillJobdivaBidForm(params: {
   profileInfo: BidJobProfileInfo;
   answers: Record<string, string>;
@@ -720,9 +1078,8 @@ export async function fillJobdivaBidForm(params: {
     resolvedAnswer?: string;
   }>;
 }): Promise<BidFillResult> {
-  const { answers, pdfBytes, autoSubmit, skipNavigate, fillMode = "all", scanFields } =
+  const { profileInfo, answers, pdfBytes, autoSubmit, skipNavigate, fillMode = "all", scanFields } =
     params;
-  void params.profileInfo;
 
   if (!skipNavigate) {
     const prep = await prepareJobdivaApplyPage();
@@ -762,57 +1119,17 @@ export async function fillJobdivaBidForm(params: {
     };
   }
 
-  let fields = collectJobdivaFormFields();
-  if (scanFields?.length && fillMode === "answers") {
-    const byKey = new Map(scanFields.map((field) => [field.key, field]));
-    for (const field of fields) {
-      const snap = byKey.get(field.key);
-      if (snap?.options?.length) field.options = snap.options;
-      if (snap?.type) {
-        if (snap.type === "radio") field.type = "radio";
-        if (snap.type === "select") field.type = "select";
-        if (snap.type === "textarea") field.type = "textarea";
-      }
-    }
-  }
-
-  let filledCount = 0;
-  const unanswered: BidFillResult["unanswered"] = [];
-  const unansweredSeen = new Set<string>();
-
-  const shouldFillAnswers = fillMode === "all" || fillMode === "answers";
-  const shouldFillProfile = fillMode === "all" || fillMode === "profile";
-
-  for (const field of fields) {
-    if (field.type === "file") {
-      if (!shouldFillProfile || !pdfBytes) continue;
-      const uploaded = await fillJobdivaField(field, "resume.pdf", pdfBytes);
-      if (uploaded) filledCount++;
-      continue;
-    }
-
-    if (!shouldFillAnswers) continue;
-
-    const answer = answerForField(field, answers);
-    if (!answer.trim()) {
-      if (field.required && !unansweredSeen.has(field.key)) {
-        unansweredSeen.add(field.key);
-        unanswered.push({
-          label: field.label,
-          key: field.key,
-          suggestedCategory: "other",
-        });
-      }
-      continue;
-    }
-    if (await fillJobdivaField(field, answer)) filledCount++;
-  }
+  const fillParams = { profileInfo, answers, pdfBytes, fillMode, scanFields };
+  const sectioned = jobdivaHasSectionList(root) || isJobdivaNestedSectionForm(root);
+  const filled = sectioned
+    ? await fillJobdivaSectionedForm(fillParams)
+    : await fillVisibleJobdivaFields(fillParams);
 
   if (fillMode === "profile") {
     return {
       ok: true,
       platform: "jobdiva",
-      filledCount,
+      filledCount: filled.filledCount,
       unanswered: [],
       submitted: false,
     };
@@ -826,7 +1143,7 @@ export async function fillJobdivaBidForm(params: {
   const autoResult = await maybeAutoSubmitBidApplication({
     platform: "jobdiva",
     autoSubmit,
-    unanswered,
+    unanswered: filled.unanswered,
     fillMode,
     settleMs: 1500,
   });
@@ -837,8 +1154,8 @@ export async function fillJobdivaBidForm(params: {
   return {
     ok: true,
     platform: "jobdiva",
-    filledCount,
-    unanswered,
+    filledCount: filled.filledCount,
+    unanswered: filled.unanswered,
     submitted,
     submitClicked: autoResult.submitClicked === true,
     captchaRequired: autoResult.captchaRequired === true,
