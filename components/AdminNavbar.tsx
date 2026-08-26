@@ -5,51 +5,64 @@ import { usePathname } from "next/navigation";
 import { signOut } from "next-auth/react";
 
 const adminNavItems = [
-  { href: "/admin/user-management", label: "User Management" },
-  { href: "/admin/profile-management", label: "Profile Management" },
-  { href: "/admin/prompt-management", label: "Prompt Management" },
-  { href: "/admin/resume-template-management", label: "Resume Templates" },
+  { href: "/admin/dashboard", label: "Dashboard" },
+  { href: "/admin/applications", label: "Applications" },
+  { href: "/admin/interviews", label: "Interviews" },
+  { href: "/admin/user-management", label: "Users" },
+  { href: "/admin/profile-management", label: "Profiles" },
+  { href: "/admin/prompt-management", label: "Prompts" },
+  { href: "/admin/resume-template-management", label: "Templates" },
+  { href: "/calendar", label: "Calendar" },
 ];
+
+function isNavActive(pathname: string, href: string) {
+  if (href === "/calendar") {
+    return pathname === "/calendar" || pathname.startsWith("/interviews/");
+  }
+  return pathname === href || pathname.startsWith(href + "/");
+}
 
 export function AdminNavbar() {
   const pathname = usePathname();
+
   return (
-    <nav className="fixed top-0 left-0 right-0 z-50 flex h-14 items-center border-b border-red-200 bg-red-50 px-4 shadow-sm dark:border-red-900/50 dark:bg-zinc-900">
-      <div className="mx-auto flex w-full max-w-6xl items-center justify-between">
-        <Link href="/admin" className="text-lg font-semibold text-red-800 dark:text-red-200">
-          Admin Portal
+    <nav className="fixed top-0 left-0 right-0 z-50 border-b border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
+      <div className="flex h-12 w-full items-center gap-3 px-3 sm:px-4">
+        <Link
+          href="/admin/dashboard"
+          className="shrink-0 whitespace-nowrap text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-50"
+        >
+          Admin
         </Link>
-        <div className="flex items-center gap-1">
-          {adminNavItems.map((item) => {
-            const isActive = pathname === item.href || pathname.startsWith(item.href + "/");
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`rounded-md px-3 py-2 text-sm font-medium transition-colors ${
-                  isActive
-                    ? "bg-red-700 text-white dark:bg-red-600"
-                    : "text-red-700 hover:bg-red-100 dark:text-red-300 dark:hover:bg-red-900/50"
-                }`}
-              >
-                {item.label}
-              </Link>
-            );
-          })}
-          <Link
-            href="/dashboard"
-            className="rounded-md px-3 py-2 text-sm font-medium text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
-          >
-            User Portal
-          </Link>
-          <button
-            type="button"
-            onClick={() => signOut({ callbackUrl: "/admin" })}
-            className="ml-2 rounded-md px-3 py-2 text-sm font-medium text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-          >
-            Sign out
-          </button>
+
+        <div className="min-w-0 flex-1 overflow-x-auto">
+          <div className="flex w-max items-center gap-0.5">
+            {adminNavItems.map((item) => {
+              const active = isNavActive(pathname, item.href);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={`shrink-0 rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
+                    active
+                      ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
+          </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => signOut({ callbackUrl: "/admin/auth" })}
+          className="shrink-0 rounded-md px-2.5 py-1.5 text-xs font-medium text-zinc-500 whitespace-nowrap hover:bg-zinc-100 hover:text-zinc-900 sm:text-sm dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+        >
+          Sign out
+        </button>
       </div>
     </nav>
   );

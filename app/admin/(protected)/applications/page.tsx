@@ -199,7 +199,7 @@ export default function ApplicationsPage() {
             {batchDeleting ? "Deleting..." : `Delete selected${selectedIds.size > 0 ? ` (${selectedIds.size})` : ""}`}
           </button>
           <Link
-            href="/applications/new"
+            href="/admin/applications/new"
             className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
           >
             Create application manually
@@ -273,7 +273,7 @@ export default function ApplicationsPage() {
               <tr
                 key={app._id}
                 className="cursor-pointer border-b border-zinc-100 transition-colors hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/50"
-                onClick={() => router.push(`/applications/${app._id}`)}
+                onClick={() => router.push(`/admin/applications/${app._id}`)}
               >
                 <td className="w-10 px-2 py-3" onClick={(e) => e.stopPropagation()}>
                   <input

@@ -14,6 +14,11 @@ export function isLinkedInUrl(url: string): boolean {
   return /linkedin\.com/i.test((url || "").trim());
 }
 
+/** Personio ATS (Germany/EU) — not collected for US JobRight runs. */
+export function isPersonioUrl(url: string): boolean {
+  return /personio\.(de|com)\b/i.test((url || "").trim());
+}
+
 /**
  * Run browser code as a plain string so tsx/esbuild `__name` helpers are NOT
  * serialized into the page (that caused: "__name is not defined").

@@ -49,7 +49,13 @@ export async function POST(request: Request) {
     const userAdmin = (user as { isAdmin?: boolean }).isAdmin;
     const userTemplateIds = ((user as { accessibleTemplates?: ObjectId[] }).accessibleTemplates ?? []) as ObjectId[];
     const requestedId = new ObjectId(templateIdParam);
-    if (!userAdmin && !userTemplateIds.some((tid) => tid.toString() === requestedId.toString())) {
+    // Allow any authenticated user to export with any template when they have no
+    // assigned list (needed for caller interview resume PDF). Otherwise enforce ACL.
+    if (
+      !userAdmin &&
+      userTemplateIds.length > 0 &&
+      !userTemplateIds.some((tid) => tid.toString() === requestedId.toString())
+    ) {
       return NextResponse.json({ error: "Forbidden: template not accessible" }, { status: 403 });
     }
 

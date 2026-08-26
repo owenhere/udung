@@ -28,6 +28,13 @@ export function isLinkedInJobLink(url: string): boolean {
   return /linkedin\.com/i.test((url || "").trim());
 }
 
+/**
+ * Personio (jobs.personio.de / .com) is a German/EU ATS — skip for US JobRight collects.
+ */
+export function isPersonioJobLink(url: string): boolean {
+  return /personio\.(de|com)\b/i.test((url || "").trim());
+}
+
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

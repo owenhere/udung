@@ -6,6 +6,7 @@ import {
   collectJobUrls,
   extractJobFromPage,
   isLinkedInUrl,
+  isPersonioUrl,
   markJobApplied,
 } from "./jobright-scrape.js";
 
@@ -20,6 +21,7 @@ export type WorkerProgress = {
   skippedDuplicates: number;
   skippedNoMatch: number;
   skippedLinkedIn: number;
+  skippedPersonio: number;
   running: boolean;
   lastError?: string;
   finished?: boolean;
@@ -55,6 +57,7 @@ export async function runProfileWorker(
     skippedDuplicates: 0,
     skippedNoMatch: 0,
     skippedLinkedIn: 0,
+    skippedPersonio: 0,
     running: true,
   };
   const emit = (patch: Partial<WorkerProgress> = {}) => {
@@ -158,6 +161,9 @@ export async function runProfileWorker(
         if (isLinkedInUrl(applicationUrl) || isLinkedInUrl(jobUrl)) {
           progress.skippedLinkedIn++;
           emit({ status: `Skipped LinkedIn · saved ${progress.saved}/${options.targetSaves}` });
+        } else if (isPersonioUrl(applicationUrl) || isPersonioUrl(jobUrl)) {
+          progress.skippedPersonio++;
+          emit({ status: `Skipped Personio · saved ${progress.saved}/${options.targetSaves}` });
         } else if (!job.ok) {
           emit({ status: job.error || "Extract failed" });
         } else {

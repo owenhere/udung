@@ -30,6 +30,7 @@ type JrWorkerState = {
   skippedDuplicates: number;
   skippedNoMatch: number;
   skippedLinkedIn: number;
+  skippedPersonio: number;
   status: string;
   phase?: string;
   running?: boolean;
@@ -67,6 +68,7 @@ function mapRunnerRun(run: Record<string, unknown> | null | undefined): JrRunSta
       skippedDuplicates: Number(w.skippedDuplicates) || 0,
       skippedNoMatch: Number(w.skippedNoMatch) || 0,
       skippedLinkedIn: Number(w.skippedLinkedIn) || 0,
+      skippedPersonio: Number(w.skippedPersonio) || 0,
       status: String(w.status || ""),
       phase: typeof w.phase === "string" ? w.phase : undefined,
       running: w.running === true,
@@ -152,6 +154,7 @@ export async function startJobRightRun(jobs: JrJob[]): Promise<void> {
           skippedDuplicates: 0,
           skippedNoMatch: 0,
           skippedLinkedIn: 0,
+          skippedPersonio: 0,
           status: "Queued (parallel runner)…",
           running: true,
         },

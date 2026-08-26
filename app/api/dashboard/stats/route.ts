@@ -3,7 +3,6 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { collections } from "@/lib/db";
-import { ObjectId } from "mongodb";
 import { startOfDay, startOfWeek, startOfMonth, startOfYear, subDays, subWeeks, subMonths, subYears } from "date-fns";
 
 export async function GET(request: Request) {
@@ -12,22 +11,16 @@ export async function GET(request: Request) {
     if (!session?.user?.email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    const db = await getDb();
-    const user = await db.collection(collections.users).findOne({
-      email: session.user.email,
-    });
-    if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
     const isAdmin = (session.user as { isAdmin?: boolean }).isAdmin;
-    const profileIds = (user.accessibleProfiles || []) as ObjectId[];
-    let appFilter: { associatedProfile?: { $in: ObjectId[] } } = {};
     if (!isAdmin) {
-      appFilter.associatedProfile = { $in: profileIds };
+      return NextResponse.json({ error: "Admin only" }, { status: 403 });
     }
 
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const fromParam = searchParams.get("from");
     const toParam = searchParams.get("to");
-    const period = searchParams.get("period") ?? "month"; // day | week | month | year
+    const period = searchParams.get("period") ?? "month";
 
     const now = new Date();
     let rangeStart: Date;
@@ -54,28 +47,26 @@ export async function GET(request: Request) {
     } else {
       dateFilter.createdAt = { $gte: rangeStart, $lte: now };
     }
-    const appFilterWithDate = { ...appFilter, ...dateFilter };
 
-    const [applicationsCount, profilesCount, applicationsInRange, applicationsByDay] = await Promise.all([
-      db.collection(collections.applications).countDocuments(appFilter),
-      isAdmin
-        ? db.collection(collections.profiles).countDocuments({})
-        : Promise.resolve(profileIds.length),
-      db.collection(collections.applications).countDocuments(appFilterWithDate),
-      db
-        .collection(collections.applications)
-        .aggregate([
-          { $match: appFilterWithDate },
-          {
-            $group: {
-              _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
-              count: { $sum: 1 },
+    const [applicationsCount, profilesCount, applicationsInRange, applicationsByDay] =
+      await Promise.all([
+        db.collection(collections.applications).countDocuments({}),
+        db.collection(collections.profiles).countDocuments({}),
+        db.collection(collections.applications).countDocuments(dateFilter),
+        db
+          .collection(collections.applications)
+          .aggregate([
+            { $match: dateFilter },
+            {
+              $group: {
+                _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
+                count: { $sum: 1 },
+              },
             },
-          },
-          { $sort: { _id: 1 } },
-        ])
-        .toArray(),
-    ]);
+            { $sort: { _id: 1 } },
+          ])
+          .toArray(),
+      ]);
 
     return NextResponse.json({
       applicationsCount,

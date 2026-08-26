@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { format } from "date-fns";
 import { normalizeLinkedInUrl } from "@/lib/linkedin-url";
+import { ProfileCalendarColorPicker } from "@/components/ProfileCalendarColorPicker";
 
 interface Profile {
   _id: string;
@@ -18,6 +19,7 @@ interface Profile {
   };
   roles?: string[];
   useForJobSave?: boolean;
+  calendarColor?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -36,6 +38,18 @@ export default function ProfileManagementPage() {
       })
       .catch(() => setLoading(false));
   }, []);
+
+  const handleColor = async (id: string, hex: string) => {
+    const res = await fetch(`/api/profiles/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ calendarColor: hex }),
+    });
+    if (!res.ok) return;
+    setProfiles((prev) =>
+      prev.map((p) => (p._id === id ? { ...p, calendarColor: hex } : p))
+    );
+  };
 
   const handleDelete = async (id: string, e: React.MouseEvent) => {
     e.preventDefault();
@@ -71,6 +85,7 @@ export default function ProfileManagementPage() {
           <thead className="border-b border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800">
             <tr>
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Name</th>
+              <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Color</th>
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Use</th>
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Email</th>
               <th className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">Roles</th>
@@ -91,6 +106,17 @@ export default function ProfileManagementPage() {
               >
                 <td className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">
                   {profile.profile?.info?.name ?? "—"}
+                </td>
+                <td
+                  className="px-4 py-3"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <ProfileCalendarColorPicker
+                    compact
+                    profileId={profile._id}
+                    value={profile.calendarColor}
+                    onChange={(hex) => void handleColor(profile._id, hex)}
+                  />
                 </td>
                 <td className="px-4 py-3 text-zinc-700 dark:text-zinc-300">
                   {profile.useForJobSave === false ? "No" : "Yes"}

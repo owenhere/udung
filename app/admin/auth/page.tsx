@@ -40,7 +40,7 @@ export default function AdminAuthPage() {
         setLoading(false);
         return;
       }
-      router.push("/admin/user-management");
+      router.push("/admin/dashboard");
       router.refresh();
     } catch {
       setError("Something went wrong.");

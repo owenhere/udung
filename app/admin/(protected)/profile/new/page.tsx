@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { JsonEditor } from "@/components/JsonEditor";
 import { ProfileBidPromptConditions } from "@/components/ProfileBidPromptConditions";
+import { ProfileCalendarColorPicker } from "@/components/ProfileCalendarColorPicker";
 import { ProfileRolesMultiSelect } from "@/components/ProfileRolesMultiSelect";
 import { ProfileUseForJobSaveToggle } from "@/components/ProfileUseForJobSaveToggle";
 
@@ -34,6 +35,7 @@ export default function NewProfilePage() {
   const [roles, setRoles] = useState<string[]>([]);
   const [useForJobSave, setUseForJobSave] = useState(true);
   const [bidPromptConditions, setBidPromptConditions] = useState("");
+  const [calendarColor, setCalendarColor] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -60,6 +62,7 @@ export default function NewProfilePage() {
           roles,
           useForJobSave,
           bidPromptConditions,
+          calendarColor,
         }),
       });
       const data = await res.json();
@@ -100,6 +103,12 @@ export default function NewProfilePage() {
         </button>
       </div>
       {error && <p className="mb-2 text-sm text-red-600 dark:text-red-400">{error}</p>}
+      <div className="mb-4">
+        <ProfileCalendarColorPicker
+          value={calendarColor}
+          onChange={setCalendarColor}
+        />
+      </div>
       <ProfileUseForJobSaveToggle
         checked={useForJobSave}
         onChange={setUseForJobSave}

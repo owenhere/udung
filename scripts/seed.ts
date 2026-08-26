@@ -13,82 +13,324 @@ const DEFAULT_TEMPLATE = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>{{info.name}} - Resume</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{info.name}} — Resume</title>
   <style>
-    body { font-family: Arial, Helvetica, sans-serif; color: #222; line-height: 1.6; background: #f5f5f5; padding: 40px; }
-    .resume { max-width: 900px; margin: auto; background: #fff; padding: 40px; }
-    h1 { font-size: 32px; margin-bottom: 4px; }
-    h2 { font-size: 18px; color: #555; margin-bottom: 12px; }
-    h3 { font-size: 16px; margin-top: 16px; }
-    .contact { font-size: 14px; color: #444; margin-bottom: 24px; }
-    section { margin-top: 32px; }
-    .section-title { font-size: 16px; font-weight: bold; border-bottom: 1px solid #ddd; padding-bottom: 4px; margin-bottom: 12px; text-transform: uppercase; }
-    .summary, .experience-description, .education-summary, .certification-summary { white-space: pre-line; font-size: 14px; }
-    .skill-category { font-weight: bold; }
-    ul { margin: 6px 0 0 18px; }
-    .meta { font-size: 13px; color: #666; }
+:root {
+  --text: #0f172a;
+  --body: #1e293b;
+  --muted: #64748b;
+  --line: #cbd5e1;
+  --accent: #1d4ed8;
+  --soft: #f8fafc;
+  --white: #ffffff;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 36px 40px;
+  font-family: Calibri, "Segoe UI", Arial, Helvetica, sans-serif;
+  font-size: 11pt;
+  line-height: 1.4;
+  color: var(--body);
+  background: var(--white);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+.resume {
+  max-width: 8.5in;
+  margin: 0 auto;
+}
+
+/* ===== HEADER ===== */
+header {
+  text-align: center;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 2px solid var(--text);
+}
+header h1 {
+  margin: 0;
+  font-size: 22pt;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  color: var(--text);
+  line-height: 1.15;
+}
+header .title {
+  margin: 4px 0 0;
+  font-size: 12pt;
+  font-weight: 600;
+  color: var(--accent);
+  letter-spacing: 0.15px;
+}
+.contact {
+  margin-top: 8px;
+  font-size: 10pt;
+  color: var(--body);
+  line-height: 1.5;
+}
+.contact a {
+  color: var(--body);
+  text-decoration: none;
+}
+.contact .dot {
+  color: var(--muted);
+  padding: 0 3px;
+}
+
+/* ===== SECTIONS ===== */
+section {
+  margin-top: 13px;
+}
+section h2 {
+  margin: 0 0 7px;
+  padding-bottom: 3px;
+  font-size: 11pt;
+  font-weight: 700;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+  color: var(--text);
+  border-bottom: 1.5px solid var(--text);
+}
+
+/* ===== SUMMARY ===== */
+.summary {
+  margin: 0;
+  font-size: 10.5pt;
+  line-height: 1.45;
+  color: var(--body);
+  text-align: left;
+}
+
+/* ===== EXPERIENCE / PROJECTS ===== */
+.job,
+.project,
+.edu,
+.cert {
+  margin: 0 0 11px;
+}
+.job:last-child,
+.project:last-child,
+.edu:last-child,
+.cert:last-child {
+  margin-bottom: 0;
+}
+.row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.job h3,
+.project h3,
+.edu h3,
+.cert h3 {
+  margin: 0;
+  font-size: 11pt;
+  font-weight: 700;
+  color: var(--text);
+}
+.dates {
+  flex-shrink: 0;
+  font-size: 10pt;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.subline {
+  margin: 1px 0 0;
+  font-size: 10.5pt;
+  color: var(--body);
+}
+.subline .org {
+  font-weight: 700;
+  color: var(--accent);
+}
+.subline .dot {
+  color: var(--muted);
+  padding: 0 4px;
+}
+
+/* Real bullets — copy/paste + ATS friendly */
+ul.bullets {
+  margin: 5px 0 0;
+  padding: 0 0 0 18px;
+  list-style-type: disc;
+  color: var(--text);
+}
+ul.bullets li {
+  margin: 0 0 3.5px;
+  padding: 0;
+  font-size: 10.5pt;
+  line-height: 1.4;
+  color: var(--body);
+  text-align: left;
+}
+ul.bullets li::marker {
+  color: var(--text);
+}
+
+/* ===== EDUCATION ===== */
+.edu .subline .org {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* ===== SKILLS (single-line rows for ATS) ===== */
+.skills p {
+  margin: 0 0 4px;
+  font-size: 10.5pt;
+  line-height: 1.4;
+  color: var(--body);
+}
+.skills p:last-child { margin-bottom: 0; }
+.skills .label {
+  font-weight: 700;
+  color: var(--text);
+}
+
+/* ===== CERTIFICATIONS ===== */
+.cert .subline {
+  color: var(--accent);
+  font-weight: 500;
+}
+.cert .subline .dot {
+  color: var(--accent);
+}
+
+.project .tech {
+  margin-top: 2px;
+  font-size: 10pt;
+  color: var(--muted);
+}
+
+@media print {
+  body { padding: 0.45in 0.55in; }
+  a { color: inherit !important; text-decoration: none; }
+  header { border-bottom-color: #000; }
+  section h2 { border-bottom-color: #000; }
+}
+@media (max-width: 640px) {
+  body { padding: 18px 14px; }
+  header h1 { font-size: 18pt; }
+  .row { flex-direction: column; gap: 1px; }
+  .dates { white-space: normal; }
+}
   </style>
 </head>
 <body>
   <main class="resume">
+
     <header>
       <h1>{{info.name}}</h1>
-      <h2>{{info.title}}</h2>
-      <div class="contact">{{info.location}} | {{info.email}} | {{info.phone}} | {{info.linkedin}}</div>
+      {{#if info.title}}<p class="title">{{info.title}}</p>{{/if}}
+      <p class="contact">
+        {{#if info.location}}{{info.location}}{{/if}}{{#if info.email}}{{#if info.location}} | {{/if}}<a href="mailto:{{info.email}}">{{info.email}}</a>{{/if}}{{#if info.phone}}{{#if info.location}}{{#if info.email}} | {{else}} | {{/if}}{{else}}{{#if info.email}} | {{/if}}{{/if}}{{info.phone}}{{/if}}{{#if info.linkedin}}{{#if info.location}}{{#if info.email}} | {{else}}{{#if info.phone}} | {{else}} | {{/if}}{{/if}}{{else}}{{#if info.email}}{{#if info.phone}} | {{else}} | {{/if}}{{else}}{{#if info.phone}} | {{/if}}{{/if}}{{/if}}<a href="{{info.linkedin}}" target="_blank" rel="noopener noreferrer">{{info.linkedin}}</a>{{/if}}
+      </p>
     </header>
+
     {{#if summary}}
     <section>
-      <div class="section-title">Summary</div>
+      <h2>Professional Summary</h2>
       <p class="summary">{{summary}}</p>
     </section>
     {{/if}}
-    {{#if skills}}
+
+    {{#if experience.length}}
     <section>
-      <div class="section-title">Skills</div>
-      {{#each skills}}
-      <div class="skill-item">
-        <span class="skill-category">{{category}}</span>
-        <ul>{{#each skills}}<li>{{this}}</li>{{/each}}</ul>
-      </div>
-      {{/each}}
-    </section>
-    {{/if}}
-    {{#if experience}}
-    <section>
-      <div class="section-title">Experience</div>
+      <h2>Professional Experience</h2>
       {{#each experience}}
-      <div class="experience-item">
-        <h3>{{title}} — {{company}}</h3>
-        <div class="meta">{{location}} | {{startDate}} – {{endDate}}</div>
-        <p class="experience-description">{{description}}</p>
-      </div>
+      <article class="job">
+        <div class="row">
+          <h3>{{title}}</h3>
+          <span class="dates">{{startDate}} – {{endDate}}</span>
+        </div>
+        <p class="subline">
+          <span class="org">{{company}}</span>{{#if location}}<span class="dot"> • </span><span>{{location}}</span>{{/if}}
+        </p>
+        {{#if descriptionLines.length}}
+        <ul class="bullets">
+          {{#each descriptionLines}}
+          <li>{{this}}</li>
+          {{/each}}
+        </ul>
+        {{else if description}}
+        <ul class="bullets">
+          <li>{{description}}</li>
+        </ul>
+        {{/if}}
+      </article>
       {{/each}}
     </section>
     {{/if}}
-    {{#if education}}
+
+    {{#if education.length}}
     <section>
-      <div class="section-title">Education</div>
+      <h2>Education</h2>
       {{#each education}}
-      <div class="education-item">
-        <h3>{{degree}}</h3>
-        <div class="meta">{{school}} | {{startDate}} – {{endDate}}</div>
-        <p class="education-summary">{{summary}}</p>
-      </div>
+      <article class="edu">
+        <div class="row">
+          <h3>{{degree}}</h3>
+          {{#if startDate}}<span class="dates">{{startDate}}{{#if endDate}} – {{endDate}}{{/if}}</span>{{/if}}
+        </div>
+        <p class="subline">
+          <span class="org">{{school}}</span>{{#if location}}<span class="dot"> • </span><span>{{location}}</span>{{/if}}
+        </p>
+      </article>
       {{/each}}
     </section>
     {{/if}}
-    {{#if certifications}}
+
+    {{#if skills.length}}
+    <section class="skills">
+      <h2>Technical Skills</h2>
+      {{#each skills}}
+      <p><span class="label">{{category}}:</span> {{#each skills}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}</p>
+      {{/each}}
+    </section>
+    {{/if}}
+
+    {{#if projects.length}}
     <section>
-      <div class="section-title">Certifications</div>
-      {{#each certifications}}
-      <div class="certification-item">
+      <h2>Projects</h2>
+      {{#each projects}}
+      <article class="project">
         <h3>{{name}}</h3>
-        <div class="meta">{{issuer}} | {{date}}</div>
-        <p class="certification-summary">{{summary}}</p>
-      </div>
+        {{#if context}}<p class="subline"><span class="org">{{context}}</span></p>{{/if}}
+        {{#if technologies.length}}
+        <p class="tech">{{#each technologies}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}</p>
+        {{/if}}
+        {{#if descriptionLines.length}}
+        <ul class="bullets">
+          {{#each descriptionLines}}
+          <li>{{this}}</li>
+          {{/each}}
+        </ul>
+        {{else if description}}
+        <ul class="bullets">
+          <li>{{description}}</li>
+        </ul>
+        {{/if}}
+      </article>
       {{/each}}
     </section>
     {{/if}}
+
+    {{#if certifications.length}}
+    <section>
+      <h2>Certifications</h2>
+      {{#each certifications}}
+      <article class="cert">
+        <h3>{{name}}</h3>
+        <p class="subline">
+          {{#if issuer}}<span>{{issuer}}</span>{{/if}}{{#if issuer}}{{#if date}}<span class="dot"> • </span>{{/if}}{{/if}}{{#if date}}<span>{{date}}</span>{{/if}}
+        </p>
+      </article>
+      {{/each}}
+    </section>
+    {{/if}}
+
   </main>
 </body>
 </html>
@@ -120,12 +362,23 @@ async function seed() {
         accessibleProfiles: [],
         accessibleTemplates: [],
         banned: false,
+        role: "admin",
         isAdmin: true,
         createdAt: now,
         updatedAt: now,
       });
       console.log("Created super user: admin@example.com / admin123");
     }
+
+    // Backfill role for legacy users
+    await usersCol.updateMany(
+      { role: { $exists: false }, isAdmin: true },
+      { $set: { role: "admin" } }
+    );
+    await usersCol.updateMany(
+      { role: { $exists: false }, isAdmin: { $ne: true } },
+      { $set: { role: "caller", isAdmin: false } }
+    );
 
     const profilesCol = db.collection("profiles");
     const profileCount = await profilesCol.countDocuments();

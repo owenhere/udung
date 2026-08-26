@@ -5,6 +5,7 @@ import { getDb } from "@/lib/db";
 import { collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
 import { normalizeProfileRoles } from "@/lib/job-role";
+import { normalizeCalendarColor } from "@/lib/calendar-profile-color";
 
 export async function GET(
   _request: Request,
@@ -61,9 +62,9 @@ export async function PUT(
     const db = await getDb();
     const now = new Date();
     const setDoc: Record<string, unknown> = {
-      profile: body.profile,
       updatedAt: now,
     };
+    if (body.profile !== undefined) setDoc.profile = body.profile;
     if (body.roles !== undefined) {
       setDoc.roles = normalizeProfileRoles(body.roles);
     }
@@ -73,6 +74,13 @@ export async function PUT(
     if (body.bidPromptConditions !== undefined) {
       setDoc.bidPromptConditions =
         typeof body.bidPromptConditions === "string" ? body.bidPromptConditions.trim() : "";
+    }
+    if (body.calendarColor !== undefined) {
+      const hex = normalizeCalendarColor(body.calendarColor);
+      setDoc.calendarColor = hex ?? "";
+    }
+    if (Object.keys(setDoc).length <= 1) {
+      return NextResponse.json({ error: "Nothing to update" }, { status: 400 });
     }
     const result = await db.collection(collections.profiles).updateOne(
       { _id: oid },

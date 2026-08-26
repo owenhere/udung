@@ -30,7 +30,14 @@ function AuthForm() {
           setLoading(false);
           return;
         }
-        router.push(searchParams.get("callbackUrl") ?? "/dashboard");
+        const callback = searchParams.get("callbackUrl");
+        if (callback) {
+          router.push(callback);
+        } else {
+          const me = await fetch("/api/auth/session").then((r) => r.json());
+          const role = me?.user?.role ?? (me?.user?.isAdmin ? "admin" : "caller");
+          router.push(role === "admin" ? "/admin/dashboard" : "/calendar");
+        }
         router.refresh();
       } else {
         const res = await fetch("/api/auth/register", {

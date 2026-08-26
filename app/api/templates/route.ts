@@ -17,11 +17,16 @@ export async function GET() {
     });
     if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
     const isAdmin = (session.user as { isAdmin?: boolean }).isAdmin;
-    let filter: { _id?: { $in: ObjectId[] } } = {};
+    // All authenticated users can list templates for resume preview (interview/application).
+    // accessibleTemplates still gates some write flows elsewhere.
+    const filter: { _id?: { $in: ObjectId[] } } = {};
     if (!isAdmin) {
       const ids = (user.accessibleTemplates || []) as ObjectId[];
-      if (!ids.length) return NextResponse.json([]);
-      filter._id = { $in: ids };
+      // Callers with no assigned templates still need resume preview on interviews —
+      // fall back to all templates for read-only preview/export.
+      if (ids.length) {
+        filter._id = { $in: ids };
+      }
     }
     const templates = await db
       .collection(collections.templates)

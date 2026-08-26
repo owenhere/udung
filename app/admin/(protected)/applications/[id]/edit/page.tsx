@@ -233,7 +233,7 @@ export default function EditApplicationPage() {
         setSaveLoading(false);
         return;
       }
-      router.push(`/applications/${id}`);
+      router.push(`/admin/applications/${id}`);
       router.refresh();
     } catch {
       setSaveError("Something went wrong.");
@@ -253,7 +253,7 @@ export default function EditApplicationPage() {
     return (
       <div className="p-8">
         <p className="text-zinc-500">Application not found.</p>
-        <Link href="/applications" className="mt-2 inline-block text-sm text-zinc-600 hover:underline dark:text-zinc-400">
+        <Link href="/admin/applications" className="mt-2 inline-block text-sm text-zinc-600 hover:underline dark:text-zinc-400">
           ← Applications
         </Link>
       </div>
@@ -266,7 +266,7 @@ export default function EditApplicationPage() {
       <section className="flex min-w-0 flex-1 flex-col overflow-y-auto border-r border-zinc-200 bg-zinc-50/50 px-4 py-6 dark:border-zinc-700 dark:bg-zinc-900/50">
         <div className="mb-4 flex items-center gap-4">
           <Link
-            href={`/applications/${id}`}
+            href={`/admin/applications/${id}`}
             className="text-sm text-zinc-600 hover:underline dark:text-zinc-400"
           >
             ← Application
@@ -371,7 +371,7 @@ export default function EditApplicationPage() {
           )}
           <div className="flex justify-end gap-3">
             <Link
-              href={`/applications/${id}`}
+              href={`/admin/applications/${id}`}
               className="rounded-md border border-zinc-300 px-4 py-2 text-sm font-medium hover:bg-zinc-100 dark:border-zinc-600 dark:hover:bg-zinc-800"
             >
               Cancel

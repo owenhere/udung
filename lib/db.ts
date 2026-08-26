@@ -39,6 +39,7 @@ export const collections = {
   templates: "templates",
   users: "users",
   applications: "applications",
+  interviews: "interviews",
   extensionQaJobs: "extension_qa_jobs",
   answerBank: "extension_answer_bank",
 } as const;

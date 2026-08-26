@@ -244,6 +244,7 @@ app.post("/api/run/start", async (req, res) => {
       skippedDuplicates: 0,
       skippedNoMatch: 0,
       skippedLinkedIn: 0,
+      skippedPersonio: 0,
       running: true,
     };
   }

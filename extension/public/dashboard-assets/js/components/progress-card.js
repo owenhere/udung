@@ -11,7 +11,7 @@ export function jobRightProgressHtml(run) {
           <h3>${escapeHtml(w.profileName || w.profileId)}</h3>
           <div class="meta">
             Saved ${w.saved}/${w.target} · Processed ${w.processed} ·
-            Dup ${w.skippedDuplicates} · No-match ${w.skippedNoMatch} · LI ${w.skippedLinkedIn}
+            Dup ${w.skippedDuplicates} · No-match ${w.skippedNoMatch} · LI ${w.skippedLinkedIn} · Personio ${w.skippedPersonio || 0}
           </div>
           <div class="meta">${escapeHtml(w.status || "")}</div>
           <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>

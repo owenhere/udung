@@ -7,7 +7,7 @@ import { ObjectId } from "mongodb";
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { email, password } = body;
+    const { email, password, username } = body;
     if (!email || !password) {
       return NextResponse.json(
         { error: "Email and password required" },
@@ -28,10 +28,12 @@ export async function POST(request: Request) {
     const now = new Date();
     const doc = {
       email: email.toLowerCase(),
+      username: typeof username === "string" ? username.trim() : "",
       password: hashed,
       accessibleProfiles: [] as ObjectId[],
       accessibleTemplates: [] as ObjectId[],
       banned: true,
+      role: "caller" as const,
       isAdmin: false,
       createdAt: now,
       updatedAt: now,

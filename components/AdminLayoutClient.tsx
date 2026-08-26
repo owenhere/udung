@@ -9,7 +9,7 @@ export function AdminLayoutClient({ children }: { children: React.ReactNode }) {
   return (
     <>
       {!isAuthPage && <AdminNavbar />}
-      <main className={isAuthPage ? "min-h-screen" : "min-h-screen pt-14"}>{children}</main>
+      <main className={isAuthPage ? "min-h-screen" : "min-h-screen pt-12"}>{children}</main>
     </>
   );
 }

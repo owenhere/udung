@@ -70,15 +70,62 @@ export async function PATCH(
     const body = await request.json();
     const status = body.status as ApplicationStatus | undefined;
     const validStatuses: ApplicationStatus[] = [
-      "applied", "not_applied", "intro_interview", "tech_interview", "background_check", "offer",
+      "applied", "not_applied", "scheduled_interview", "intro_interview", "tech_interview", "background_check", "offer",
     ];
-    if (!status || !validStatuses.includes(status)) {
+
+    const description =
+      typeof body.description === "string"
+        ? body.description
+        : typeof body.jobDescription === "string"
+          ? body.jobDescription
+          : undefined;
+    const company = typeof body.company === "string" ? body.company.trim() : undefined;
+    const jobTitle = typeof body.title === "string" ? body.title.trim() : undefined;
+    const link = typeof body.link === "string" ? body.link.trim() : undefined;
+    const aboutCompany =
+      typeof body.aboutCompany === "string" ? body.aboutCompany.trim() : undefined;
+
+    const hasJobPatch =
+      description !== undefined ||
+      company !== undefined ||
+      jobTitle !== undefined ||
+      link !== undefined ||
+      aboutCompany !== undefined;
+
+    if (status && !validStatuses.includes(status) && !hasJobPatch) {
       return NextResponse.json({ error: "Invalid status" }, { status: 400 });
     }
+    if (!status && !hasJobPatch) {
+      return NextResponse.json({ error: "Nothing to update" }, { status: 400 });
+    }
+    if (status && !validStatuses.includes(status)) {
+      return NextResponse.json({ error: "Invalid status" }, { status: 400 });
+    }
+
     const now = new Date();
+    const set: Record<string, unknown> = { updatedAt: now };
+    if (status && validStatuses.includes(status)) set.status = status;
+    if (hasJobPatch) {
+      const currentJob = (application.associatedJob ?? {}) as AssociatedJob;
+      const nextJob: AssociatedJob = {
+        company: company ?? currentJob.company ?? "",
+        aboutCompany: aboutCompany ?? currentJob.aboutCompany ?? "",
+        title: jobTitle ?? currentJob.title ?? "",
+        description: description ?? currentJob.description ?? "",
+        link: link ?? currentJob.link ?? "",
+      };
+      set.associatedJob = nextJob;
+      if (description !== undefined) {
+        await db.collection(collections.interviews).updateMany(
+          { applicationId: oid },
+          { $set: { jobDescription: description, updatedAt: now } }
+        );
+      }
+    }
+
     await db.collection(collections.applications).updateOne(
       { _id: oid },
-      { $set: { status, updatedAt: now } }
+      { $set: set }
     );
     return NextResponse.json({ ok: true });
   } catch (e) {

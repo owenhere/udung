@@ -8,6 +8,7 @@
  * Filters:
  * - Company not already in DB (via check API above, or optional existingCompanies Set)
  * - originalUrl is not linkedin.com
+ * - originalUrl is not personio.de / personio.com (Germany/EU ATS)
  * - maxSalary between 80k–150k
  * - jobResult.recommendationTags does not include any tag containing "Security Clearance"
  * - if CONFIG.requiredSkills is set, jobResult.jdCoreSkills must contain at least one matching skill (case-insensitive)
@@ -38,6 +39,11 @@
     } catch {
       return false;
     }
+  }
+
+  function isPersonioUrl(url) {
+    if (!url || typeof url !== "string") return false;
+    return /personio\.(de|com)\b/i.test(url.trim());
   }
 
   function salaryInRange(maxSalary) {
@@ -171,7 +177,7 @@
       checkCompanyApiBase !== undefined && checkCompanyApiBase !== null && String(checkCompanyApiBase).trim() !== "";
 
     const collected = [];
-    const skipped = { company: 0, linkedin: 0, salary: 0, companyApi: 0, securityClearance: 0, skills: 0 };
+    const skipped = { company: 0, linkedin: 0, personio: 0, salary: 0, companyApi: 0, securityClearance: 0, skills: 0 };
     let position = firstPosition;
     const totalToFetch = Math.max(0, totalCount);
     let fetched = 0;
@@ -196,7 +202,7 @@
       const list = await fetchJobList(position, { rateLimitWaitMs, maxRateLimitRetries });
       if (!list.length) break;
 
-      const skippedThisBatch = { company: 0, linkedin: 0, salary: 0, score: 0, companyApi: 0, securityClearance: 0, skills: 0 };
+      const skippedThisBatch = { company: 0, linkedin: 0, personio: 0, salary: 0, score: 0, companyApi: 0, securityClearance: 0, skills: 0 };
       let collectedThisBatch = 0;
 
       for (const item of list) {
@@ -207,6 +213,11 @@
         if (isLinkedInUrl(job.originalUrl)) {
           skipped.linkedin++;
           skippedThisBatch.linkedin++;
+          continue;
+        }
+        if (isPersonioUrl(job.originalUrl)) {
+          skipped.personio++;
+          skippedThisBatch.personio++;
           continue;
         }
         if (hasSecurityClearanceTag(job.recommendationTags)) {
@@ -256,7 +267,7 @@
         ", jobs in batch=" + list.length +
         ", collected this batch=" + collectedThisBatch +
         ", total collected=" + collected.length +
-        " | skipped: company=" + skippedThisBatch.company + ", companyApi=" + skippedThisBatch.companyApi + ", linkedin=" + skippedThisBatch.linkedin + ", salary=" + skippedThisBatch.salary + ", securityClearance=" + skippedThisBatch.securityClearance + ", skills=" + skippedThisBatch.skills
+        " | skipped: company=" + skippedThisBatch.company + ", companyApi=" + skippedThisBatch.companyApi + ", linkedin=" + skippedThisBatch.linkedin + ", personio=" + skippedThisBatch.personio + ", salary=" + skippedThisBatch.salary + ", securityClearance=" + skippedThisBatch.securityClearance + ", skills=" + skippedThisBatch.skills
       );
       position += list.length;
 
@@ -270,7 +281,7 @@
     }
 
     const links = collected.map((o) => JOB_LINK_PREFIX + o.jobId);
-    console.log("Done. Collected " + collected.length + " jobs. Skipped: company=" + skipped.company + ", companyApi=" + skipped.companyApi + ", linkedin=" + skipped.linkedin + ", salary=" + skipped.salary + ", securityClearance=" + skipped.securityClearance + ", skills=" + skipped.skills);
+    console.log("Done. Collected " + collected.length + " jobs. Skipped: company=" + skipped.company + ", companyApi=" + skipped.companyApi + ", linkedin=" + skipped.linkedin + ", personio=" + skipped.personio + ", salary=" + skipped.salary + ", securityClearance=" + skipped.securityClearance + ", skills=" + skipped.skills);
     console.log("Job links:", links);
     return { jobs: collected, links };
   }

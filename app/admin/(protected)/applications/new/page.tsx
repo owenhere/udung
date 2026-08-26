@@ -192,7 +192,7 @@ export default function NewApplicationPage() {
         setCreateLoading(false);
         return;
       }
-      router.push(`/applications/${data.id}`);
+      router.push(`/admin/applications/${data.id}`);
       router.refresh();
     } catch {
       setCreateError("Something went wrong.");
@@ -206,7 +206,7 @@ export default function NewApplicationPage() {
       <section className="flex min-w-0 flex-1 flex-col overflow-y-auto border-r border-zinc-200 bg-zinc-50/50 px-4 py-6 dark:border-zinc-700 dark:bg-zinc-900/50">
         <div className="mb-4 flex items-center gap-4">
           <Link
-            href="/applications"
+            href="/admin/applications"
             className="text-sm text-zinc-600 hover:underline dark:text-zinc-400"
           >
             ← Applications
@@ -311,7 +311,7 @@ export default function NewApplicationPage() {
           )}
           <div className="flex gap-3 justify-end">
             <Link
-              href="/applications"
+              href="/admin/applications"
               className="rounded-md border border-zinc-300 px-4 py-2 text-sm font-medium hover:bg-zinc-100 dark:border-zinc-600 dark:hover:bg-zinc-800"
             >
               Cancel

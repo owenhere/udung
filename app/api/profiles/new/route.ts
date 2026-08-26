@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { collections } from "@/lib/db";
 import { normalizeProfileRoles } from "@/lib/job-role";
+import { normalizeCalendarColor } from "@/lib/calendar-profile-color";
 
 export async function POST(request: Request) {
   try {
@@ -21,6 +22,7 @@ export async function POST(request: Request) {
     const useForJobSave = body.useForJobSave !== false;
     const bidPromptConditions =
       typeof body.bidPromptConditions === "string" ? body.bidPromptConditions.trim() : "";
+    const calendarColor = normalizeCalendarColor(body.calendarColor) ?? "";
     const doc = {
       profile: body.profile ?? {
         info: { name: "", title: "", location: "", email: "", phone: "", linkedin: "" },
@@ -33,6 +35,7 @@ export async function POST(request: Request) {
       roles,
       useForJobSave,
       bidPromptConditions,
+      calendarColor,
       createdAt: now,
       updatedAt: now,
     };

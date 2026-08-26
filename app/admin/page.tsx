@@ -6,5 +6,5 @@ export default async function AdminPage() {
   const session = await getServerSession(authOptions);
   if (!session) redirect("/admin/auth");
   if (!(session.user as { isAdmin?: boolean }).isAdmin) redirect("/");
-  redirect("/admin/user-management");
+  redirect("/admin/dashboard");
 }

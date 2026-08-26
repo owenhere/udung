@@ -3,9 +3,12 @@ import { getToken } from "next-auth/jwt";
 import type { NextRequest } from "next/server";
 import { authOptions } from "@/lib/auth";
 import { getDb, collections } from "@/lib/db";
+import { normalizeUserRole, roleToIsAdmin } from "@/lib/roles";
+import type { UserRole } from "@/types";
 
 export type ExtensionAuthUser = {
   email: string;
+  role: UserRole;
   isAdmin: boolean;
 };
 
@@ -15,9 +18,11 @@ async function userFromEmail(email: string): Promise<ExtensionAuthUser | null> {
   const db = await getDb();
   const user = await db.collection(collections.users).findOne({ email: normalized });
   if (!user || (user as { banned?: boolean }).banned) return null;
+  const role = normalizeUserRole(user as { role?: unknown; isAdmin?: unknown });
   return {
     email: normalized,
-    isAdmin: (user as { isAdmin?: boolean }).isAdmin === true,
+    role,
+    isAdmin: roleToIsAdmin(role),
   };
 }
 

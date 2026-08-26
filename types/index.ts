@@ -8,6 +8,13 @@ export interface ProfileInfo {
   email: string;
   phone: string;
   linkedin: string;
+  /** Date of birth (YYYY-MM-DD or free-form). Required for interview identity. */
+  dob?: string;
+  /** Street / full mailing address. */
+  address?: string;
+  zipcode?: string;
+  /** Last 4 digits of SSN only — never store full SSN. */
+  ssnLast4?: string;
 }
 
 export interface SkillCategory {
@@ -60,6 +67,8 @@ export interface Profile {
    * Used automatically when auto-bidding jobs whose job JSON has this profileId.
    */
   bidPromptConditions?: string;
+  /** Hex color for calendar event blocks. */
+  calendarColor?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -112,15 +121,50 @@ export interface TemplateDoc {
   updatedAt: Date;
 }
 
+/** Portal roles — extend USER_ROLES to add new ones. */
+export const USER_ROLES = ["admin", "caller"] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
 // User
 export interface UserDoc {
   _id?: ObjectId;
   email: string;
+  /** Display / login-friendly name. Optional for legacy users. */
+  username?: string;
   password: string;
   accessibleProfiles: ObjectId[];
   accessibleTemplates: ObjectId[];
   banned: boolean;
+  /** Canonical portal role. Prefer this over isAdmin. */
+  role: UserRole;
+  /** Legacy flag kept in sync with role === "admin". */
   isAdmin: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export const INTERVIEW_STATUSES = ["waiting", "pass", "failed"] as const;
+export type InterviewStatus = (typeof INTERVIEW_STATUSES)[number];
+
+export interface InterviewDoc {
+  _id?: ObjectId;
+  title: string;
+  details?: string;
+  startsAt: Date;
+  endsAt?: Date;
+  timezone: string;
+  /** True when startsAt/endsAt are real UTC instants (clock was saved in `timezone`). */
+  absoluteTimes?: boolean;
+  assigneeUserId: ObjectId;
+  applicationId?: ObjectId;
+  profileId?: ObjectId;
+  jobLink?: string;
+  jobTitle?: string;
+  company?: string;
+  jobDescription?: string;
+  resumeSnapshot?: ResumeData | null;
+  status: InterviewStatus;
+  createdBy: ObjectId;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -129,6 +173,7 @@ export interface UserDoc {
 export type ApplicationStatus =
   | "applied"
   | "not_applied"
+  | "scheduled_interview"
   | "intro_interview"
   | "tech_interview"
   | "background_check"

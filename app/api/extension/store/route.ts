@@ -3,7 +3,12 @@ import { getDb, collections } from "@/lib/db";
 import { ObjectId } from "mongodb";
 import { promises as fs } from "fs";
 import path from "path";
-import { findDuplicateJob, isLinkedInJobLink, parseDuplicatePolicy } from "@/lib/job-duplicate";
+import {
+  findDuplicateJob,
+  isLinkedInJobLink,
+  isPersonioJobLink,
+  parseDuplicatePolicy,
+} from "@/lib/job-duplicate";
 import { getExtensionStorageDir } from "@/lib/extension-job-json";
 import {
   detectJobRoles,
@@ -190,6 +195,12 @@ export async function POST(request: Request) {
     if (isLinkedInJobLink(link)) {
       return NextResponse.json(
         { error: "LinkedIn jobs are not saved.", linkedin: true },
+        { status: 422 }
+      );
+    }
+    if (isPersonioJobLink(link)) {
+      return NextResponse.json(
+        { error: "Personio jobs are not saved (Germany/EU platform).", personio: true },
         { status: 422 }
       );
     }

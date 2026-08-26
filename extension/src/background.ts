@@ -206,6 +206,13 @@ function isLinkedInJob(applicationUrl: string, jobPageUrl: string): boolean {
   return /linkedin\.com/i.test(applicationUrl) || /linkedin\.com/i.test(jobPageUrl);
 }
 
+function isPersonioJob(applicationUrl: string, jobPageUrl: string): boolean {
+  return (
+    /personio\.(de|com)\b/i.test(applicationUrl) ||
+    /personio\.(de|com)\b/i.test(jobPageUrl)
+  );
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "BID_PROGRESS" && msg.progress) {
     noteBidProgress(msg.progress as Record<string, unknown>);
@@ -640,6 +647,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           error?: string;
           duplicate?: boolean;
           linkedin?: boolean;
+          personio?: boolean;
           skippedNoMatch?: boolean;
           savedCount?: number;
         }[] = [];
@@ -649,6 +657,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         let successCount = 0;
         let skippedDuplicates = 0;
         let skippedLinkedIn = 0;
+        let skippedPersonio = 0;
         let skippedNoMatch = 0;
         let collectCycles = 0;
         let extractTabId: number | null = null;
@@ -664,6 +673,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             success: successCount,
             skipped: skippedDuplicates,
             skippedLinkedIn,
+            skippedPersonio,
             skippedNoMatch,
             status,
           }).catch(() => {});
@@ -757,6 +767,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
             const applicationUrl = String(jobData?.link || jobUrl).trim();
             const linkedInJob = isLinkedInJob(applicationUrl, jobUrl);
+            const personioJob = isPersonioJob(applicationUrl, jobUrl);
 
             if (linkedInJob) {
               skippedLinkedIn++;
@@ -766,6 +777,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 title: jobData?.title,
                 error: "Skipped LinkedIn job",
                 linkedin: true,
+              });
+            } else if (personioJob) {
+              skippedPersonio++;
+              results.push({
+                success: false,
+                company: jobData?.company,
+                title: jobData?.title,
+                error: "Skipped Personio job (Germany/EU)",
+                personio: true,
               });
             } else if (jobData?.ok) {
               const duplicatePolicy = await getJobRightDuplicatePolicy();
@@ -858,7 +878,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             processed++;
             sendProgress(
               "extracting",
-              `Saved ${successCount}/${targetSaves} · processed ${processed} · ${skippedDuplicates} duplicates · ${skippedNoMatch} no-match · ${skippedLinkedIn} LinkedIn`
+              `Saved ${successCount}/${targetSaves} · processed ${processed} · ${skippedDuplicates} duplicates · ${skippedNoMatch} no-match · ${skippedLinkedIn} LinkedIn · ${skippedPersonio} Personio`
             );
             await new Promise((resolve) => setTimeout(resolve, betweenJobsMs));
           }
@@ -876,9 +896,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         const completeStatus =
           stopReason === "target_reached"
-            ? `Complete! Saved ${successCount}/${targetSaves} after processing ${processed} jobs (${skippedDuplicates} duplicates, ${skippedNoMatch} no-match, ${skippedLinkedIn} LinkedIn skipped).`
+            ? `Complete! Saved ${successCount}/${targetSaves} after processing ${processed} jobs (${skippedDuplicates} duplicates, ${skippedNoMatch} no-match, ${skippedLinkedIn} LinkedIn, ${skippedPersonio} Personio skipped).`
             : stopReason === "no_more_jobs"
-            ? `No more new jobs found. Saved ${successCount}/${targetSaves} after processing ${processed} jobs (${skippedDuplicates} duplicates, ${skippedNoMatch} no-match, ${skippedLinkedIn} LinkedIn skipped).`
+            ? `No more new jobs found. Saved ${successCount}/${targetSaves} after processing ${processed} jobs (${skippedDuplicates} duplicates, ${skippedNoMatch} no-match, ${skippedLinkedIn} LinkedIn, ${skippedPersonio} Personio skipped).`
             : stopReason === "attempt_limit"
             ? `Stopped at safety limit (${MAX_PROCESSED_ATTEMPTS} processed). Saved ${successCount}/${targetSaves}.`
             : `Stopped. Saved ${successCount}/${targetSaves} after processing ${processed} jobs.`;
@@ -892,6 +912,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           success: successCount,
           skipped: skippedDuplicates,
           skippedLinkedIn,
+          skippedPersonio,
           skippedNoMatch,
           status: completeStatus,
         }).catch(() => {});
