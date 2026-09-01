@@ -8,6 +8,7 @@ import {
   getResumeStatus,
   noteBidProgress,
   refreshJobRightStatusFromRunner,
+  resetJobRightRun,
   runResumeWorker,
   startDashboardBid,
   startJobRightRun,
@@ -344,6 +345,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     void stopJobRightRun()
       .then(() => sendResponse({ ok: true }))
       .catch(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (msg.action === "resetJobRightRun") {
+    void resetJobRightRun()
+      .then(() => sendResponse({ ok: true, ...getJobRightStatus() }))
+      .catch(() => sendResponse({ ok: true, ...getJobRightStatus() }));
     return true;
   }
 

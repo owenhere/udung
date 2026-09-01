@@ -100,11 +100,31 @@ export async function refreshJobRightStatusFromRunner(): Promise<JrRunState> {
 
 export async function stopJobRightRun(): Promise<void> {
   jrRun.stopRequested = true;
+  for (const w of Object.values(jrRun.workers)) {
+    w.status = "Stopping…";
+  }
   (globalThis as { __herexBulkStop?: boolean }).__herexBulkStop = true;
   try {
     await runnerFetch("/api/run/stop", { method: "POST", body: "{}" });
+    await refreshJobRightStatusFromRunner();
   } catch {
-    // ignore
+    // Runner unreachable — don't leave the dashboard stuck in "running".
+    jrRun.running = false;
+    for (const w of Object.values(jrRun.workers)) {
+      w.running = false;
+      w.status = w.status || "Stopped (runner unreachable)";
+    }
+  }
+}
+
+/** Force-clear a stuck run when Stop did not update the UI. */
+export async function resetJobRightRun(): Promise<void> {
+  jrRun.stopRequested = true;
+  try {
+    await runnerFetch("/api/run/reset", { method: "POST", body: "{}" });
+    await refreshJobRightStatusFromRunner();
+  } catch {
+    jrRun = { running: false, stopRequested: false, workers: {} };
   }
 }
 

@@ -22,7 +22,7 @@ import {
   zonedIsoString,
 } from "@/lib/timezones";
 import { ExternalHref } from "@/components/LinkifiedText";
-import { DateTimePicker } from "@/components/DateTimePicker";
+import { MeetingTimeRangePicker, addMinutesToLocal } from "@/components/MeetingTimeRangePicker";
 import { RichNotesEditor } from "@/components/RichNotesEditor";
 import { RichNotesView } from "@/components/RichNotesView";
 
@@ -141,14 +141,15 @@ export default function InterviewDetailPage() {
       .then(([data, tmpls]) => {
         setInterview(data);
         setJdDraft(data.jobDescription ?? "");
+        const startsAt = data.absoluteTimes
+          ? formatDateTimeLocalInTimezone(
+              new Date(data.startsAt),
+              data.timezone || "UTC"
+            )
+          : formatDateTimeLocalBrowser(new Date(data.startsAt));
         setMeetingDraft({
           title: data.title ?? "",
-          startsAt: data.absoluteTimes
-            ? formatDateTimeLocalInTimezone(
-                new Date(data.startsAt),
-                data.timezone || "UTC"
-              )
-            : formatDateTimeLocalBrowser(new Date(data.startsAt)),
+          startsAt,
           endsAt: data.endsAt
             ? data.absoluteTimes
               ? formatDateTimeLocalInTimezone(
@@ -156,7 +157,7 @@ export default function InterviewDetailPage() {
                   data.timezone || "UTC"
                 )
               : formatDateTimeLocalBrowser(new Date(data.endsAt))
-            : "",
+            : addMinutesToLocal(startsAt, 30),
           timezone: data.timezone ?? "",
           company: data.company ?? "",
           jobTitle: data.jobTitle ?? "",
@@ -600,17 +601,16 @@ export default function InterviewDetailPage() {
         <Field label="When">
           {isAdmin ? (
             <div className="space-y-3">
-              <DateTimePicker
-                label="Starts"
-                value={meetingDraft.startsAt}
-                onChange={(v) => setMeetingDraft({ ...meetingDraft, startsAt: v })}
-                required
-              />
-              <DateTimePicker
-                label="Ends"
-                value={meetingDraft.endsAt}
-                onChange={(v) => setMeetingDraft({ ...meetingDraft, endsAt: v })}
-                optional
+              <MeetingTimeRangePicker
+                label=""
+                startValue={meetingDraft.startsAt}
+                endValue={meetingDraft.endsAt}
+                onStartChange={(v) =>
+                  setMeetingDraft((prev) => ({ ...prev, startsAt: v }))
+                }
+                onEndChange={(v) =>
+                  setMeetingDraft((prev) => ({ ...prev, endsAt: v }))
+                }
               />
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-500">

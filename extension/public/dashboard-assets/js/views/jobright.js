@@ -50,6 +50,10 @@ export function mount(root) {
       <tbody id="jr-tbody"></tbody>
     </table>
     <div class="progress" id="jr-progress"></div>
+    <p class="hint" id="jr-stuck-hint" hidden>
+      Still showing as running?
+      <button type="button" class="ghost danger-text" id="jr-reset">Force reset</button>
+    </p>
     <p class="hint">
       Requires <code>jobright-runner</code> on <code>http://localhost:3847</code>
       (<code>cd jobright-runner && npm start</code>).
@@ -190,8 +194,13 @@ export function mount(root) {
     const stopBtn = root.querySelector("#jr-stop");
     if (!box || !startBtn || !stopBtn) return;
     box.innerHTML = jobRightProgressHtml(state.run);
-    startBtn.disabled = !!state.run?.running;
-    stopBtn.disabled = !state.run?.running;
+    const running = Boolean(state.run?.running);
+    const stopping = Boolean(state.run?.stopRequested);
+    startBtn.disabled = running;
+    stopBtn.disabled = !running;
+    stopBtn.textContent = stopping ? "Stopping…" : "Stop";
+    const hint = root.querySelector("#jr-stuck-hint");
+    if (hint) hint.hidden = !(running && stopping);
   }
 
   async function loadSessions() {
@@ -319,8 +328,27 @@ export function mount(root) {
   }
 
   async function stopRun() {
-    await bg("stopJobRightRun");
-    poll.refresh();
+    try {
+      showFlash();
+      await bg("stopJobRightRun");
+      showFlash("ok", "Stop requested — closing browser workers…");
+      poll.refresh();
+    } catch (e) {
+      showFlash("err", e.message);
+    }
+  }
+
+  async function resetRun() {
+    try {
+      showFlash();
+      await bg("resetJobRightRun");
+      state.run = null;
+      renderRun();
+      showFlash("ok", "Run cleared. You can Start again.");
+      poll.refresh();
+    } catch (e) {
+      showFlash("err", e.message);
+    }
   }
 
   const poll = createStatusPoll(
@@ -336,6 +364,9 @@ export function mount(root) {
   );
   root.querySelector("#jr-start").addEventListener("click", startRun);
   root.querySelector("#jr-stop").addEventListener("click", stopRun);
+  root.querySelector("#jr-reset")?.addEventListener("click", () =>
+    resetRun().catch((e) => showFlash("err", e.message))
+  );
   root.querySelector("#jr-dup-never")?.addEventListener("change", () => {
     saveDupPolicy().catch((e) => showFlash("err", e.message));
   });

@@ -1,5 +1,4 @@
 import type { Browser, BrowserContext } from "puppeteer";
-import { config } from "./config.js";
 import { loadSession } from "./sessions.js";
 import { storeJob } from "./herex-api.js";
 import {
@@ -36,10 +35,43 @@ export type WorkerOptions = {
   duplicateGraceMonths: number;
   onProgress: (p: WorkerProgress) => void;
   shouldStop: () => boolean;
+  registerContext?: (ctx: BrowserContext) => () => void;
 };
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
+function sleep(ms: number, shouldStop?: () => boolean): Promise<void> {
+  const step = 400;
+  return new Promise((resolve) => {
+    let left = ms;
+    const tick = () => {
+      if (shouldStop?.()) {
+        resolve();
+        return;
+      }
+      if (left <= 0) {
+        resolve();
+        return;
+      }
+      const wait = Math.min(step, left);
+      left -= wait;
+      setTimeout(tick, wait);
+    };
+    tick();
+  });
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    promise
+      .then((v) => {
+        clearTimeout(timer);
+        resolve(v);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
 }
 
 export async function runProfileWorker(
@@ -78,8 +110,11 @@ export async function runProfileWorker(
   }
 
   let context: BrowserContext | null = null;
+  let unregisterContext: (() => void) | undefined;
+  const shouldStop = options.shouldStop;
   try {
     context = await browser.createBrowserContext();
+    unregisterContext = options.registerContext?.(context);
     const page = await context.newPage();
     await page.setViewport({ width: 1280, height: 900 });
     if (session.cookies.length > 0) {
@@ -93,7 +128,7 @@ export async function runProfileWorker(
       waitUntil: "domcontentloaded",
       timeout: 60000,
     });
-    await sleep(3000);
+    await sleep(3000, shouldStop);
 
     if (/jobright\.ai\/(login|signin|sign-up)/i.test(page.url())) {
       emit({
@@ -115,7 +150,7 @@ export async function runProfileWorker(
     while (
       progress.saved < options.targetSaves &&
       progress.processed < MAX_PROCESSED &&
-      !options.shouldStop()
+      !shouldStop()
     ) {
       if (queue.length === 0) {
         collectCycles++;
@@ -127,7 +162,18 @@ export async function runProfileWorker(
           phase: "collecting",
           status: `Collecting jobs (cycle ${collectCycles}, saved ${progress.saved}/${options.targetSaves})…`,
         });
-        const batch = await collectJobUrls(page, 20, Array.from(attempted));
+        const batch = await withTimeout(
+          collectJobUrls(page, 20, Array.from(attempted)),
+          90_000,
+          "Collect jobs"
+        ).catch((err) => {
+          emit({
+            lastError: err instanceof Error ? err.message : "Collect failed",
+            status: err instanceof Error ? err.message : "Collect failed",
+          });
+          return [] as string[];
+        });
+        if (shouldStop()) break;
         let added = 0;
         for (const url of batch) {
           if (!attempted.has(url) && !queue.includes(url)) {
@@ -143,6 +189,7 @@ export async function runProfileWorker(
 
       const jobUrl = queue.shift();
       if (!jobUrl || attempted.has(jobUrl)) continue;
+      if (shouldStop()) break;
       attempted.add(jobUrl);
 
       let detailPage = page;
@@ -153,9 +200,14 @@ export async function runProfileWorker(
         });
         detailPage = await context.newPage();
         await detailPage.goto(jobUrl, { waitUntil: "domcontentloaded", timeout: 60000 });
-        await sleep(2000);
+        await sleep(2000, shouldStop);
+        if (shouldStop()) break;
 
-        const job = await extractJobFromPage(detailPage);
+        const job = await withTimeout(
+          extractJobFromPage(detailPage),
+          45_000,
+          "Extract job"
+        );
         const applicationUrl = String(job.link || jobUrl).trim();
 
         if (isLinkedInUrl(applicationUrl) || isLinkedInUrl(jobUrl)) {
@@ -167,16 +219,20 @@ export async function runProfileWorker(
         } else if (!job.ok) {
           emit({ status: job.error || "Extract failed" });
         } else {
-          const result = await storeJob({
-            profileId: options.profileId,
-            company: job.company?.trim() || "",
-            title: job.title?.trim() || "",
-            jd: job.description?.trim() || "",
-            link: applicationUrl,
-            salary: job.salary?.trim() || "",
-            duplicateNever: options.duplicateNever,
-            duplicateGraceMonths: options.duplicateGraceMonths,
-          });
+          const result = await withTimeout(
+            storeJob({
+              profileId: options.profileId,
+              company: job.company?.trim() || "",
+              title: job.title?.trim() || "",
+              jd: job.description?.trim() || "",
+              link: applicationUrl,
+              salary: job.salary?.trim() || "",
+              duplicateNever: options.duplicateNever,
+              duplicateGraceMonths: options.duplicateGraceMonths,
+            }),
+            60_000,
+            "Save job"
+          );
 
           if (result.ok) {
             progress.saved += 1;
@@ -225,14 +281,16 @@ export async function runProfileWorker(
             waitUntil: "domcontentloaded",
             timeout: 60000,
           });
-          await sleep(1500);
+          await sleep(1500, shouldStop);
         }
-        await sleep(options.delayBetweenJobsMs);
+        await sleep(options.delayBetweenJobsMs, shouldStop);
       }
     }
 
-    const doneStatus =
-      progress.saved >= options.targetSaves
+    const stopped = shouldStop();
+    const doneStatus = stopped
+      ? `Stopped at ${progress.saved}/${options.targetSaves}`
+      : progress.saved >= options.targetSaves
         ? `Target reached: ${progress.saved}/${options.targetSaves}`
         : `Finished: ${progress.saved}/${options.targetSaves} saved`;
     emit({
@@ -250,6 +308,7 @@ export async function runProfileWorker(
       lastError: err instanceof Error ? err.message : "Worker failed",
     });
   } finally {
+    unregisterContext?.();
     if (context) {
       await context.close().catch(() => {});
     }
@@ -257,5 +316,3 @@ export async function runProfileWorker(
 
   return progress;
 }
-
-export { config };

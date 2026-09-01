@@ -1,7 +1,7 @@
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
-import puppeteer, { type Browser } from "puppeteer";
+import puppeteer, { type Browser, type BrowserContext } from "puppeteer";
 import { assertConfig, config } from "./config.js";
 import {
   clearHerexSessionCookie,
@@ -45,6 +45,45 @@ type RunState = {
 
 let currentRun: RunState | null = null;
 let sharedBrowser: Browser | null = null;
+const activeContexts = new Set<BrowserContext>();
+let forceFinalizeTimer: ReturnType<typeof setTimeout> | null = null;
+
+function registerWorkerContext(ctx: BrowserContext): () => void {
+  activeContexts.add(ctx);
+  return () => {
+    activeContexts.delete(ctx);
+  };
+}
+
+function finalizeRunWorkers(status = "Stopped") {
+  if (!currentRun) return;
+  currentRun.running = false;
+  for (const w of Object.values(currentRun.workers)) {
+    if (w.running) {
+      w.running = false;
+      w.finished = true;
+      if (w.phase !== "complete" && w.phase !== "error") {
+        w.phase = "complete";
+        w.status = w.status || status;
+      }
+    }
+  }
+}
+
+async function abortActiveRun(reason = "Stopped") {
+  if (currentRun) currentRun.stopRequested = true;
+  const contexts = [...activeContexts];
+  await Promise.all(contexts.map((ctx) => ctx.close().catch(() => {})));
+  activeContexts.clear();
+
+  if (forceFinalizeTimer) clearTimeout(forceFinalizeTimer);
+  forceFinalizeTimer = setTimeout(() => {
+    forceFinalizeTimer = null;
+    if (currentRun?.stopRequested && currentRun.running) {
+      finalizeRunWorkers(reason);
+    }
+  }, 8000);
+}
 
 async function getSharedBrowser(): Promise<Browser> {
   if (sharedBrowser && sharedBrowser.connected) return sharedBrowser;
@@ -178,8 +217,15 @@ app.get("/api/run/status", (_req, res) => {
 });
 
 app.post("/api/run/stop", (_req, res) => {
-  if (currentRun) currentRun.stopRequested = true;
+  void abortActiveRun("Stopped");
   res.json({ ok: true });
+});
+
+/** Force-clear a stuck run when workers hung but UI still shows running. */
+app.post("/api/run/reset", (_req, res) => {
+  void abortActiveRun("Stopped");
+  finalizeRunWorkers("Stopped");
+  res.json({ ok: true, run: currentRun });
 });
 
 app.post("/api/run/start", async (req, res) => {
@@ -265,6 +311,7 @@ app.post("/api/run/start", async (req, res) => {
             duplicateNever,
             duplicateGraceMonths,
             shouldStop: () => Boolean(currentRun?.stopRequested),
+            registerContext: registerWorkerContext,
             onProgress: (p) => {
               if (currentRun) currentRun.workers[p.profileId] = p;
             },
@@ -275,7 +322,13 @@ app.post("/api/run/start", async (req, res) => {
       console.error("Run failed:", err);
     } finally {
       clearHerexSessionCookie();
+      if (forceFinalizeTimer) {
+        clearTimeout(forceFinalizeTimer);
+        forceFinalizeTimer = null;
+      }
+      activeContexts.clear();
       if (currentRun) {
+        const stopped = currentRun.stopRequested;
         currentRun.running = false;
         for (const w of Object.values(currentRun.workers)) {
           if (w.running) {
@@ -283,7 +336,9 @@ app.post("/api/run/start", async (req, res) => {
             w.finished = true;
             if (w.phase !== "complete" && w.phase !== "error") {
               w.phase = "complete";
-              w.status = w.status || "Stopped";
+              w.status =
+                w.status ||
+                (stopped ? `Stopped at ${w.saved}/${w.target}` : "Stopped");
             }
           }
         }

@@ -17,7 +17,7 @@ import {
   writeCalendarTimezone,
   zonedIsoString,
 } from "@/lib/timezones";
-import { DateTimePicker } from "@/components/DateTimePicker";
+import { MeetingTimeRangePicker } from "@/components/MeetingTimeRangePicker";
 import { RichNotesEditor } from "@/components/RichNotesEditor";
 
 type CallerOption = { _id: string; email: string; username?: string; role?: string };
@@ -105,7 +105,21 @@ export function ScheduleInterviewForm({
       const d = new Date(initialEndsAt);
       if (!Number.isNaN(d.getTime())) return formatDateTimeLocalInTimezone(d, tz);
     }
-    return "";
+    if (initialStartsAt) {
+      const d = new Date(initialStartsAt);
+      if (!Number.isNaN(d.getTime())) {
+        return formatDateTimeLocalInTimezone(
+          new Date(d.getTime() + 30 * 60 * 1000),
+          tz
+        );
+      }
+    }
+    const d = new Date(Date.now() + 60 * 60 * 1000);
+    d.setMinutes(0, 0, 0);
+    return formatDateTimeLocalInTimezone(
+      new Date(d.getTime() + 30 * 60 * 1000),
+      tz
+    );
   });
   const [timezone, setTimezone] = useState(readCalendarTimezone);
 
@@ -449,20 +463,12 @@ export function ScheduleInterviewForm({
         ) : null}
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-1">
-        <DateTimePicker
-          label="Starts"
-          value={startsAtLocal}
-          onChange={setStartsAtLocal}
-          required
-        />
-        <DateTimePicker
-          label="Ends"
-          value={endsAtLocal}
-          onChange={setEndsAtLocal}
-          optional
-        />
-      </div>
+      <MeetingTimeRangePicker
+        startValue={startsAtLocal}
+        endValue={endsAtLocal}
+        onStartChange={setStartsAtLocal}
+        onEndChange={setEndsAtLocal}
+      />
       <div>
         <label className="mb-1 block text-sm font-medium text-zinc-700 dark:text-zinc-300">
           Timezone
