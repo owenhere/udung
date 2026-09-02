@@ -31,7 +31,16 @@ export default function ApplicationsPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchParam, setSearchParam] = useState("");
   const [initialFetchDone, setInitialFetchDone] = useState(false);
+  const [fromMode, setFromMode] = useState<"first" | "custom">("first");
+  const [toMode, setToMode] = useState<"present" | "custom">("present");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [earliestDate, setEarliestDate] = useState<string | null>(null);
+  const [rangeCount, setRangeCount] = useState<number | null>(null);
+  const [rangePreviewLoading, setRangePreviewLoading] = useState(false);
+  const [rangeDeleting, setRangeDeleting] = useState(false);
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rangePreviewDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -75,6 +84,118 @@ export default function ApplicationsPage() {
         setInitialFetchDone(true);
       });
   }, [page, pageSize, searchParam]);
+
+  const rangeQueryString = () => {
+    const params = new URLSearchParams({
+      fromMode,
+      toMode,
+      ...(fromMode === "custom" && fromDate ? { fromDate } : {}),
+      ...(toMode === "custom" && toDate ? { toDate } : {}),
+    });
+    return params.toString();
+  };
+
+  useEffect(() => {
+    fetch(`/api/applications/delete-by-date?fromMode=first&toMode=present`)
+      .then((r) => r.json())
+      .then((data: { earliestDate?: string | null; latestDate?: string | null }) => {
+        if (data.earliestDate) {
+          const d = format(new Date(data.earliestDate), "yyyy-MM-dd");
+          setEarliestDate(d);
+          if (!fromDate) setFromDate(d);
+        }
+        if (data.latestDate && !toDate) {
+          setToDate(format(new Date(data.latestDate), "yyyy-MM-dd"));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (rangePreviewDebounceRef.current) clearTimeout(rangePreviewDebounceRef.current);
+    setRangePreviewLoading(true);
+    rangePreviewDebounceRef.current = setTimeout(() => {
+      const qs = rangeQueryString();
+      fetch(`/api/applications/delete-by-date?${qs}`)
+        .then((r) => r.json())
+        .then((data: { count?: number; error?: string }) => {
+          if (typeof data.count === "number") setRangeCount(data.count);
+          else setRangeCount(null);
+        })
+        .catch(() => setRangeCount(null))
+        .finally(() => setRangePreviewLoading(false));
+    }, 300);
+    return () => {
+      if (rangePreviewDebounceRef.current) clearTimeout(rangePreviewDebounceRef.current);
+    };
+  }, [fromMode, toMode, fromDate, toDate]);
+
+  const rangeLabel = () => {
+    const from =
+      fromMode === "first"
+        ? earliestDate
+          ? `first (${format(new Date(earliestDate + "T00:00:00"), "MMM d, yyyy")})`
+          : "first date"
+        : fromDate
+          ? format(new Date(fromDate + "T00:00:00"), "MMM d, yyyy")
+          : "…";
+    const to =
+      toMode === "present"
+        ? "present"
+        : toDate
+          ? format(new Date(toDate + "T00:00:00"), "MMM d, yyyy")
+          : "…";
+    return `${from} → ${to}`;
+  };
+
+  const handleDeleteByDateRange = async () => {
+    if (fromMode === "custom" && !fromDate) {
+      alert("Select a start date or choose First date.");
+      return;
+    }
+    if (toMode === "custom" && !toDate) {
+      alert("Select an end date or choose Present.");
+      return;
+    }
+    const countLabel =
+      rangeCount != null ? `${rangeCount} application(s)` : "matching applications";
+    if (
+      !confirm(
+        `Delete ${countLabel} created from ${rangeLabel()}?\n\nThis cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    setRangeDeleting(true);
+    try {
+      const res = await fetch("/api/applications/delete-by-date", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fromMode,
+          toMode,
+          ...(fromMode === "custom" ? { fromDate } : {}),
+          ...(toMode === "custom" ? { toDate } : {}),
+        }),
+      });
+      const data = (await res.json()) as { deletedCount?: number; error?: string };
+      if (!res.ok) throw new Error(data.error || "Delete failed");
+      setSelectedIds(new Set());
+      refetch();
+      const qs = rangeQueryString();
+      fetch(`/api/applications/delete-by-date?${qs}`)
+        .then((r) => r.json())
+        .then((preview: { count?: number }) => {
+          if (typeof preview.count === "number") setRangeCount(preview.count);
+        })
+        .catch(() => {});
+      alert(`Deleted ${data.deletedCount ?? 0} application(s).`);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "Delete failed");
+    } finally {
+      setRangeDeleting(false);
+    }
+  };
 
   const profileMap = Object.fromEntries(profiles.map((p) => [p._id, p.profile?.info?.name ?? p._id]));
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -218,6 +339,109 @@ export default function ApplicationsPage() {
           }}
           className="w-full max-w-md rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm placeholder:text-zinc-400 focus:border-zinc-500 focus:outline-none focus:ring-1 focus:ring-zinc-500 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100 dark:placeholder:text-zinc-500"
         />
+      </div>
+
+      <div className="mb-6 rounded-lg border border-red-200 bg-red-50/50 p-4 dark:border-red-900/40 dark:bg-red-950/20">
+        <h2 className="mb-1 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+          Delete by date range
+        </h2>
+        <p className="mb-4 text-sm text-zinc-600 dark:text-zinc-400">
+          Remove applications by <strong>created</strong> date. Use first date → present to clear all.
+        </p>
+        <div className="flex flex-wrap items-end gap-6">
+          <div>
+            <div className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500">
+              From
+            </div>
+            <div className="flex flex-col gap-2">
+              <label className="flex items-center gap-2 text-sm text-zinc-800 dark:text-zinc-200">
+                <input
+                  type="radio"
+                  name="fromMode"
+                  checked={fromMode === "first"}
+                  onChange={() => setFromMode("first")}
+                />
+                First date
+                {earliestDate ? (
+                  <span className="text-zinc-500">
+                    ({format(new Date(earliestDate + "T00:00:00"), "MMM d, yyyy")})
+                  </span>
+                ) : null}
+              </label>
+              <label className="flex items-center gap-2 text-sm text-zinc-800 dark:text-zinc-200">
+                <input
+                  type="radio"
+                  name="fromMode"
+                  checked={fromMode === "custom"}
+                  onChange={() => setFromMode("custom")}
+                />
+                Select date
+              </label>
+              <input
+                type="date"
+                value={fromDate}
+                disabled={fromMode !== "custom"}
+                onChange={(e) => setFromDate(e.target.value)}
+                className="rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm disabled:opacity-50 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100"
+              />
+            </div>
+          </div>
+          <div>
+            <div className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500">
+              To
+            </div>
+            <div className="flex flex-col gap-2">
+              <label className="flex items-center gap-2 text-sm text-zinc-800 dark:text-zinc-200">
+                <input
+                  type="radio"
+                  name="toMode"
+                  checked={toMode === "present"}
+                  onChange={() => setToMode("present")}
+                />
+                Present
+              </label>
+              <label className="flex items-center gap-2 text-sm text-zinc-800 dark:text-zinc-200">
+                <input
+                  type="radio"
+                  name="toMode"
+                  checked={toMode === "custom"}
+                  onChange={() => setToMode("custom")}
+                />
+                Select date
+              </label>
+              <input
+                type="date"
+                value={toDate}
+                disabled={toMode !== "custom"}
+                onChange={(e) => setToDate(e.target.value)}
+                className="rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm disabled:opacity-50 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100"
+              />
+            </div>
+          </div>
+          <div className="flex flex-col gap-2">
+            <div className="text-sm text-zinc-600 dark:text-zinc-400">
+              {rangePreviewLoading
+                ? "Counting…"
+                : rangeCount != null
+                  ? `${rangeCount} application(s) in range`
+                  : "—"}
+            </div>
+            <button
+              type="button"
+              onClick={handleDeleteByDateRange}
+              disabled={
+                rangeDeleting ||
+                rangePreviewLoading ||
+                rangeCount === 0 ||
+                (fromMode === "custom" && !fromDate) ||
+                (toMode === "custom" && !toDate)
+              }
+              className="rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+            >
+              {rangeDeleting ? "Deleting…" : "Delete in range"}
+            </button>
+          </div>
+        </div>
       </div>
 
       {selectedIds.size > 0 && (
