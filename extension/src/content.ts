@@ -59,6 +59,7 @@ type ContentMessage =
   | { action: "bidPing" }
   | { action: "checkBidSubmitted"; platform: BidPlatform }
   | { action: "chatgptPing" }
+  | { action: "chatgptCancelOperation" }
   | {
       action: "chatgptNewChat";
       initialPrompt?: string;
@@ -673,20 +674,185 @@ async function waitUntil(
   return false;
 }
 
+let chatGptOperationEpoch = 0;
+let chatGptOperationBusy = false;
+
+function beginChatGptOperation(): number {
+  if (chatGptOperationBusy) {
+    throw new Error("CHATGPT_BUSY: another ChatGPT operation is still finishing.");
+  }
+  chatGptOperationBusy = true;
+  return chatGptOperationEpoch;
+}
+
+function endChatGptOperation(): void {
+  chatGptOperationBusy = false;
+}
+
+function cancelChatGptOperation(): void {
+  chatGptOperationEpoch += 1;
+}
+
+function throwIfChatGptOperationCancelled(epoch: number): void {
+  if (epoch !== chatGptOperationEpoch) {
+    throw new Error("ChatGPT operation cancelled");
+  }
+}
+
+function waitUntilForOperation(
+  condition: () => boolean,
+  epoch: number,
+  options?: { timeoutMs?: number; intervalMs?: number }
+): Promise<boolean> {
+  return waitUntil(() => {
+    throwIfChatGptOperationCancelled(epoch);
+    return condition();
+  }, options);
+}
+
 function dispatchInputEvents(el: HTMLElement): void {
   el.dispatchEvent(new Event("input", { bubbles: true }));
   el.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-function composerHasPromptText(minLength = 1): boolean {
-  return getComposerPromptText().length >= minLength;
+function normalizeComposerText(text: string): string {
+  return (text || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function promptVerifyLength(prompt: string): number {
-  const trimmed = prompt.trim();
-  // For large JSON, require a meaningful prefix so we don't treat leftover "Ready" text as success.
-  if (trimmed.length >= 200) return Math.min(80, trimmed.length);
-  return Math.min(20, Math.max(1, trimmed.length));
+/**
+ * Length alone is unsafe: stale composer text can satisfy an 80-character check.
+ * Verify both ends plus most of the expected length before allowing Send.
+ */
+function composerMatchesPrompt(prompt: string): boolean {
+  const expected = normalizeComposerText(prompt);
+  const actual = normalizeComposerText(getComposerPromptText());
+  if (!expected || !actual) return false;
+  if (actual === expected) return true;
+
+  const edge = Math.min(120, Math.max(24, Math.floor(expected.length * 0.05)));
+  const lengthOk = actual.length >= Math.floor(expected.length * 0.92);
+  return (
+    lengthOk &&
+    actual.startsWith(expected.slice(0, edge)) &&
+    actual.endsWith(expected.slice(-edge))
+  );
+}
+
+const COMPOSER_ATTACHMENT_SELECTOR = [
+  '[data-testid="composer-file-bar"]',
+  '[data-testid*="file-thumbnail"]',
+  '[data-testid*="attachment"]',
+  'button[aria-label^="Remove file"]',
+  'button[aria-label*="Remove attachment"]',
+].join(",");
+
+function getComposerRoot(): HTMLElement | null {
+  return (
+    document.querySelector<HTMLElement>('form[data-type="unified-composer"]') ||
+    getPromptInput()?.closest<HTMLElement>("form") ||
+    null
+  );
+}
+
+function composerAttachmentCount(): number {
+  return (
+    getComposerRoot()?.querySelectorAll(COMPOSER_ATTACHMENT_SELECTOR).length ?? 0
+  );
+}
+
+function composerAttachmentState(): "none" | "uploading" | "ready" | "failed" {
+  const root = getComposerRoot();
+  if (!root) return "none";
+  const attachments = root.querySelectorAll<HTMLElement>(
+    COMPOSER_ATTACHMENT_SELECTOR
+  );
+  if (attachments.length === 0) return "none";
+
+  const text = Array.from(attachments)
+    .map((el) => `${el.textContent || ""} ${el.getAttribute("aria-label") || ""}`)
+    .join(" ")
+    .toLowerCase();
+  if (/failed|error|could not upload|upload failed/.test(text)) return "failed";
+  if (
+    root.querySelector('[role="progressbar"], [aria-busy="true"]') ||
+    /uploading|processing|attaching/.test(text)
+  ) {
+    return "uploading";
+  }
+  return "ready";
+}
+
+/**
+ * Initial/master prompt only: emulate one native paste. ChatGPT may keep it as
+ * composer text or convert a large paste into an uploaded "pasted text" document.
+ */
+async function pasteInitialPromptAtOnce(
+  prompt: string,
+  operationEpoch: number
+): Promise<"text" | "attachment" | null> {
+  const input = getPromptInput();
+  if (!input) return null;
+  const attachmentsBeforePaste = composerAttachmentCount();
+
+  if (input instanceof HTMLTextAreaElement) {
+    input.focus();
+    input.select();
+  } else {
+    clearProseMirror(input);
+  }
+
+  const transfer = new DataTransfer();
+  transfer.setData("text/plain", prompt);
+  input.dispatchEvent(
+    new ClipboardEvent("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: transfer,
+    })
+  );
+
+  // Some ChatGPT builds ignore synthetic paste. Keep the one-operation
+  // behavior by using a single insertText fallback, never chunking the prompt.
+  await waitUntilForOperation(
+    () =>
+      composerMatchesPrompt(prompt) ||
+      composerAttachmentCount() > attachmentsBeforePaste,
+    operationEpoch,
+    { timeoutMs: 1500, intervalMs: 100 }
+  );
+  if (
+    !composerMatchesPrompt(prompt) &&
+    composerAttachmentCount() <= attachmentsBeforePaste
+  ) {
+    if (input instanceof HTMLTextAreaElement) {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        "value"
+      )?.set;
+      setter?.call(input, prompt);
+      dispatchInputEvents(input);
+    } else {
+      document.execCommand("insertText", false, prompt);
+      dispatchInputEvents(input);
+    }
+  }
+
+  const accepted = await waitUntilForOperation(
+    () => {
+      if (composerMatchesPrompt(prompt)) return true;
+      const state = composerAttachmentState();
+      if (state === "failed") {
+        throw new Error("ChatGPT failed to upload the pasted initial prompt.");
+      }
+      return (
+        composerAttachmentCount() > attachmentsBeforePaste && state === "ready"
+      );
+    },
+    operationEpoch,
+    { timeoutMs: 120000, intervalMs: 250 }
+  );
+  if (!accepted) return null;
+  return composerMatchesPrompt(prompt) ? "text" : "attachment";
 }
 
 function clearProseMirror(el: HTMLElement): void {
@@ -733,7 +899,7 @@ async function setProseMirrorValue(el: HTMLElement, prompt: string): Promise<boo
       }
     }
 
-    if (composerHasPromptText(promptVerifyLength(prompt))) {
+    if (composerMatchesPrompt(prompt)) {
       return true;
     }
     console.warn("[HereX] setProseMirrorValue: insertText failed", {
@@ -761,7 +927,7 @@ async function setPromptValue(prompt: string): Promise<boolean> {
     )?.set;
     nativeInputValueSetter?.call(inputEl, prompt);
     dispatchInputEvents(inputEl);
-    return inputEl.value.trim().length >= promptVerifyLength(prompt);
+    return composerMatchesPrompt(prompt);
   }
 
   if (
@@ -774,7 +940,7 @@ async function setPromptValue(prompt: string): Promise<boolean> {
 
   inputEl.textContent = prompt;
   dispatchInputEvents(inputEl);
-  return composerHasPromptText(promptVerifyLength(prompt));
+  return composerMatchesPrompt(prompt);
 }
 
 function focusComposer(): boolean {
@@ -876,11 +1042,26 @@ function getAssistantTurnSections(): HTMLElement[] {
 async function waitForSendButton({
   timeoutMs = 15000,
   minDelayMs = 1200,
-}: { timeoutMs?: number; minDelayMs?: number } = {}): Promise<boolean> {
+  operationEpoch,
+}: {
+  timeoutMs?: number;
+  minDelayMs?: number;
+  operationEpoch?: number;
+} = {}): Promise<boolean> {
   if (minDelayMs > 0) {
     await sleep(minDelayMs);
   }
-  return waitUntil(() => isSendButtonAvailable(), { timeoutMs, intervalMs: 200 });
+  if (operationEpoch == null) {
+    return waitUntil(() => isSendButtonAvailable(), {
+      timeoutMs,
+      intervalMs: 200,
+    });
+  }
+  return waitUntilForOperation(
+    () => isSendButtonAvailable(),
+    operationEpoch,
+    { timeoutMs, intervalMs: 200 }
+  );
 }
 
 function isUserOrComposerElement(el: Element | null): boolean {
@@ -1534,18 +1715,6 @@ function hasMeaningfulAssistantResponse(text: string): boolean {
   return trimmed.length > 5;
 }
 
-function looksLikeJsonPayload(text: string): boolean {
-  const t = (text || "").trim();
-  if (!t) return false;
-  if (t.startsWith("{") || t.startsWith("[")) return true;
-  if (/```(?:json)?/i.test(t)) return true;
-  if (t.includes('"original"') && t.includes('"updated"')) return true;
-  if (t.includes('"exp_add"') || t.includes('"skills_add"')) return true;
-  if (t.includes('"info"') && (t.includes('"experience"') || t.includes('"exp"'))) return true;
-  if (t.includes('"answers"')) return true;
-  return false;
-}
-
 /** Slice the first matching `{…}` or `[…]` root so a nested complete value is not treated as "done". */
 function closedRootSliceFrom(
   raw: string,
@@ -1625,10 +1794,12 @@ function hasCompletedInitialPromptReply(assistantTurnsBeforeSend: number): boole
 
 async function waitForInitialPromptReply(
   assistantTurnsBeforeSend: number,
-  timeoutMs: number
+  timeoutMs: number,
+  operationEpoch: number
 ): Promise<void> {
-  const started = await waitUntil(
+  const started = await waitUntilForOperation(
     () => isGenerating() || countAssistantTurns() > assistantTurnsBeforeSend,
+    operationEpoch,
     { timeoutMs: Math.min(timeoutMs, 60000), intervalMs: 300 }
   );
   if (!started) {
@@ -1637,38 +1808,41 @@ async function waitForInitialPromptReply(
     );
   }
 
-  const finished = await waitUntil(
-    () => hasCompletedInitialPromptReply(assistantTurnsBeforeSend),
-    { timeoutMs, intervalMs: 400 }
-  );
-  if (!finished) {
-    throw new Error(
-      `Timed out waiting for ChatGPT to finish the initial prompt reply. Last preview: ${
-        getLastAssistantPreview() || "(empty)"
-      }`
-    );
+  // ChatGPT can create an assistant shell before the Stop button appears.
+  // Require a completed response that stays unchanged for 2 seconds.
+  const deadline = Date.now() + timeoutMs;
+  let lastText = "";
+  let stableSince = 0;
+  while (Date.now() < deadline) {
+    throwIfChatGptOperationCancelled(operationEpoch);
+    const text = getLastAssistantRawText().trim();
+    if (hasCompletedInitialPromptReply(assistantTurnsBeforeSend)) {
+      if (text !== lastText) {
+        lastText = text;
+        stableSince = Date.now();
+      } else if (stableSince > 0 && Date.now() - stableSince >= 2000) {
+        return;
+      }
+    } else {
+      stableSince = 0;
+      lastText = text;
+    }
+    await sleep(250);
   }
 
-  // Stabilize: ensure the reply is no longer growing.
-  let lastLen = getLastAssistantRawText().trim().length;
-  for (let i = 0; i < 5; i++) {
-    await sleep(400);
-    if (isGenerating()) {
-      const reFinished = await waitUntil(
-        () => hasCompletedInitialPromptReply(assistantTurnsBeforeSend),
-        { timeoutMs: Math.min(timeoutMs, 120000), intervalMs: 400 }
-      );
-      if (!reFinished) {
-        throw new Error("ChatGPT resumed generating during initial prompt wait and did not finish.");
-      }
-    }
-    const nextLen = getLastAssistantRawText().trim().length;
-    if (nextLen <= lastLen) break;
-    lastLen = nextLen;
-  }
+  throw new Error(
+    `Timed out waiting for ChatGPT to finish the initial prompt reply. Last preview: ${
+      getLastAssistantPreview() || "(empty)"
+    }`
+  );
 }
 
-async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsAfterCreate = 600): Promise<void> {
+async function createNewChat(
+  initialPrompt: string | undefined,
+  timeoutMs = 60000,
+  delayMsAfterCreate = 600,
+  operationEpoch = chatGptOperationEpoch
+): Promise<void> {
   document.dispatchEvent(
     new KeyboardEvent("keydown", {
       key: "O",
@@ -1680,7 +1854,8 @@ async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsA
   );
 
   await sleep(delayMsAfterCreate);
-  let inputReady = await waitUntil(() => Boolean(getPromptInput()), {
+  throwIfChatGptOperationCancelled(operationEpoch);
+  let inputReady = await waitUntilForOperation(() => Boolean(getPromptInput()), operationEpoch, {
     timeoutMs: Math.min(timeoutMs, 8000),
     intervalMs: 200,
   });
@@ -1688,7 +1863,7 @@ async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsA
   if (!inputReady) {
     clickNewChatButton();
     await sleep(Math.min(delayMsAfterCreate, 500));
-    inputReady = await waitUntil(() => Boolean(getPromptInput()), {
+    inputReady = await waitUntilForOperation(() => Boolean(getPromptInput()), operationEpoch, {
       timeoutMs: Math.min(timeoutMs, 15000),
       intervalMs: 200,
     });
@@ -1704,27 +1879,31 @@ async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsA
     const prompt = initialPrompt.trim();
     const replyTimeoutMs = Math.max(timeoutMs, 180000);
 
-    await waitUntil(() => !isGenerating() && Boolean(getPromptInput()), {
-      timeoutMs: Math.min(replyTimeoutMs, 20000),
-      intervalMs: 200,
-    });
+    const composerReady = await waitUntilForOperation(
+      () => !isGenerating() && Boolean(getPromptInput()),
+      operationEpoch,
+      {
+        timeoutMs: Math.min(replyTimeoutMs, 20000),
+        intervalMs: 200,
+      }
+    );
+    if (!composerReady) {
+      throw new Error(
+        "ChatGPT was still generating or the composer was unavailable before the initial prompt."
+      );
+    }
 
-    let promptSet = false;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      promptSet = await setPromptValue(prompt);
-      if (promptSet && composerHasPromptText(promptVerifyLength(prompt))) break;
-      await sleep(250);
-    }
-    if (!promptSet) {
-      throw new Error("Cannot find prompt input to send initial prompt.");
-    }
-    if (!composerHasPromptText(1)) {
-      throw new Error("Could not insert initial prompt into ChatGPT composer.");
+    const pasteResult = await pasteInitialPromptAtOnce(prompt, operationEpoch);
+    if (!pasteResult) {
+      throw new Error(
+        "ChatGPT did not accept the initial prompt as text or as an uploaded document."
+      );
     }
 
     const sendReady = await waitForSendButton({
-      timeoutMs: Math.min(replyTimeoutMs, 12000),
+      timeoutMs: Math.min(replyTimeoutMs, pasteResult === "attachment" ? 30000 : 12000),
       minDelayMs: 100,
+      operationEpoch,
     });
     if (!sendReady) throw new Error("Send button did not become available for initial prompt.");
 
@@ -1732,7 +1911,13 @@ async function createNewChat(initialPrompt?: string, timeoutMs = 60000, delayMsA
     const sent = clickSendPrompt();
     if (!sent) throw new Error("Cannot find send button for initial prompt.");
 
-    await waitForInitialPromptReply(assistantTurnsBeforeSend, replyTimeoutMs);
+    await waitForInitialPromptReply(
+      assistantTurnsBeforeSend,
+      replyTimeoutMs,
+      operationEpoch
+    );
+    // Give React/ProseMirror a brief settling window before inserting job JSON.
+    await sleep(750);
   }
 }
 
@@ -1741,7 +1926,8 @@ async function submitPromptAndGetCode(
   timeoutMs = 180000,
   _delayMsBeforePoll = 2000,
   _delayMsAfterDone = 1200,
-  preFilled = false
+  preFilled = false,
+  operationEpoch = chatGptOperationEpoch
 ): Promise<string> {
   const emitProgress = (status: string) => {
     chrome.runtime.sendMessage({ type: "RESUME_CHATGPT_PROGRESS", status }).catch(() => {});
@@ -1753,7 +1939,7 @@ async function submitPromptAndGetCode(
   const readyTimeoutMs = Math.min(timeoutMs, 25000);
   const readyStarted = Date.now();
   let lastReadyEmit = 0;
-  const hasInput = await waitUntil(
+  const hasInput = await waitUntilForOperation(
     () => {
       const elapsed = Date.now() - readyStarted;
       if (elapsed - lastReadyEmit >= 4000) {
@@ -1766,6 +1952,7 @@ async function submitPromptAndGetCode(
       }
       return Boolean(getPromptInput()) && !isGenerating();
     },
+    operationEpoch,
     {
       timeoutMs: readyTimeoutMs,
       intervalMs: 250,
@@ -1781,8 +1968,9 @@ async function submitPromptAndGetCode(
 
   if (preFilled) {
     focusComposer();
-    const ready = await waitUntil(
-      () => composerHasPromptText(promptVerifyLength(prompt)),
+    const ready = await waitUntilForOperation(
+      () => composerMatchesPrompt(prompt),
+      operationEpoch,
       { timeoutMs: 8000, intervalMs: 150 }
     );
     if (!ready) {
@@ -1798,8 +1986,9 @@ async function submitPromptAndGetCode(
     );
     let promptSet = false;
     for (let attempt = 0; attempt < 5; attempt++) {
+      throwIfChatGptOperationCancelled(operationEpoch);
       promptSet = await setPromptValue(prompt);
-      if (promptSet && composerHasPromptText(promptVerifyLength(prompt))) break;
+      if (promptSet && composerMatchesPrompt(prompt)) break;
       await sleep(300);
     }
     if (!promptSet) {
@@ -1807,7 +1996,7 @@ async function submitPromptAndGetCode(
         `Unable to set prompt text into ChatGPT composer (len=${prompt.length}, seen=${getComposerPromptText().length}).`
       );
     }
-    if (!composerHasPromptText(1)) {
+    if (!composerMatchesPrompt(prompt)) {
       throw new Error("Could not insert prompt text into ChatGPT composer.");
     }
   }
@@ -1815,30 +2004,43 @@ async function submitPromptAndGetCode(
   const sendReady = await waitForSendButton({
     timeoutMs: Math.min(timeoutMs, 15000),
     minDelayMs: preFilled ? 80 : 150,
+    operationEpoch,
   });
   if (!sendReady) throw new Error("Send button not available after setting prompt.");
 
+  const assistantTurnsBeforeSend = countAssistantTurns();
   const sent = clickSendPrompt();
   if (!sent) throw new Error("Send button not available.");
 
-  emitProgress("Sent to ChatGPT — waiting for Stop answering…");
+  emitProgress("JSON sent to ChatGPT — waiting for a new reply…");
   await sleep(50);
 
-  const stopAppeared = await waitUntil(() => hasVisibleStopButton(), {
-    timeoutMs: Math.min(timeoutMs, 45000),
-    intervalMs: 100,
-  });
-  if (!stopAppeared) {
+  const replyStarted = await waitUntilForOperation(
+    () => hasVisibleStopButton() || countAssistantTurns() > assistantTurnsBeforeSend,
+    operationEpoch,
+    {
+      timeoutMs: Math.min(timeoutMs, 45000),
+      intervalMs: 100,
+    }
+  );
+  if (!replyStarted) {
     throw new Error(
-      "ChatGPT did not show Stop answering after send. Keep the ChatGPT tab focused and try again."
+      "ChatGPT did not start a new reply after the job JSON was sent. Keep the ChatGPT tab focused and try again."
     );
   }
 
-  emitProgress("Stop answering visible — waiting until it disappears…");
+  emitProgress("ChatGPT reply started — waiting until it finishes…");
   let lastStopEmit = 0;
   const stopDeadline = Date.now() + timeoutMs;
   let goneTicks = 0;
   while (Date.now() < stopDeadline) {
+    throwIfChatGptOperationCancelled(operationEpoch);
+    // A new assistant turn must exist before completion can be accepted.
+    if (countAssistantTurns() <= assistantTurnsBeforeSend) {
+      goneTicks = 0;
+      await sleep(150);
+      continue;
+    }
     if (hasVisibleStopButton()) {
       goneTicks = 0;
       const now = Date.now();
@@ -1853,8 +2055,12 @@ async function submitPromptAndGetCode(
     if (goneTicks >= 4) break;
     await sleep(150);
   }
-  if (hasVisibleStopButton() || goneTicks < 4) {
-    throw new Error("Timed out waiting for Stop answering to disappear.");
+  if (
+    hasVisibleStopButton() ||
+    goneTicks < 4 ||
+    countAssistantTurns() <= assistantTurnsBeforeSend
+  ) {
+    throw new Error("Timed out waiting for the new ChatGPT reply to finish.");
   }
 
   emitProgress("Stop answering gone — reading JSON from editor…");
@@ -1864,9 +2070,14 @@ async function submitPromptAndGetCode(
   let raw = "";
   const captureDeadline = Date.now() + Math.min(timeoutMs, 45000);
   while (Date.now() < captureDeadline) {
+    throwIfChatGptOperationCancelled(operationEpoch);
     if (hasVisibleStopButton()) {
       emitProgress("Stop answering came back — still writing…");
-      await waitUntil(() => !hasVisibleStopButton(), { timeoutMs, intervalMs: 150 });
+      await waitUntilForOperation(
+        () => !hasVisibleStopButton(),
+        operationEpoch,
+        { timeoutMs, intervalMs: 150 }
+      );
       await sleep(400);
     }
     raw = await captureAssistantJsonFromEditor(emitProgress, expectQa);
@@ -1888,7 +2099,6 @@ async function submitPromptAndGetCode(
     emitProgress(
       `Editor JSON incomplete (${raw.length}${expected ? `/${expected}` : ""} chars) — reading full document…`
     );
-    if (!expectQa && !looksLikeJsonPayload(raw) && hasMeaningfulAssistantResponse(raw)) break;
     await sleep(250);
   }
 
@@ -1902,6 +2112,11 @@ async function submitPromptAndGetCode(
   }
   if (expectQa && !qaReplyCoversPrompt(raw, prompt)) {
     throw new Error("Could not read ChatGPT JSON answers from the assistant message");
+  }
+  if (!expectQa && !isCompleteReplyJson(raw)) {
+    throw new Error(
+      "ChatGPT reply finished, but a complete resume JSON object was not available yet"
+    );
   }
   if (
     looksLikeJobInputPayload(raw) &&
@@ -2359,6 +2574,12 @@ function registerMessageListener(): void {
       return;
     }
 
+    if (msg.action === "chatgptCancelOperation") {
+      cancelChatGptOperation();
+      sendResponse({ ok: true });
+      return;
+    }
+
     if (msg.action === "chatgptFocusComposer") {
       const ok = focusComposer();
       sendResponse(ok ? { ok: true } : { ok: false, error: "Prompt input not found." });
@@ -2366,8 +2587,18 @@ function registerMessageListener(): void {
     }
 
     if (msg.action === "chatgptNewChat") {
-      await createNewChat(msg.initialPrompt, msg.timeoutMs, msg.delayMsAfterCreate);
-      sendResponse({ ok: true });
+      const operationEpoch = beginChatGptOperation();
+      try {
+        await createNewChat(
+          msg.initialPrompt,
+          msg.timeoutMs,
+          msg.delayMsAfterCreate,
+          operationEpoch
+        );
+        sendResponse({ ok: true });
+      } finally {
+        endChatGptOperation();
+      }
       return;
     }
 
@@ -2376,22 +2607,28 @@ function registerMessageListener(): void {
         sendResponse({ ok: false, error: "Prompt is empty." });
         return;
       }
-      const raw = await submitPromptAndGetCode(
-        msg.prompt,
-        msg.timeoutMs,
-        msg.delayMsBeforePoll,
-        msg.delayMsAfterDone,
-        Boolean(msg.preFilled)
-      );
-      const code = normalizeAssistantCode(raw);
-      console.log("[HereX] GPT answer received", {
-        slot: getHerexSlot() ?? "",
-        rawLength: raw.length,
-        codeLength: code.length,
-        raw,
-        code,
-      });
-      sendResponse({ ok: true, code, raw });
+      const operationEpoch = beginChatGptOperation();
+      try {
+        const raw = await submitPromptAndGetCode(
+          msg.prompt,
+          msg.timeoutMs,
+          msg.delayMsBeforePoll,
+          msg.delayMsAfterDone,
+          Boolean(msg.preFilled),
+          operationEpoch
+        );
+        const code = normalizeAssistantCode(raw);
+        console.log("[HereX] GPT answer received", {
+          slot: getHerexSlot() ?? "",
+          rawLength: raw.length,
+          codeLength: code.length,
+          raw,
+          code,
+        });
+        sendResponse({ ok: true, code, raw });
+      } finally {
+        endChatGptOperation();
+      }
       return;
     }
 

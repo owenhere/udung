@@ -380,9 +380,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
   if (msg.action === "stopResumeWorker") {
-    stopResumeWorker();
-    sendResponse({ ok: true });
-    return false;
+    void stopResumeWorker()
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: true }));
+    return true;
   }
 
   if (msg.action === "bidDashboardStatus") {

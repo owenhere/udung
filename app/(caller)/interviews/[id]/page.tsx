@@ -852,6 +852,7 @@ export default function InterviewDetailPage() {
               initialCompany={interview.company}
               applicationId={interview.applicationId ?? undefined}
               initialProfileId={interview.profileId ?? undefined}
+              initialAssigneeUserId={interview.assigneeUserId ?? undefined}
               onCancel={() => setShowNextInterview(false)}
               onSaved={(nextId) => {
                 setShowNextInterview(false);

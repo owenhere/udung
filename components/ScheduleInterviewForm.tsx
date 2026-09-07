@@ -70,6 +70,8 @@ type Props = {
   /** When set, application is linked automatically (no picker UI). */
   applicationId?: string;
   initialProfileId?: string;
+  /** Prefill assigned caller (used when scheduling the next round). */
+  initialAssigneeUserId?: string;
   onCancel: () => void;
   onSaved: (id: string) => void;
 };
@@ -81,6 +83,7 @@ export function ScheduleInterviewForm({
   initialEndsAt = null,
   applicationId,
   initialProfileId,
+  initialAssigneeUserId = "",
   onCancel,
   onSaved,
 }: Props) {
@@ -141,7 +144,7 @@ export function ScheduleInterviewForm({
     // timezone is the initial value only
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const [assigneeUserId, setAssigneeUserId] = useState("");
+  const [assigneeUserId, setAssigneeUserId] = useState(initialAssigneeUserId);
   const [selectedApplicationId, setSelectedApplicationId] = useState(applicationId ?? "");
   const [selectedProfileId, setSelectedProfileId] = useState("");
   /** Kept in memory for submit; not shown in UI. */
@@ -158,7 +161,11 @@ export function ScheduleInterviewForm({
       .then(([users, profs]) => {
         if (Array.isArray(users)) {
           setCallers(users);
-          if (!assigneeUserId && users[0]?._id) setAssigneeUserId(String(users[0]._id));
+          if (initialAssigneeUserId) {
+            setAssigneeUserId(initialAssigneeUserId);
+          } else if (!assigneeUserId && users[0]?._id) {
+            setAssigneeUserId(String(users[0]._id));
+          }
         }
         if (Array.isArray(profs)) setProfiles(profs);
       })
@@ -449,6 +456,9 @@ export function ScheduleInterviewForm({
           className="w-full rounded-md border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100"
         >
           <option value="">— Select caller —</option>
+          {assigneeUserId && !callers.some((c) => c._id === assigneeUserId) ? (
+            <option value={assigneeUserId}>Current caller</option>
+          ) : null}
           {callers.map((c) => (
             <option key={c._id} value={c._id}>
               {c.username ? `${c.username} (${c.email})` : c.email}

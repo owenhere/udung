@@ -29,6 +29,7 @@ let resumeRunning = false;
 let resumeStop = false;
 let resumeProgress: ResumeProgress | null = null;
 let resumeRunId = 0;
+let activeResumeTabId: number | null = null;
 
 /** Interruptible sleep — wakes early when stop is requested. */
 function sleep(ms: number): Promise<void> {
@@ -87,12 +88,10 @@ export function getResumeStatus(): {
   };
 }
 
-export function stopResumeWorker(): void {
+export async function stopResumeWorker(): Promise<void> {
   resumeStop = true;
-  resumeRunning = false;
   if (resumeProgress) {
-    resumeProgress.running = false;
-    resumeProgress.status = "Stopped";
+    resumeProgress.status = "Stopping…";
   }
   chrome.runtime
     .sendMessage({
@@ -100,6 +99,14 @@ export function stopResumeWorker(): void {
       progress: resumeProgress ? { ...resumeProgress } : null,
     })
     .catch(() => {});
+
+  if (activeResumeTabId != null) {
+    await sendTabMessage(
+      activeResumeTabId,
+      { action: "chatgptCancelOperation" },
+      { retries: 1, injectOnFail: false, slot: "resume" }
+    ).catch(() => {});
+  }
 }
 
 function emit(patch: Partial<ResumeProgress>) {
@@ -177,6 +184,7 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
   try {
     emit({ status: "Connecting to Session A…" });
     const tabId = await raceStop(ensureChatGptTabReady(undefined, "resume"));
+    activeResumeTabId = tabId;
     throwIfStopped();
     // No chrome.debugger — keep the dashboard tab focused so ChatGPT is not throttled.
     try {
@@ -211,20 +219,21 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
 
         const openNewChat = async (reason: string) => {
           emit({ status: reason });
-          const newChat = await raceStop(
-            sendTabMessage<{ ok?: boolean; error?: string }>(
-              tabId,
-              {
-                action: "chatgptNewChat",
-                initialPrompt: options.initialPrompt,
-                delayMsAfterCreate: 600,
-                timeoutMs: 180000,
-              },
-              { slot: "resume" }
-            )
+          const newChat = await sendTabMessage<{ ok?: boolean; error?: string }>(
+            tabId,
+            {
+              action: "chatgptNewChat",
+              initialPrompt: options.initialPrompt,
+              delayMsAfterCreate: 600,
+              timeoutMs: 180000,
+            },
+            { slot: "resume" }
           );
           throwIfStopped();
           if (!newChat.ok) throw new Error(newChat.error || "Failed to create new chat");
+          emit({
+            status: "Initial prompt answered — ready to send job JSON.",
+          });
           sinceNewChat = 0;
         };
 
@@ -251,23 +260,21 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
           };
           chrome.runtime.onMessage.addListener(onChatProgress as never);
           try {
-            return await raceStop(
-              sendTabMessage<{
-                ok?: boolean;
-                code?: string;
-                raw?: string;
-                error?: string;
-              }>(
-                tabId,
-                {
-                  action: "chatgptSubmitPrompt",
-                  prompt: jsonText,
-                  delayMsBeforePoll: options.delayMsBeforePoll,
-                  delayMsAfterDone: 800,
-                  timeoutMs: 600000,
-                },
-                { slot: "resume" }
-              )
+            return await sendTabMessage<{
+              ok?: boolean;
+              code?: string;
+              raw?: string;
+              error?: string;
+            }>(
+              tabId,
+              {
+                action: "chatgptSubmitPrompt",
+                prompt: jsonText,
+                delayMsBeforePoll: options.delayMsBeforePoll,
+                delayMsAfterDone: 800,
+                timeoutMs: 600000,
+              },
+              { slot: "resume" }
             );
           } finally {
             chrome.runtime.onMessage.removeListener(onChatProgress as never);
@@ -422,6 +429,7 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
     if (myRunId === resumeRunId) {
       resumeRunning = false;
       resumeStop = false;
+      activeResumeTabId = null;
       if (resumeProgress) resumeProgress.running = false;
     }
   }
