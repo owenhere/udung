@@ -782,9 +782,31 @@ function composerAttachmentState(): "none" | "uploading" | "ready" | "failed" {
   return "ready";
 }
 
+async function copyTextToClipboard(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch {
+    // Extension fallback for browsers that deny Clipboard API in an iframe.
+  }
+
+  const helper = document.createElement("textarea");
+  helper.value = text;
+  helper.setAttribute("readonly", "true");
+  helper.style.position = "fixed";
+  helper.style.left = "-10000px";
+  document.body.appendChild(helper);
+  helper.select();
+  const copied = document.execCommand("copy");
+  helper.remove();
+  if (!copied) {
+    throw new Error("Could not copy the initial prompt to the clipboard.");
+  }
+}
+
 /**
- * Initial/master prompt only: emulate one native paste. ChatGPT may keep it as
- * composer text or convert a large paste into an uploaded "pasted text" document.
+ * Initial/master prompt only: copy once and paste once into ChatGPT's composer.
+ * ChatGPT may keep it as text or convert a large paste into a document.
  */
 async function pasteInitialPromptAtOnce(
   prompt: string,
@@ -801,40 +823,45 @@ async function pasteInitialPromptAtOnce(
     clearProseMirror(input);
   }
 
-  const transfer = new DataTransfer();
-  transfer.setData("text/plain", prompt);
-  input.dispatchEvent(
-    new ClipboardEvent("paste", {
-      bubbles: true,
-      cancelable: true,
-      clipboardData: transfer,
-    })
-  );
+  await copyTextToClipboard(prompt);
+  throwIfChatGptOperationCancelled(operationEpoch);
+  input.focus();
 
-  // Some ChatGPT builds ignore synthetic paste. Keep the one-operation
-  // behavior by using a single insertText fallback, never chunking the prompt.
-  await waitUntilForOperation(
+  // Use the browser paste command first. When ChatGPT handles large clipboard
+  // text, it may turn it into a "pasted text" attachment.
+  const nativePasteDispatched = document.execCommand("paste");
+  if (!nativePasteDispatched) {
+    // Chrome may block execCommand("paste") inside a cross-origin iframe.
+    // Dispatch one paste event from the copied clipboard payload—never insertText.
+    const transfer = new DataTransfer();
+    transfer.setData("text/plain", prompt);
+    input.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: transfer,
+      })
+    );
+  }
+
+  const pasteAppeared = await waitUntilForOperation(
     () =>
       composerMatchesPrompt(prompt) ||
       composerAttachmentCount() > attachmentsBeforePaste,
     operationEpoch,
-    { timeoutMs: 1500, intervalMs: 100 }
+    { timeoutMs: 3000, intervalMs: 100 }
   );
-  if (
-    !composerMatchesPrompt(prompt) &&
-    composerAttachmentCount() <= attachmentsBeforePaste
-  ) {
-    if (input instanceof HTMLTextAreaElement) {
-      const setter = Object.getOwnPropertyDescriptor(
-        window.HTMLTextAreaElement.prototype,
-        "value"
-      )?.set;
-      setter?.call(input, prompt);
-      dispatchInputEvents(input);
-    } else {
-      document.execCommand("insertText", false, prompt);
-      dispatchInputEvents(input);
-    }
+  if (!pasteAppeared && nativePasteDispatched) {
+    // Some builds report success for execCommand without updating React.
+    const transfer = new DataTransfer();
+    transfer.setData("text/plain", prompt);
+    input.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: transfer,
+      })
+    );
   }
 
   const accepted = await waitUntilForOperation(

@@ -9,6 +9,8 @@
     "tabs",
     "scripting",
     "activeTab",
+    "clipboardRead",
+    "clipboardWrite",
     "sidePanel",
     "contextMenus",
     "webNavigation",
