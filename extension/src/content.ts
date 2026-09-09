@@ -393,27 +393,44 @@ function isVoiceOrDictationButton(btn: HTMLButtonElement): boolean {
   return /^(start )?voice|start dictation|dictation|microphone|speak/.test(label);
 }
 
+function isComposerControlDisabled(el: HTMLElement): boolean {
+  if (el instanceof HTMLButtonElement && el.disabled) return true;
+  if (el.getAttribute("aria-disabled") === "true") return true;
+  if (el.getAttribute("data-disabled") === "true") return true;
+  return false;
+}
+
 function getSendButton(): HTMLButtonElement | null {
-  const hasText = getComposerPromptText().length > 0;
+  const hasText =
+    getComposerPromptText().length > 0 || composerAttachmentState() === "ready";
 
   for (const selector of SELECTORS.sendBtn) {
     const btn = document.querySelector(selector);
-    if (!(btn instanceof HTMLButtonElement) || btn.disabled) continue;
+    if (!(btn instanceof HTMLButtonElement)) continue;
+    if (isComposerControlDisabled(btn)) continue;
     if (isVoiceOrDictationButton(btn)) continue;
+    if (!isVisibleElement(btn)) continue;
     return btn;
   }
 
   const composer = document.querySelector('form[data-type="unified-composer"]');
   if (composer) {
     const buttons = composer.querySelectorAll<HTMLButtonElement>(
-      'button.composer-submit-button-color, button[data-testid="send-button"], button#composer-submit-button, [grid-area="trailing"] button'
+      'button.composer-submit-button-color, button[data-testid="send-button"], button#composer-submit-button, [grid-area="trailing"] button, button[type="submit"]'
     );
     for (const btn of buttons) {
-      if (btn.disabled || isVoiceOrDictationButton(btn)) continue;
+      if (
+        isComposerControlDisabled(btn) ||
+        isVoiceOrDictationButton(btn) ||
+        !isVisibleElement(btn)
+      ) {
+        continue;
+      }
       const label = (btn.getAttribute("aria-label") ?? "").toLowerCase();
       if (label.includes("send") || label.includes("submit")) return btn;
       // After text is entered, ChatGPT replaces Voice with an unlabeled/icon send control.
       if (hasText && btn.classList.contains("composer-submit-button-color")) return btn;
+      if (hasText && btn.getAttribute("data-testid") === "send-button") return btn;
     }
   }
   return null;
@@ -805,10 +822,10 @@ async function copyTextToClipboard(text: string): Promise<void> {
 }
 
 /**
- * Initial/master prompt only: copy once and paste once into ChatGPT's composer.
+ * Copy once and paste once into ChatGPT's composer.
  * ChatGPT may keep it as text or convert a large paste into a document.
  */
-async function pasteInitialPromptAtOnce(
+async function pastePromptAtOnce(
   prompt: string,
   operationEpoch: number
 ): Promise<"text" | "attachment" | null> {
@@ -864,12 +881,23 @@ async function pasteInitialPromptAtOnce(
     );
   }
 
+  // Nudge React/ProseMirror so the Send control replaces Voice after paste.
+  dispatchInputEvents(input);
+  input.dispatchEvent(
+    new InputEvent("input", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertFromPaste",
+      data: prompt.slice(0, 64),
+    })
+  );
+
   const accepted = await waitUntilForOperation(
     () => {
       if (composerMatchesPrompt(prompt)) return true;
       const state = composerAttachmentState();
       if (state === "failed") {
-        throw new Error("ChatGPT failed to upload the pasted initial prompt.");
+        throw new Error("ChatGPT failed to upload the pasted prompt.");
       }
       return (
         composerAttachmentCount() > attachmentsBeforePaste && state === "ready"
@@ -993,14 +1021,71 @@ function submitPromptViaEnter(inputEl: HTMLElement): void {
   inputEl.dispatchEvent(new KeyboardEvent("keyup", eventInit));
 }
 
+function clickSendButtonElement(btn: HTMLButtonElement): void {
+  btn.focus();
+  try {
+    btn.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true,
+      })
+    );
+    btn.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window })
+    );
+    btn.dispatchEvent(
+      new PointerEvent("pointerup", {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true,
+      })
+    );
+    btn.dispatchEvent(
+      new MouseEvent("mouseup", { bubbles: true, cancelable: true, view: window })
+    );
+  } catch {
+    // PointerEvent may be restricted in some frames; click() below is enough.
+  }
+  btn.click();
+}
+
+function trySubmitComposerForm(): boolean {
+  const form = document.querySelector(
+    'form[data-type="unified-composer"]'
+  ) as HTMLFormElement | null;
+  if (!form) return false;
+  try {
+    if (typeof form.requestSubmit === "function") {
+      const btn = getSendButton();
+      if (btn) form.requestSubmit(btn);
+      else form.requestSubmit();
+      return true;
+    }
+  } catch {
+    // fall through
+  }
+  form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  return true;
+}
+
+/**
+ * Prefer a real Send click. Enter/form submit are fallbacks only.
+ * Returns false if nothing actionable was found (do not treat as sent).
+ */
 function clickSendPrompt(): boolean {
   const btn = getSendButton();
   if (btn) {
-    btn.click();
+    clickSendButtonElement(btn);
     return true;
   }
+  if (trySubmitComposerForm()) return true;
   const inputEl = getPromptInput();
-  if (inputEl) {
+  if (inputEl && composerLooksReadyToSend()) {
     submitPromptViaEnter(inputEl);
     return true;
   }
@@ -1008,9 +1093,74 @@ function clickSendPrompt(): boolean {
 }
 
 function isSendButtonAvailable(): boolean {
-  if (getSendButton()) return true;
-  // Text present in composer is enough — Enter submit can be used if send btn is still Voice.
-  return getComposerPromptText().length > 0;
+  // Require a real Send control. "Text present" alone used to proceed, then
+  // fallback Enter never submitted — prompt sat in the composer forever.
+  return Boolean(getSendButton());
+}
+
+function composerLooksReadyToSend(prompt?: string): boolean {
+  if (prompt && composerMatchesPrompt(prompt)) return true;
+  if (composerAttachmentState() === "ready") return true;
+  // Soft match for pasted prompts ChatGPT slightly rewrites/wraps.
+  if (prompt && getComposerPromptText().trim().length >= Math.min(40, prompt.trim().length)) {
+    return true;
+  }
+  return getComposerPromptText().trim().length > 0;
+}
+
+/** Click Send (with retries) until Stop answering / a new assistant turn appears. */
+async function sendPromptUntilReplyStarts(
+  assistantTurnsBeforeSend: number,
+  operationEpoch: number,
+  emitProgress?: (status: string) => void
+): Promise<void> {
+  const deadline = Date.now() + 20000;
+  let attempt = 0;
+  while (Date.now() < deadline) {
+    throwIfChatGptOperationCancelled(operationEpoch);
+    if (
+      hasVisibleStopButton() ||
+      countAssistantTurns() > assistantTurnsBeforeSend
+    ) {
+      return;
+    }
+
+    attempt += 1;
+    emitProgress?.(
+      attempt === 1
+        ? "Sending prompt to ChatGPT…"
+        : `Retrying Send (${attempt}) — prompt is in composer but reply has not started…`
+    );
+
+    // If text is present but Send is still missing, React may not have accepted the paste.
+    if (!getSendButton()) {
+      const input = getPromptInput();
+      if (input) {
+        input.focus();
+        dispatchInputEvents(input);
+      }
+      await sleep(200);
+    }
+
+    const clicked = clickSendPrompt();
+    if (!clicked && !getSendButton()) {
+      await sleep(250);
+      continue;
+    }
+
+    const started = await waitUntilForOperation(
+      () =>
+        hasVisibleStopButton() ||
+        countAssistantTurns() > assistantTurnsBeforeSend,
+      operationEpoch,
+      { timeoutMs: 2500, intervalMs: 100 }
+    );
+    if (started) return;
+  }
+
+  throw new Error(
+    "ChatGPT did not start a new reply after Send. The prompt stayed in the composer — keep the ChatGPT tab focused and try again."
+  );
 }
 
 function getComposerPromptText(): string {
@@ -1920,7 +2070,7 @@ async function createNewChat(
       );
     }
 
-    const pasteResult = await pasteInitialPromptAtOnce(prompt, operationEpoch);
+    const pasteResult = await pastePromptAtOnce(prompt, operationEpoch);
     if (!pasteResult) {
       throw new Error(
         "ChatGPT did not accept the initial prompt as text or as an uploaded document."
@@ -1935,8 +2085,7 @@ async function createNewChat(
     if (!sendReady) throw new Error("Send button did not become available for initial prompt.");
 
     const assistantTurnsBeforeSend = countAssistantTurns();
-    const sent = clickSendPrompt();
-    if (!sent) throw new Error("Cannot find send button for initial prompt.");
+    await sendPromptUntilReplyStarts(assistantTurnsBeforeSend, operationEpoch);
 
     await waitForInitialPromptReply(
       assistantTurnsBeforeSend,
@@ -1996,7 +2145,7 @@ async function submitPromptAndGetCode(
   if (preFilled) {
     focusComposer();
     const ready = await waitUntilForOperation(
-      () => composerMatchesPrompt(prompt),
+      () => composerLooksReadyToSend(prompt),
       operationEpoch,
       { timeoutMs: 8000, intervalMs: 150 }
     );
@@ -2008,51 +2157,63 @@ async function submitPromptAndGetCode(
   } else {
     emitProgress(
       prompt.length > 8000
-        ? `Inserting large JSON into ChatGPT (${prompt.length} chars, chunked)…`
-        : `Inserting into ChatGPT (${prompt.length} chars)…`
+        ? `Pasting large prompt into ChatGPT (${prompt.length} chars)…`
+        : `Pasting into ChatGPT (${prompt.length} chars)…`
     );
-    let promptSet = false;
-    for (let attempt = 0; attempt < 5; attempt++) {
+    let pasteResult: "text" | "attachment" | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
       throwIfChatGptOperationCancelled(operationEpoch);
-      promptSet = await setPromptValue(prompt);
-      if (promptSet && composerMatchesPrompt(prompt)) break;
+      pasteResult = await pastePromptAtOnce(prompt, operationEpoch);
+      if (pasteResult) break;
       await sleep(300);
     }
-    if (!promptSet) {
-      throw new Error(
-        `Unable to set prompt text into ChatGPT composer (len=${prompt.length}, seen=${getComposerPromptText().length}).`
-      );
-    }
-    if (!composerMatchesPrompt(prompt)) {
-      throw new Error("Could not insert prompt text into ChatGPT composer.");
+    if (!pasteResult) {
+      // Fallback for environments where clipboard paste is blocked.
+      emitProgress("Paste failed — falling back to insert…");
+      let promptSet = false;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        throwIfChatGptOperationCancelled(operationEpoch);
+        promptSet = await setPromptValue(prompt);
+        if (promptSet && composerMatchesPrompt(prompt)) break;
+        await sleep(300);
+      }
+      if (!promptSet || !composerMatchesPrompt(prompt)) {
+        throw new Error(
+          `Unable to set prompt text into ChatGPT composer (len=${prompt.length}, seen=${getComposerPromptText().length}).`
+        );
+      }
     }
   }
 
   const sendReady = await waitForSendButton({
-    timeoutMs: Math.min(timeoutMs, 15000),
+    timeoutMs: Math.min(timeoutMs, 20000),
     minDelayMs: preFilled ? 80 : 150,
     operationEpoch,
   });
-  if (!sendReady) throw new Error("Send button not available after setting prompt.");
+  if (!sendReady) {
+    throw new Error(
+      "Send button not available after setting prompt. ChatGPT may still show Voice — the composer text may not have registered."
+    );
+  }
 
   const assistantTurnsBeforeSend = countAssistantTurns();
-  const sent = clickSendPrompt();
-  if (!sent) throw new Error("Send button not available.");
+  await sendPromptUntilReplyStarts(assistantTurnsBeforeSend, operationEpoch, emitProgress);
 
-  emitProgress("JSON sent to ChatGPT — waiting for a new reply…");
+  emitProgress("Prompt sent to ChatGPT — waiting for a new reply…");
   await sleep(50);
 
+  // sendPromptUntilReplyStarts already confirmed reply start; keep a short guard.
   const replyStarted = await waitUntilForOperation(
     () => hasVisibleStopButton() || countAssistantTurns() > assistantTurnsBeforeSend,
     operationEpoch,
     {
-      timeoutMs: Math.min(timeoutMs, 45000),
+      timeoutMs: Math.min(timeoutMs, 5000),
       intervalMs: 100,
     }
   );
   if (!replyStarted) {
     throw new Error(
-      "ChatGPT did not start a new reply after the job JSON was sent. Keep the ChatGPT tab focused and try again."
+      "ChatGPT did not start a new reply after the prompt was sent. Keep the ChatGPT tab focused and try again."
     );
   }
 
