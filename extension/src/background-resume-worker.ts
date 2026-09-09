@@ -245,7 +245,7 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
         const jsonText = JSON.stringify(next.data);
 
         const isStickyChatError = (message: string) =>
-          /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response/i.test(
+          /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not inject|Could not insert|Send button not|did not start generating|did not start a new reply|message channel closed|timed out|frame response/i.test(
             message
           );
 
@@ -394,7 +394,7 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
         // Only sticky ChatGPT UI failures need a fresh chat. JSON/apply errors
         // must not reset sinceNewChat to 0 (that opened a new chat after every fail).
         if (
-          /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response|hit your limit|try again later/i.test(
+          /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not inject|Could not insert|Send button not|did not start generating|did not start a new reply|message channel closed|timed out|frame response|hit your limit|try again later/i.test(
             message
           )
         ) {
