@@ -747,8 +747,7 @@ function composerMatchesPrompt(prompt: string): boolean {
   if (actual === expected) return true;
 
   const edge = Math.min(120, Math.max(24, Math.floor(expected.length * 0.05)));
-  // ProseMirror can drop a little whitespace/control chars on large injects.
-  const lengthOk = actual.length >= Math.floor(expected.length * 0.88);
+  const lengthOk = actual.length >= Math.floor(expected.length * 0.92);
   return (
     lengthOk &&
     actual.startsWith(expected.slice(0, edge)) &&
@@ -769,6 +768,12 @@ function getComposerRoot(): HTMLElement | null {
     document.querySelector<HTMLElement>('form[data-type="unified-composer"]') ||
     getPromptInput()?.closest<HTMLElement>("form") ||
     null
+  );
+}
+
+function composerAttachmentCount(): number {
+  return (
+    getComposerRoot()?.querySelectorAll(COMPOSER_ATTACHMENT_SELECTOR).length ?? 0
   );
 }
 
@@ -794,6 +799,118 @@ function composerAttachmentState(): "none" | "uploading" | "ready" | "failed" {
   return "ready";
 }
 
+async function copyTextToClipboard(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch {
+    // Extension fallback for browsers that deny Clipboard API in an iframe.
+  }
+
+  const helper = document.createElement("textarea");
+  helper.value = text;
+  helper.setAttribute("readonly", "true");
+  helper.style.position = "fixed";
+  helper.style.left = "-10000px";
+  document.body.appendChild(helper);
+  helper.select();
+  const copied = document.execCommand("copy");
+  helper.remove();
+  if (!copied) {
+    throw new Error("Could not copy the initial prompt to the clipboard.");
+  }
+}
+
+/**
+ * Initial/master prompt only: copy once and paste once into ChatGPT's composer.
+ * Do not use this for job JSON or Session B QA — those inject via setPromptValue.
+ * ChatGPT may keep it as text or convert a large paste into a document.
+ */
+async function pasteInitialPromptAtOnce(
+  prompt: string,
+  operationEpoch: number
+): Promise<"text" | "attachment" | null> {
+  const input = getPromptInput();
+  if (!input) return null;
+  const attachmentsBeforePaste = composerAttachmentCount();
+
+  if (input instanceof HTMLTextAreaElement) {
+    input.focus();
+    input.select();
+  } else {
+    clearProseMirror(input);
+  }
+
+  await copyTextToClipboard(prompt);
+  throwIfChatGptOperationCancelled(operationEpoch);
+  input.focus();
+
+  // Use the browser paste command first. When ChatGPT handles large clipboard
+  // text, it may turn it into a "pasted text" attachment.
+  const nativePasteDispatched = document.execCommand("paste");
+  if (!nativePasteDispatched) {
+    // Chrome may block execCommand("paste") inside a cross-origin iframe.
+    // Dispatch one paste event from the copied clipboard payload—never insertText.
+    const transfer = new DataTransfer();
+    transfer.setData("text/plain", prompt);
+    input.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: transfer,
+      })
+    );
+  }
+
+  const pasteAppeared = await waitUntilForOperation(
+    () =>
+      composerMatchesPrompt(prompt) ||
+      composerAttachmentCount() > attachmentsBeforePaste,
+    operationEpoch,
+    { timeoutMs: 3000, intervalMs: 100 }
+  );
+  if (!pasteAppeared && nativePasteDispatched) {
+    // Some builds report success for execCommand without updating React.
+    const transfer = new DataTransfer();
+    transfer.setData("text/plain", prompt);
+    input.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: transfer,
+      })
+    );
+  }
+
+  // Nudge React/ProseMirror so the Send control replaces Voice after paste.
+  dispatchInputEvents(input);
+  input.dispatchEvent(
+    new InputEvent("input", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertFromPaste",
+      data: prompt.slice(0, 64),
+    })
+  );
+
+  const accepted = await waitUntilForOperation(
+    () => {
+      if (composerMatchesPrompt(prompt)) return true;
+      const state = composerAttachmentState();
+      if (state === "failed") {
+        throw new Error("ChatGPT failed to upload the pasted initial prompt.");
+      }
+      return (
+        composerAttachmentCount() > attachmentsBeforePaste && state === "ready"
+      );
+    },
+    operationEpoch,
+    { timeoutMs: 120000, intervalMs: 250 }
+  );
+  if (!accepted) return null;
+  return composerMatchesPrompt(prompt) ? "text" : "attachment";
+}
+
 function clearProseMirror(el: HTMLElement): void {
   el.focus();
   el.click();
@@ -808,15 +925,9 @@ function clearProseMirror(el: HTMLElement): void {
   document.execCommand("delete", false);
 }
 
-/**
- * Inject prompt text into ProseMirror via insertText (not clipboard paste).
- * Chunk large payloads so the composer does not freeze in ChatGPT iframes.
- */
 async function setProseMirrorValue(el: HTMLElement, prompt: string): Promise<boolean> {
   try {
     clearProseMirror(el);
-    el.focus();
-
     // Chunk large JSON — a single 30k+ execCommand freezes ProseMirror in iframes
     // (composer stays empty, SW stuck on "Inserting…" for minutes).
     const CHUNK = 4000;
@@ -844,17 +955,8 @@ async function setProseMirrorValue(el: HTMLElement, prompt: string): Promise<boo
       }
     }
 
-    dispatchInputEvents(el);
-    el.dispatchEvent(
-      new InputEvent("input", {
-        bubbles: true,
-        cancelable: true,
-        inputType: "insertText",
-        data: prompt.slice(0, 64),
-      })
-    );
-
     if (composerMatchesPrompt(prompt)) {
+      dispatchInputEvents(el);
       return true;
     }
     console.warn("[HereX] setProseMirrorValue: insertText failed", {
@@ -874,9 +976,6 @@ async function setPromptValue(prompt: string): Promise<boolean> {
     console.warn("[HereX] setPromptValue: prompt input not found");
     return false;
   }
-
-  inputEl.focus();
-  inputEl.click();
 
   if (inputEl instanceof HTMLTextAreaElement) {
     const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
@@ -898,21 +997,6 @@ async function setPromptValue(prompt: string): Promise<boolean> {
 
   inputEl.textContent = prompt;
   dispatchInputEvents(inputEl);
-  return composerMatchesPrompt(prompt);
-}
-
-/** Inject prompt into the composer with retries. Prefer insertText — never clipboard paste. */
-async function injectPromptIntoComposer(
-  prompt: string,
-  operationEpoch: number,
-  attempts = 5
-): Promise<boolean> {
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    throwIfChatGptOperationCancelled(operationEpoch);
-    const ok = await setPromptValue(prompt);
-    if (ok && composerMatchesPrompt(prompt)) return true;
-    await sleep(300);
-  }
   return composerMatchesPrompt(prompt);
 }
 
@@ -1019,7 +1103,7 @@ function isSendButtonAvailable(): boolean {
 function composerLooksReadyToSend(prompt?: string): boolean {
   if (prompt && composerMatchesPrompt(prompt)) return true;
   if (composerAttachmentState() === "ready") return true;
-  // Soft match when ProseMirror slightly normalizes whitespace after inject.
+  // Soft match for pasted prompts ChatGPT slightly rewrites/wraps.
   if (prompt && getComposerPromptText().trim().length >= Math.min(40, prompt.trim().length)) {
     return true;
   }
@@ -1146,17 +1230,28 @@ async function waitForSendButton({
   if (minDelayMs > 0) {
     await sleep(minDelayMs);
   }
+  const condition = () => {
+    if (isSendButtonAvailable()) return true;
+    // Injected/pasted text can sit in the DOM before React enables Send — nudge once.
+    if (getComposerPromptText().length > 0 || composerAttachmentState() === "ready") {
+      const input = getPromptInput();
+      if (input) {
+        input.focus();
+        dispatchInputEvents(input);
+      }
+    }
+    return isSendButtonAvailable();
+  };
   if (operationEpoch == null) {
-    return waitUntil(() => isSendButtonAvailable(), {
+    return waitUntil(condition, {
       timeoutMs,
       intervalMs: 200,
     });
   }
-  return waitUntilForOperation(
-    () => isSendButtonAvailable(),
-    operationEpoch,
-    { timeoutMs, intervalMs: 200 }
-  );
+  return waitUntilForOperation(condition, operationEpoch, {
+    timeoutMs,
+    intervalMs: 200,
+  });
 }
 
 function isUserOrComposerElement(el: Element | null): boolean {
@@ -1988,15 +2083,15 @@ async function createNewChat(
       );
     }
 
-    const injected = await injectPromptIntoComposer(prompt, operationEpoch, 5);
-    if (!injected) {
+    const pasteResult = await pasteInitialPromptAtOnce(prompt, operationEpoch);
+    if (!pasteResult) {
       throw new Error(
-        `Could not inject initial prompt into ChatGPT composer (len=${prompt.length}, seen=${getComposerPromptText().length}).`
+        "ChatGPT did not accept the initial prompt as text or as an uploaded document."
       );
     }
 
     const sendReady = await waitForSendButton({
-      timeoutMs: Math.min(replyTimeoutMs, 20000),
+      timeoutMs: Math.min(replyTimeoutMs, pasteResult === "attachment" ? 30000 : 12000),
       minDelayMs: 100,
       operationEpoch,
     });
@@ -2063,7 +2158,7 @@ async function submitPromptAndGetCode(
   if (preFilled) {
     focusComposer();
     const ready = await waitUntilForOperation(
-      () => composerLooksReadyToSend(prompt),
+      () => composerMatchesPrompt(prompt) || composerLooksReadyToSend(prompt),
       operationEpoch,
       { timeoutMs: 8000, intervalMs: 150 }
     );
@@ -2073,16 +2168,27 @@ async function submitPromptAndGetCode(
       );
     }
   } else {
+    // Job JSON / Session B QA: inject via insertText (not clipboard paste).
+    // Initial resume prompt stays on pasteInitialPromptAtOnce in createNewChat only.
     emitProgress(
       prompt.length > 8000
-        ? `Injecting large prompt into ChatGPT (${prompt.length} chars, chunked)…`
-        : `Injecting into ChatGPT (${prompt.length} chars)…`
+        ? `Inserting large JSON into ChatGPT (${prompt.length} chars, chunked)…`
+        : `Inserting into ChatGPT (${prompt.length} chars)…`
     );
-    const injected = await injectPromptIntoComposer(prompt, operationEpoch, 5);
-    if (!injected) {
+    let promptSet = false;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      throwIfChatGptOperationCancelled(operationEpoch);
+      promptSet = await setPromptValue(prompt);
+      if (promptSet && composerMatchesPrompt(prompt)) break;
+      await sleep(300);
+    }
+    if (!promptSet) {
       throw new Error(
         `Unable to set prompt text into ChatGPT composer (len=${prompt.length}, seen=${getComposerPromptText().length}).`
       );
+    }
+    if (!composerMatchesPrompt(prompt)) {
+      throw new Error("Could not insert prompt text into ChatGPT composer.");
     }
   }
 
@@ -2093,7 +2199,7 @@ async function submitPromptAndGetCode(
   });
   if (!sendReady) {
     throw new Error(
-      "Send button not available after injecting prompt. ChatGPT may still show Voice — the composer text may not have registered."
+      "Send button not available after setting prompt. ChatGPT may still show Voice — the composer text may not have registered."
     );
   }
 

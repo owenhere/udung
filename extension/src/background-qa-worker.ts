@@ -21,7 +21,7 @@ function sendWorkerProgress(payload: Record<string, unknown>) {
 
 /** Sticky ChatGPT UI after a long chat — open a new chat and retry (same as resume worker). */
 function isStickyChatError(message: string): boolean {
-  return /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not inject|Could not insert|Send button not|did not start generating|did not start a new reply|message channel closed|timed out|frame response/i.test(
+  return /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response/i.test(
     message
   );
 }
