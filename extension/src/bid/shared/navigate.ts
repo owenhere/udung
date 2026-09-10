@@ -9,6 +9,7 @@ import { prepareWorkableApplyPage } from "../platforms/workable/index";
 import {
   greenhouseJobUnavailableError,
   isGreenhouseJobUnavailablePage,
+  isGreenhouseJobUnavailableUrl,
 } from "../platforms/greenhouse/remix";
 
 function sleep(ms: number): Promise<void> {
@@ -155,11 +156,26 @@ export interface PrepareBidPageResult {
 
 /** Click through job detail pages until an application form is visible. */
 export async function prepareBidPage(platform: BidPlatform): Promise<PrepareBidPageResult> {
+  // Expired Greenhouse jobs often redirect to my.greenhouse.io/users/sign_in.
+  // Detect by URL/body BEFORE any Apply clicks (those open many extra tabs).
+  if (
+    platform === "greenhouse" &&
+    (isGreenhouseJobUnavailableUrl(location.href) || isGreenhouseJobUnavailablePage())
+  ) {
+    return {
+      ok: false,
+      steps: 0,
+      formReady: false,
+      error: greenhouseJobUnavailableError(),
+    };
+  }
+
   await sleep(1200);
 
-  // Expired/invalid Greenhouse postings show "can't find that page". Detect before
-  // clicking any links — otherwise Apply heuristics open many greenhouse tabs.
-  if (platform === "greenhouse" && isGreenhouseJobUnavailablePage()) {
+  if (
+    platform === "greenhouse" &&
+    (isGreenhouseJobUnavailableUrl(location.href) || isGreenhouseJobUnavailablePage())
+  ) {
     return {
       ok: false,
       steps: 0,

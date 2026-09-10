@@ -137,13 +137,66 @@ export function isGreenhouseRemixEmbedUrl(url: string): boolean {
 export const GREENHOUSE_JOB_UNAVAILABLE_PREFIX = "GREENHOUSE_JOB_UNAVAILABLE";
 
 /**
- * Greenhouse invalid/expired posting — e.g. boards.greenhouse.io embed showing
- * "Sorry, but we can't find that page."
+ * URL-only check (safe in background + content). Covers dead Greenhouse postings that
+ * redirect away from a real application form, including:
+ * - my.greenhouse.io/users/sign_in?job_board=…
+ * - job-boards.greenhouse.io/embed/job_board?for=…&error=true
+ * - any greenhouse URL with error=true
+ */
+export function isGreenhouseJobUnavailableUrl(url: string): boolean {
+  const raw = (url || "").trim();
+  if (!raw || !/greenhouse/i.test(raw)) return false;
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    const search = parsed.search.toLowerCase();
+    const errorFlag =
+      parsed.searchParams.get("error") === "true" || /(?:^|[?&])error=true(?:&|$)/i.test(search);
+
+    // Explicit error flag — e.g. …/embed/job_board?for=company&error=true
+    if (errorFlag) return true;
+
+    // Board listing embed is never an application form (job_app is the form).
+    if (/\/embed\/job_board\b/i.test(path)) return true;
+
+    // MyGreenhouse account / marketing — never an application form for auto-apply.
+    if (host === "my.greenhouse.io" || /^my\./i.test(host)) {
+      if (
+        /\/users\/sign_in/i.test(path) ||
+        /\/users\/sign_up/i.test(path) ||
+        /\/users\/password/i.test(path) ||
+        /\/users\/confirmation/i.test(path) ||
+        path === "/" ||
+        path === ""
+      ) {
+        return true;
+      }
+    }
+
+    // Dead board links sometimes bounce to a generic sign-in with job_board=…
+    if (/\/users\/sign_in/i.test(path) && /job_board=/i.test(search)) {
+      return true;
+    }
+
+    return false;
+  } catch {
+    return (
+      /my\.greenhouse\.io\/users\/sign_in/i.test(raw) ||
+      /\/embed\/job_board\b/i.test(raw) ||
+      /[?&]error=true\b/i.test(raw)
+    );
+  }
+}
+
+/**
+ * Greenhouse invalid/expired posting — embed 404, error board, or MyGreenhouse sign-in.
  */
 export function isGreenhouseJobUnavailablePage(): boolean {
+  if (isGreenhouseJobUnavailableUrl(location.href)) return true;
+
   const host = location.hostname || "";
   if (!/greenhouse\.io$/i.test(host) && !/\.greenhouse\.io$/i.test(host)) {
-    // Still allow detection if we're clearly on a GH embed path via iframe parent URL patterns.
     if (!/greenhouse/i.test(host) && !/\/embed\/job_app\b/i.test(location.pathname + location.search)) {
       return false;
     }
@@ -159,6 +212,31 @@ export function isGreenhouseJobUnavailablePage(): boolean {
   if (/position (has )?been filled/i.test(body)) return true;
   if (/no longer accepting applications/i.test(body)) return true;
   if (/application (window|period) has closed/i.test(body)) return true;
+  // MyGreenhouse marketing landing ("Apply for what's next") — not a job form.
+  if (
+    /my\.greenhouse\.io/i.test(host) &&
+    /apply for what'?s next/i.test(body) &&
+    !document.querySelector("form#application, form.application--form, #application_form")
+  ) {
+    return true;
+  }
+  // Job board with no openings / empty board after a dead token redirect.
+  if (
+    /\/embed\/job_board\b/i.test(location.pathname) ||
+    /current openings/i.test(body)
+  ) {
+    const hasAppForm = Boolean(
+      document.querySelector(
+        "form#application, form.application--form, #application_form, #main_fields, .application--form"
+      )
+    );
+    const jobLinks = document.querySelectorAll(
+      'a[href*="/jobs/"], a[href*="job_app"], a[href*="gh_jid="]'
+    ).length;
+    if (!hasAppForm && jobLinks === 0 && /current openings|create a job alert|create alert/i.test(body)) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -174,7 +252,10 @@ export function isGreenhouseJobUnavailableError(message?: string): boolean {
     /can'?t find that page/i.test(t) ||
     /greenhouse job is invalid or expired/i.test(t) ||
     /job (posting )?is no longer (available|open)/i.test(t) ||
-    /no longer accepting applications/i.test(t)
+    /no longer accepting applications/i.test(t) ||
+    /my\.greenhouse\.io\/users\/sign_in/i.test(t) ||
+    /\/embed\/job_board\b/i.test(t) ||
+    /[?&]error=true\b/i.test(t)
   );
 }
 

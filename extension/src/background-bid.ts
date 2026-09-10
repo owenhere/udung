@@ -65,7 +65,7 @@ import { paylocityApplyUrl } from "./bid/platforms/paylocity";
 import {
   isGreenhouseCustomQuestionKey,
 } from "./bid/platforms/greenhouse";
-import { isGreenhouseJobUnavailableError } from "./bid/platforms/greenhouse/remix";
+import { isGreenhouseJobUnavailableError, isGreenhouseJobUnavailableUrl, greenhouseJobUnavailableError } from "./bid/platforms/greenhouse/remix";
 import { isConnectionError, sendTabMessage } from "./tab-messaging";
 import {
   bidSubmitConfirmationTimeoutMs,
@@ -84,6 +84,33 @@ function isStickyChatGptError(message: string): boolean {
   return /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response/i.test(
     message
   );
+}
+
+/** Detect dead Greenhouse pages from tab URL and/or content script. */
+async function resolveGreenhouseUnavailableReason(tabId: number): Promise<string | null> {
+  try {
+    const tabInfo = await chrome.tabs.get(tabId);
+    const href = tabInfo.url || "";
+    if (isGreenhouseJobUnavailableUrl(href)) {
+      return greenhouseJobUnavailableError();
+    }
+  } catch {
+    // tab closed
+  }
+
+  const pageState = await sendTabMessage<{
+    ok?: boolean;
+    unavailable?: boolean;
+    error?: string;
+  }>(tabId, {
+    action: "checkBidJobPage",
+    platform: "greenhouse",
+  }).catch(() => null);
+
+  if (pageState?.unavailable || isGreenhouseJobUnavailableError(pageState?.error)) {
+    return pageState?.error || greenhouseJobUnavailableError();
+  }
+  return null;
 }
 
 function isAshbyLocationScanField(field: {
@@ -1971,6 +1998,14 @@ async function applySingleJob(
     return finish({ status: "failed", error: "Resume PDF not found in data/auto/pdf for this company." });
   }
 
+  // Skip opening a tab when the stored link is already a dead MyGreenhouse sign-in URL.
+  if (job.platform === "greenhouse" && isGreenhouseJobUnavailableUrl(job.link)) {
+    return finish({
+      status: "failed",
+      error: greenhouseJobUnavailableError(),
+    });
+  }
+
   status(`Opening ${job.company} apply page...`);
 
   const openUrl =
@@ -1991,25 +2026,23 @@ async function applySingleJob(
     await ensureContentScript(tab.id);
     await sleep(2000);
 
-    // Fail fast on Greenhouse "can't find that page" before PDF load / Apply clicks.
+    // Fail fast on dead Greenhouse postings before PDF load / Apply clicks.
+    // Covers: can't-find-page, my.greenhouse sign-in, job_board?error=true, etc.
     if (job.platform === "greenhouse") {
-      const pageState = await sendTabMessage<{
-        ok?: boolean;
-        unavailable?: boolean;
-        error?: string;
-        submitted?: boolean;
-      }>(tab.id, {
-        action: "checkBidJobPage",
-        platform: job.platform,
-      }).catch(() => null);
-      if (pageState?.unavailable || isGreenhouseJobUnavailableError(pageState?.error)) {
-        return finish({
-          status: "failed",
-          error: pageState?.error || "GREENHOUSE_JOB_UNAVAILABLE",
-        });
-      }
-      if (pageState?.submitted) {
-        return finishAlreadySubmitted(job, status, finish);
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const unavailable = await resolveGreenhouseUnavailableReason(tab.id);
+        if (unavailable) {
+          return finish({ status: "failed", error: unavailable });
+        }
+        const submittedCheck = await sendTabMessage<{ submitted?: boolean }>(tab.id, {
+          action: "checkBidSubmitted",
+          platform: job.platform,
+        }).catch(() => null);
+        if (submittedCheck?.submitted) {
+          return finishAlreadySubmitted(job, status, finish);
+        }
+        // Redirects to error=true / sign_in can lag after first complete.
+        if (attempt < 5) await sleep(400);
       }
     }
 
@@ -2077,6 +2110,14 @@ async function applySingleJob(
       if (!prep?.ok) {
         if (await tabLooksAlreadySubmitted(tab.id, job.platform, prep?.error)) {
           return finishAlreadySubmitted(job, status, finish);
+        }
+        if (job.platform === "greenhouse") {
+          const unavailable =
+            (isGreenhouseJobUnavailableError(prep?.error) ? prep?.error : null) ||
+            (await resolveGreenhouseUnavailableReason(tab.id));
+          if (unavailable) {
+            return finish({ status: "failed", error: unavailable });
+          }
         }
         return finish({
           status: "failed",
@@ -2189,6 +2230,14 @@ async function applySingleJob(
         ) {
           return finishAlreadySubmitted(job, status, finish);
         }
+        if (job.platform === "greenhouse") {
+          const unavailable =
+            (isGreenhouseJobUnavailableError(scanRes?.error) ? scanRes?.error : null) ||
+            (await resolveGreenhouseUnavailableReason(tab.id));
+          if (unavailable) {
+            return finish({ status: "failed", error: unavailable });
+          }
+        }
         return finish({
           status: "failed",
           error: scanRes?.error || "Could not scan application form",
@@ -2274,6 +2323,14 @@ async function applySingleJob(
         (await tabLooksAlreadySubmitted(tab.id, job.platform, scanRes?.error))
       ) {
         return finishAlreadySubmitted(job, status, finish);
+      }
+      if (job.platform === "greenhouse") {
+        const unavailable =
+          (isGreenhouseJobUnavailableError(scanRes?.error) ? scanRes?.error : null) ||
+          (await resolveGreenhouseUnavailableReason(tab.id));
+        if (unavailable) {
+          return finish({ status: "failed", error: unavailable });
+        }
       }
       return finish({ status: "failed", error: scanRes?.error || "Could not scan application form" });
     }
