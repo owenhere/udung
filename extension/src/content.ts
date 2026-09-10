@@ -76,6 +76,7 @@ type ContentMessage =
       preFilled?: boolean;
     }
   | { action: "chatgptFocusComposer" }
+  | { action: "chatgptClearComposer" }
   | {
       action: "highlightKeywords";
       positive: string[];
@@ -1110,6 +1111,90 @@ function composerLooksReadyToSend(prompt?: string): boolean {
   return getComposerPromptText().trim().length > 0;
 }
 
+function composerLooksStacked(prompt: string): boolean {
+  const expected = normalizeComposerText(prompt);
+  const actual = normalizeComposerText(getComposerPromptText());
+  if (!expected || !actual) return false;
+  // Leftover prior question + new inject → much longer than this prompt alone.
+  if (actual.length > Math.ceil(expected.length * 1.2) + 100) return true;
+  const head = expected.slice(0, Math.min(96, expected.length));
+  if (head.length < 40) return false;
+  const first = actual.indexOf(head);
+  if (first < 0) return false;
+  return actual.indexOf(head, first + head.length) >= 0;
+}
+
+/** Empty the ChatGPT composer (text + best-effort remove file chips). */
+async function clearComposerContents(): Promise<void> {
+  if (isGenerating()) return;
+  const input = getPromptInput();
+  if (!input) return;
+
+  if (input instanceof HTMLTextAreaElement) {
+    const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement.prototype,
+      "value"
+    )?.set;
+    nativeInputValueSetter?.call(input, "");
+    dispatchInputEvents(input);
+  } else {
+    clearProseMirror(input);
+    dispatchInputEvents(input);
+  }
+
+  const root = getComposerRoot();
+  if (root) {
+    const removeBtns = root.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label^="Remove file"], button[aria-label*="Remove attachment"], button[aria-label*="Remove"]'
+    );
+    for (const btn of removeBtns) {
+      if (!isVisibleElement(btn) || isComposerControlDisabled(btn)) continue;
+      try {
+        btn.click();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  await sleep(80);
+}
+
+async function ensureComposerIdleAndEmpty(
+  operationEpoch: number,
+  emitProgress?: (status: string) => void
+): Promise<void> {
+  const idle = await waitUntilForOperation(
+    () => Boolean(getPromptInput()) && !isGenerating(),
+    operationEpoch,
+    { timeoutMs: 25000, intervalMs: 200 }
+  );
+  if (!idle) {
+    throw new Error(
+      isGenerating()
+        ? "CHATGPT_STUCK: still generating from a previous turn (long chat). Worker will open a new chat and retry."
+        : "Prompt input not found. Open chatgpt.com with the composer visible, then reload the herex extension."
+    );
+  }
+
+  // Drop leftover unsent text from a prior failed Send so the next question cannot stack.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    throwIfChatGptOperationCancelled(operationEpoch);
+    const leftover =
+      getComposerPromptText().trim().length > 0 || composerAttachmentState() !== "none";
+    if (!leftover) return;
+    emitProgress?.("Clearing leftover ChatGPT composer text…");
+    await clearComposerContents();
+    await sleep(120);
+  }
+
+  if (getComposerPromptText().trim().length > 0 || composerAttachmentState() === "ready") {
+    throw new Error(
+      "ChatGPT composer still has leftover text from a previous question. Open a new chat and retry."
+    );
+  }
+}
+
 /** Click Send (with retries) until Stop answering / a new assistant turn appears. */
 async function sendPromptUntilReplyStarts(
   assistantTurnsBeforeSend: number,
@@ -2125,37 +2210,19 @@ async function submitPromptAndGetCode(
   emitProgress(`Preparing ChatGPT composer (${prompt.length} chars)…`);
   // Mid-run ChatGPT often leaves a sticky "generating" UI after a long chat.
   // Fail fast so the worker can open a new chat (same as Stop → Start) instead of hanging.
-  const readyTimeoutMs = Math.min(timeoutMs, 25000);
-  const readyStarted = Date.now();
-  let lastReadyEmit = 0;
-  const hasInput = await waitUntilForOperation(
-    () => {
-      const elapsed = Date.now() - readyStarted;
-      if (elapsed - lastReadyEmit >= 4000) {
-        lastReadyEmit = elapsed;
-        emitProgress(
-          isGenerating()
-            ? `Waiting for ChatGPT to finish previous reply… (${Math.round(elapsed / 1000)}s)`
-            : `Waiting for ChatGPT composer… (${Math.round(elapsed / 1000)}s)`
-        );
-      }
-      return Boolean(getPromptInput()) && !isGenerating();
-    },
-    operationEpoch,
-    {
-      timeoutMs: readyTimeoutMs,
-      intervalMs: 250,
-    }
-  );
-  if (!hasInput) {
-    throw new Error(
-      isGenerating()
-        ? "CHATGPT_STUCK: still generating from a previous turn (long chat). Worker will open a new chat and retry."
-        : "Prompt input not found. Open chatgpt.com with the composer visible, then reload the herex extension."
-    );
-  }
-
   if (preFilled) {
+    const idle = await waitUntilForOperation(
+      () => Boolean(getPromptInput()) && !isGenerating(),
+      operationEpoch,
+      { timeoutMs: Math.min(timeoutMs, 25000), intervalMs: 250 }
+    );
+    if (!idle) {
+      throw new Error(
+        isGenerating()
+          ? "CHATGPT_STUCK: still generating from a previous turn (long chat). Worker will open a new chat and retry."
+          : "Prompt input not found. Open chatgpt.com with the composer visible, then reload the herex extension."
+      );
+    }
     focusComposer();
     const ready = await waitUntilForOperation(
       () => composerMatchesPrompt(prompt) || composerLooksReadyToSend(prompt),
@@ -2168,6 +2235,9 @@ async function submitPromptAndGetCode(
       );
     }
   } else {
+    // Clear leftover unsent text so Session B / job JSON cannot stack in the composer.
+    await ensureComposerIdleAndEmpty(operationEpoch, emitProgress);
+
     // Job JSON / Session B QA: inject via insertText (not clipboard paste).
     // Initial resume prompt stays on pasteInitialPromptAtOnce in createNewChat only.
     emitProgress(
@@ -2178,8 +2248,10 @@ async function submitPromptAndGetCode(
     let promptSet = false;
     for (let attempt = 0; attempt < 5; attempt++) {
       throwIfChatGptOperationCancelled(operationEpoch);
+      // Always start from an empty composer so a prior failed Send cannot stack questions.
+      await clearComposerContents();
       promptSet = await setPromptValue(prompt);
-      if (promptSet && composerMatchesPrompt(prompt)) break;
+      if (promptSet && composerMatchesPrompt(prompt) && !composerLooksStacked(prompt)) break;
       await sleep(300);
     }
     if (!promptSet) {
@@ -2189,6 +2261,12 @@ async function submitPromptAndGetCode(
     }
     if (!composerMatchesPrompt(prompt)) {
       throw new Error("Could not insert prompt text into ChatGPT composer.");
+    }
+    if (composerLooksStacked(prompt)) {
+      await clearComposerContents();
+      throw new Error(
+        "ChatGPT composer had stacked questions (leftover + new prompt). Cleared — worker will retry on a fresh chat."
+      );
     }
   }
 
@@ -2781,6 +2859,26 @@ function registerMessageListener(): void {
       return;
     }
 
+    if (msg.action === "chatgptClearComposer") {
+      try {
+        if (isGenerating()) {
+          sendResponse({
+            ok: false,
+            error: "Cannot clear composer while ChatGPT is still answering.",
+          });
+          return;
+        }
+        await clearComposerContents();
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to clear composer",
+        });
+      }
+      return;
+    }
+
     if (msg.action === "chatgptNewChat") {
       const operationEpoch = beginChatGptOperation();
       try {
@@ -2803,6 +2901,7 @@ function registerMessageListener(): void {
         return;
       }
       const operationEpoch = beginChatGptOperation();
+      let submitOk = false;
       try {
         const raw = await submitPromptAndGetCode(
           msg.prompt,
@@ -2820,9 +2919,24 @@ function registerMessageListener(): void {
           raw,
           code,
         });
+        submitOk = true;
         sendResponse({ ok: true, code, raw });
       } finally {
         endChatGptOperation();
+        // If Send never happened, leave nothing sitting in the composer for the next job.
+        if (!submitOk && !isGenerating()) {
+          try {
+            const leftover = getComposerPromptText().trim();
+            if (
+              leftover &&
+              (composerMatchesPrompt(msg.prompt) || composerLooksStacked(msg.prompt))
+            ) {
+              await clearComposerContents();
+            }
+          } catch {
+            // ignore cleanup errors
+          }
+        }
       }
       return;
     }

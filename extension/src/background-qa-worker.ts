@@ -21,9 +21,21 @@ function sendWorkerProgress(payload: Record<string, unknown>) {
 
 /** Sticky ChatGPT UI after a long chat — open a new chat and retry (same as resume worker). */
 function isStickyChatError(message: string): boolean {
-  return /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response/i.test(
+  return /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|stacked questions|leftover text|message channel closed|timed out|frame response/i.test(
     message
   );
+}
+
+async function clearSessionBComposer(tabId: number): Promise<void> {
+  try {
+    await sendTabMessage<{ ok?: boolean }>(
+      tabId,
+      { action: "chatgptClearComposer" },
+      { slot: "bidqa", retries: 1, injectOnFail: false }
+    );
+  } catch {
+    // Best-effort — next submit also clears before inject.
+  }
 }
 
 export function isQaWorkerRunning(): boolean {
@@ -56,7 +68,7 @@ export async function runQaWorkerLoop(options: {
 
   sendWorkerProgress({
     phase: "starting",
-    status: "Starting ChatGPT worker...",
+    status: "Starting Session B ChatGPT worker…",
     processed: processedTotal,
     inChat: 0,
     chatEvery: batchSize,
@@ -70,8 +82,8 @@ export async function runQaWorkerLoop(options: {
       // ignore
     }
     sendWorkerProgress({
-      phase: "running",
-      status: `Listening · new chat every ${batchSize} apply answer(s)`,
+      phase: "idle",
+      status: `Idle — waiting for next question (new chat every ${batchSize})`,
       processed: processedTotal,
       inChat: 0,
       chatEvery: batchSize,
@@ -83,7 +95,7 @@ export async function runQaWorkerLoop(options: {
         next = await fetchNextQaJob();
       } catch (err) {
         sendWorkerProgress({
-          phase: "running",
+          phase: "idle",
           status: err instanceof Error ? err.message : "Poll failed",
           processed: processedTotal,
         });
@@ -93,10 +105,14 @@ export async function runQaWorkerLoop(options: {
 
       if (!next.job) {
         sendWorkerProgress({
-          phase: "running",
-          status: `Waiting for questions (${next.remaining} queued)...`,
+          phase: "idle",
+          status:
+            next.remaining > 0
+              ? `Idle — ${next.remaining} queued but none claimable yet…`
+              : "Idle — waiting for next question…",
           processed: processedTotal,
           remaining: next.remaining,
+          currentJobId: "",
         });
         await new Promise((resolve) => setTimeout(resolve, 2000));
         continue;
@@ -104,10 +120,11 @@ export async function runQaWorkerLoop(options: {
 
       const job = next.job;
       sendWorkerProgress({
-        phase: "processing",
-        status: `Answering: ${job.questionLabel.slice(0, 80)}`,
+        phase: "claimed",
+        status: `Claimed: ${job.questionLabel.slice(0, 80)}`,
         processed: processedTotal,
         currentJobId: job.id,
+        remaining: next.remaining,
       });
 
       try {
@@ -121,8 +138,10 @@ export async function runQaWorkerLoop(options: {
             inChat: 0,
             chatEvery: batchSize,
             lastError: "",
+            currentJobId: job.id,
           });
           chatGptTabId = await ensureChatGptTabReady(chatGptTabId ?? undefined, "bidqa");
+          await clearSessionBComposer(chatGptTabId);
           const newChatRes = await sendTabMessage<{ ok?: boolean; error?: string }>(
             chatGptTabId,
             {
@@ -141,32 +160,69 @@ export async function runQaWorkerLoop(options: {
         };
 
         if (processedInCurrentChat === 0 || processedInCurrentChat >= batchSize) {
-          await openNewChat(`New ChatGPT chat (every ${batchSize} applies)…`);
+          await openNewChat(`New Session B chat (every ${batchSize} applies)…`);
+        } else {
+          // Same chat: wipe any leftover unsent composer text before this question.
+          sendWorkerProgress({
+            phase: "processing",
+            status: "Preparing Session B composer…",
+            processed: processedTotal,
+            currentJobId: job.id,
+            inChat: processedInCurrentChat,
+            chatEvery: batchSize,
+          });
+          await clearSessionBComposer(chatGptTabId);
         }
 
-        const submitPrompt = () =>
-          sendTabMessage<{
-            ok?: boolean;
-            code?: string;
-            raw?: string;
-            error?: string;
-          }>(
-            chatGptTabId!,
-            {
-              action: "chatgptSubmitPrompt",
-              prompt: job.prompt,
-              delayMsBeforePoll: delayBeforePoll,
-              delayMsAfterDone: delayAfterDone,
-              timeoutMs: 600000,
-            },
-            { slot: "bidqa" }
-          );
+        const submitPrompt = async () => {
+          sendWorkerProgress({
+            phase: "processing",
+            status: `Injecting question into Session B (${job.prompt.length} chars)…`,
+            processed: processedTotal,
+            currentJobId: job.id,
+            inChat: processedInCurrentChat,
+            chatEvery: batchSize,
+          });
+          const onChatProgress = (msg: { type?: string; status?: string }) => {
+            if (msg?.type === "RESUME_CHATGPT_PROGRESS" && typeof msg.status === "string") {
+              sendWorkerProgress({
+                phase: "processing",
+                status: msg.status,
+                processed: processedTotal,
+                currentJobId: job.id,
+                inChat: processedInCurrentChat,
+                chatEvery: batchSize,
+              });
+            }
+          };
+          chrome.runtime.onMessage.addListener(onChatProgress as never);
+          try {
+            return await sendTabMessage<{
+              ok?: boolean;
+              code?: string;
+              raw?: string;
+              error?: string;
+            }>(
+              chatGptTabId!,
+              {
+                action: "chatgptSubmitPrompt",
+                prompt: job.prompt,
+                delayMsBeforePoll: delayBeforePoll,
+                delayMsAfterDone: delayAfterDone,
+                timeoutMs: 600000,
+              },
+              { slot: "bidqa" }
+            );
+          } finally {
+            chrome.runtime.onMessage.removeListener(onChatProgress as never);
+          }
+        };
 
         let submitRes = await submitPrompt();
         if (!submitRes.ok && isStickyChatError(submitRes.error || "")) {
           // Recoverable — do not surface as a side-panel error; new chat + retry.
           await openNewChat(
-            "ChatGPT stuck mid-chat — opening new chat and retrying…"
+            "Session B stuck — opening new chat and retrying same question…"
           );
           submitRes = await submitPrompt();
         }
@@ -179,6 +235,13 @@ export async function runQaWorkerLoop(options: {
         if (!raw) {
           throw new Error("ChatGPT returned an empty answer");
         }
+
+        sendWorkerProgress({
+          phase: "processing",
+          status: "Parsing ChatGPT answer…",
+          processed: processedTotal,
+          currentJobId: job.id,
+        });
 
         console.log("[HereX Worker] GPT answer received", {
           jobId: job.id,
@@ -273,18 +336,26 @@ export async function runQaWorkerLoop(options: {
           throw new Error("ChatGPT returned an empty answer");
         }
 
+        sendWorkerProgress({
+          phase: "processing",
+          status: "Saving answer…",
+          processed: processedTotal,
+          currentJobId: job.id,
+        });
         await submitQaAnswer(job.id, answer.trim(), raw);
         processedInCurrentChat += 1;
         processedTotal += 1;
+        await clearSessionBComposer(chatGptTabId);
         sendWorkerProgress({
-          phase: "running",
-          status: `Answered · chat ${processedInCurrentChat}/${batchSize} · total ${processedTotal}`,
+          phase: "idle",
+          status: `Answered · chat ${processedInCurrentChat}/${batchSize} · total ${processedTotal} — waiting for next…`,
           processed: processedTotal,
           inChat: processedInCurrentChat,
           chatEvery: batchSize,
           lastAnswer: answer.trim(),
           lastAnswerPreview: answer.slice(0, 400),
           lastError: "",
+          currentJobId: "",
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : "Worker item failed";
@@ -295,21 +366,25 @@ export async function runQaWorkerLoop(options: {
         if (isStickyChatError(message)) {
           processedInCurrentChat = batchSize;
         }
+        if (chatGptTabId != null) {
+          await clearSessionBComposer(chatGptTabId);
+        }
         try {
           await failQaJob(job.id, message);
         } catch {
           // ignore secondary failure
         }
         sendWorkerProgress({
-          phase: "running",
+          phase: "idle",
           status: isStickyChatError(message)
-            ? `ChatGPT stuck — will open a new chat on next question`
+            ? "Session B stuck — will open a new chat on next question"
             : `Failed one question: ${message}`,
           processed: processedTotal,
           inChat: processedInCurrentChat,
           chatEvery: batchSize,
           // Only keep hard failures in the red error line; sticky is recoverable noise.
           lastError: isStickyChatError(message) ? "" : message,
+          currentJobId: "",
         });
       }
     }
