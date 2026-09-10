@@ -211,8 +211,13 @@ export function mount(root) {
     const stopBtn = root.querySelector("#btnQaStop");
     if (!box || !startBtn || !stopBtn) return;
     const phase = state?.phase || "";
+    // Worker uses idle/claimed while actively listening — those are still "running".
     const running =
-      phase === "starting" || phase === "running" || phase === "processing";
+      phase === "starting" ||
+      phase === "running" ||
+      phase === "processing" ||
+      phase === "claimed" ||
+      phase === "idle";
     const status = state?.status || (running ? "Listening…" : "Idle");
     const processed = typeof state?.processed === "number" ? state.processed : 0;
     const inChat = typeof state?.inChat === "number" ? state.inChat : null;
@@ -408,7 +413,7 @@ export function mount(root) {
       root.querySelector("#qaChatEvery").value = String(chatEvery);
       const stored = await chrome.storage.local.get(["qaWorkerInitialPrompt"]);
       await chrome.storage.local.set({ qaWorkerBatchSize: String(chatEvery) });
-      await bg("startChatGptWorker", {
+      const res = await bg("startChatGptWorker", {
         initialPrompt:
           typeof stored.qaWorkerInitialPrompt === "string" ? stored.qaWorkerInitialPrompt : "",
         batchSize: chatEvery,
@@ -417,14 +422,18 @@ export function mount(root) {
       });
       renderQa({
         phase: "starting",
-        status: "Starting Session B listener…",
+        status: res?.alreadyRunning
+          ? "Session B listener already running…"
+          : "Starting Session B listener…",
         processed: 0,
         inChat: 0,
         chatEvery,
       });
       showFlash(
         "ok",
-        `Session B listener started · new chat every ${chatEvery} apply(s).`
+        res?.alreadyRunning
+          ? `Session B listener already running · new chat every ${chatEvery} apply(s).`
+          : `Session B listener started · new chat every ${chatEvery} apply(s).`
       );
     } catch (e) {
       showFlash("err", e.message);
@@ -527,6 +536,26 @@ export function mount(root) {
   void refreshFailedBidJobCount();
 
   renderQa({ phase: "stopped", status: "Idle", processed: 0, inChat: 0, chatEvery: 10 });
+
+  // Sync Start/Stop with background if listener is already active (e.g. after reload).
+  bg("qaWorkerStatus")
+    .then((data) => {
+      if (!alive) return;
+      const chatEvery = Math.max(
+        1,
+        Math.min(100, Number(root.querySelector("#qaChatEvery")?.value) || 10)
+      );
+      if (data?.running) {
+        renderQa({
+          phase: "running",
+          status: "Session B listener already running…",
+          processed: 0,
+          inChat: 0,
+          chatEvery,
+        });
+      }
+    })
+    .catch(() => {});
 
   loadPrompts().catch((e) => {
     if (alive) {

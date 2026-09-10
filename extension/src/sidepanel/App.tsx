@@ -1252,7 +1252,9 @@ export default function App() {
         batchSize: Number.parseInt(qaWorkerBatchSize, 10) || 10,
         delayBeforePollMs: Number.parseInt(qaWorkerDelayBeforePollMs, 10) || 2000,
         delayAfterDoneMs: Number.parseInt(qaWorkerDelayAfterDoneMs, 10) || 1200,
-      })) as { ok?: boolean; started?: boolean; error?: string } | undefined;
+      })) as
+        | { ok?: boolean; started?: boolean; alreadyRunning?: boolean; error?: string }
+        | undefined;
 
       if (response === undefined) {
         throw new Error(
@@ -1263,7 +1265,9 @@ export default function App() {
         throw new Error(response.error || "Failed to start worker");
       }
       setQaWorkerRunning(true);
-      if (response.started) {
+      if (response.alreadyRunning) {
+        setQaWorkerStatus("Worker already running — open chatgpt.com and stay logged in");
+      } else if (response.started) {
         setQaWorkerStatus("Worker started — open chatgpt.com and stay logged in");
       }
     } catch (err) {

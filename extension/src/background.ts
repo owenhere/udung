@@ -415,7 +415,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.action === "startChatGptWorker") {
     if (isQaWorkerRunning()) {
-      sendResponse({ ok: false, error: "ChatGPT worker already running" });
+      // Idempotent: worker is already listening — not an error.
+      sendResponse({ ok: true, started: false, alreadyRunning: true });
       return false;
     }
     runQaWorkerLoop({
@@ -431,6 +432,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }).catch(() => {});
     });
     sendResponse({ ok: true, started: true });
+    return false;
+  }
+
+  if (msg.action === "qaWorkerStatus") {
+    sendResponse({
+      ok: true,
+      running: isQaWorkerRunning(),
+      phase: isQaWorkerRunning() ? "running" : "stopped",
+    });
     return false;
   }
 
