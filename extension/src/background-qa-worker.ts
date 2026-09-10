@@ -177,7 +177,7 @@ export async function runQaWorkerLoop(options: {
         const submitPrompt = async () => {
           sendWorkerProgress({
             phase: "processing",
-            status: `Injecting question into Session B (${job.prompt.length} chars)…`,
+            status: `Pasting question into Session B (${job.prompt.length} chars)…`,
             processed: processedTotal,
             currentJobId: job.id,
             inChat: processedInCurrentChat,

@@ -740,6 +740,8 @@ function normalizeComposerText(text: string): string {
 /**
  * Length alone is unsafe: stale composer text can satisfy an 80-character check.
  * Verify both ends plus most of the expected length before allowing Send.
+ * Huge prompts (Session B batches) often fail a strict endsWith check because
+ * ProseMirror lags or slightly rewrites trailing whitespace — use head + length.
  */
 function composerMatchesPrompt(prompt: string): boolean {
   const expected = normalizeComposerText(prompt);
@@ -748,12 +750,12 @@ function composerMatchesPrompt(prompt: string): boolean {
   if (actual === expected) return true;
 
   const edge = Math.min(120, Math.max(24, Math.floor(expected.length * 0.05)));
-  const lengthOk = actual.length >= Math.floor(expected.length * 0.92);
-  return (
-    lengthOk &&
-    actual.startsWith(expected.slice(0, edge)) &&
-    actual.endsWith(expected.slice(-edge))
-  );
+  const large = expected.length > 12000;
+  const minRatio = large ? 0.85 : 0.92;
+  const lengthOk = actual.length >= Math.floor(expected.length * minRatio);
+  if (!lengthOk || !actual.startsWith(expected.slice(0, edge))) return false;
+  if (large) return true;
+  return actual.endsWith(expected.slice(-edge));
 }
 
 const COMPOSER_ATTACHMENT_SELECTOR = [
@@ -823,8 +825,9 @@ async function copyTextToClipboard(text: string): Promise<void> {
 }
 
 /**
- * Initial/master prompt only: copy once and paste once into ChatGPT's composer.
- * Do not use this for job JSON or Session B QA — those inject via setPromptValue.
+ * Copy once and paste once into ChatGPT's composer.
+ * Used for: initial/master prompt (any session), and Session B QA questions.
+ * Session A job JSON still uses setPromptValue inject.
  * ChatGPT may keep it as text or convert a large paste into a document.
  */
 async function pasteInitialPromptAtOnce(
@@ -2235,38 +2238,108 @@ async function submitPromptAndGetCode(
       );
     }
   } else {
-    // Clear leftover unsent text so Session B / job JSON cannot stack in the composer.
+    // Clear leftover unsent text so the next prompt cannot stack in the composer.
     await ensureComposerIdleAndEmpty(operationEpoch, emitProgress);
 
-    // Job JSON / Session B QA: inject via insertText (not clipboard paste).
-    // Initial resume prompt stays on pasteInitialPromptAtOnce in createNewChat only.
-    emitProgress(
-      prompt.length > 8000
-        ? `Inserting large JSON into ChatGPT (${prompt.length} chars, chunked)…`
-        : `Inserting into ChatGPT (${prompt.length} chars)…`
-    );
-    let promptSet = false;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      throwIfChatGptOperationCancelled(operationEpoch);
-      // Always start from an empty composer so a prior failed Send cannot stack questions.
-      await clearComposerContents();
-      promptSet = await setPromptValue(prompt);
-      if (promptSet && composerMatchesPrompt(prompt) && !composerLooksStacked(prompt)) break;
-      await sleep(300);
-    }
-    if (!promptSet) {
-      throw new Error(
-        `Unable to set prompt text into ChatGPT composer (len=${prompt.length}, seen=${getComposerPromptText().length}).`
+    // Session B only: same copy → paste once as the initial prompt (handles ~30k reliably).
+    // Session A / resume job JSON: keep chunked insertText inject.
+    const usePaste = getHerexSlot() === "bidqa";
+
+    if (usePaste) {
+      emitProgress(
+        prompt.length > 8000
+          ? `Pasting large question into Session B (${prompt.length} chars)…`
+          : `Pasting question into Session B (${prompt.length} chars)…`
       );
-    }
-    if (!composerMatchesPrompt(prompt)) {
-      throw new Error("Could not insert prompt text into ChatGPT composer.");
-    }
-    if (composerLooksStacked(prompt)) {
-      await clearComposerContents();
-      throw new Error(
-        "ChatGPT composer had stacked questions (leftover + new prompt). Cleared — worker will retry on a fresh chat."
+      let pasteResult: "text" | "attachment" | null = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        throwIfChatGptOperationCancelled(operationEpoch);
+        if (attempt > 0) {
+          emitProgress(`Paste verify failed — retry ${attempt + 1}/3…`);
+          await clearComposerContents();
+        }
+        pasteResult = await pasteInitialPromptAtOnce(prompt, operationEpoch);
+        if (!pasteResult) {
+          await sleep(300);
+          continue;
+        }
+        if (pasteResult === "attachment") break;
+        if (composerMatchesPrompt(prompt) && !composerLooksStacked(prompt)) break;
+        // Text landed but look stacked / incomplete — retry paste from empty composer.
+        pasteResult = null;
+        await sleep(300);
+      }
+      if (!pasteResult) {
+        throw new Error(
+          `Unable to paste prompt into Session B composer (len=${prompt.length}, seen=${getComposerPromptText().length}).`
+        );
+      }
+      if (pasteResult === "text" && composerLooksStacked(prompt)) {
+        await clearComposerContents();
+        throw new Error(
+          "ChatGPT composer had stacked questions (leftover + new prompt). Cleared — worker will retry on a fresh chat."
+        );
+      }
+    } else {
+      emitProgress(
+        prompt.length > 8000
+          ? `Inserting large prompt into ChatGPT (${prompt.length} chars, chunked)…`
+          : `Inserting into ChatGPT (${prompt.length} chars)…`
       );
+
+      // Clear ONCE before the first inject. Do NOT clear after every failed match —
+      // that caused enter→delete→enter loops on large prompts when ProseMirror
+      // needed a moment to settle before composerMatchesPrompt passed.
+      let promptSet = false;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        throwIfChatGptOperationCancelled(operationEpoch);
+
+        if (attempt > 0) {
+          const seen = getComposerPromptText().length;
+          emitProgress(
+            `Composer verify failed (seen ${seen}/${prompt.length}) — settling before retry ${attempt + 1}/5…`
+          );
+          const settled = await waitUntilForOperation(
+            () => composerMatchesPrompt(prompt) && !composerLooksStacked(prompt),
+            operationEpoch,
+            { timeoutMs: prompt.length > 8000 ? 6000 : 1500, intervalMs: 200 }
+          );
+          if (settled) {
+            promptSet = true;
+            break;
+          }
+          await clearComposerContents();
+        }
+
+        promptSet = await setPromptValue(prompt);
+        if (prompt.length > 4000) {
+          await waitUntilForOperation(
+            () => composerMatchesPrompt(prompt) || composerLooksStacked(prompt),
+            operationEpoch,
+            { timeoutMs: 8000, intervalMs: 200 }
+          );
+        }
+        if (composerMatchesPrompt(prompt) && !composerLooksStacked(prompt)) {
+          promptSet = true;
+          break;
+        }
+        promptSet = false;
+        await sleep(300);
+      }
+      if (!promptSet) {
+        throw new Error(
+          `Unable to set prompt text into ChatGPT composer (len=${prompt.length}, seen=${getComposerPromptText().length}).`
+        );
+      }
+      if (!composerMatchesPrompt(prompt)) {
+        throw new Error("Could not insert prompt text into ChatGPT composer.");
+      }
+      if (composerLooksStacked(prompt)) {
+        await clearComposerContents();
+        throw new Error(
+          "ChatGPT composer had stacked questions (leftover + new prompt). Cleared — worker will retry on a fresh chat."
+        );
+      }
     }
   }
 
