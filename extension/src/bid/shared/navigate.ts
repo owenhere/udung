@@ -6,6 +6,10 @@ import { prepareJobdivaApplyPage } from "../platforms/jobdiva/index";
 import { preparePaylocityApplyPage } from "../platforms/paylocity/index";
 import { prepareRipplingApplyPage } from "../platforms/rippling/index";
 import { prepareWorkableApplyPage } from "../platforms/workable/index";
+import {
+  greenhouseJobUnavailableError,
+  isGreenhouseJobUnavailablePage,
+} from "../platforms/greenhouse/remix";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -152,6 +156,18 @@ export interface PrepareBidPageResult {
 /** Click through job detail pages until an application form is visible. */
 export async function prepareBidPage(platform: BidPlatform): Promise<PrepareBidPageResult> {
   await sleep(1200);
+
+  // Expired/invalid Greenhouse postings show "can't find that page". Detect before
+  // clicking any links — otherwise Apply heuristics open many greenhouse tabs.
+  if (platform === "greenhouse" && isGreenhouseJobUnavailablePage()) {
+    return {
+      ok: false,
+      steps: 0,
+      formReady: false,
+      error: greenhouseJobUnavailableError(),
+    };
+  }
+
   if (platform === "ashby" && /\/application/i.test(location.pathname)) {
     await sleep(1500);
   }

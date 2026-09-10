@@ -5,7 +5,11 @@ import {
 import { detectPlatformFromUrl } from "./bid/shared/platform";
 import { filterScanFieldsForPlatform } from "./bid/shared/handlers";
 import { greenhouseRemixRequiredCustomFieldNames, isGreenhouseCustomQuestionKey } from "./bid/platforms/greenhouse";
-import { isGreenhouseRemixEmbedForm } from "./bid/platforms/greenhouse/remix";
+import {
+  greenhouseJobUnavailableError,
+  isGreenhouseJobUnavailablePage,
+  isGreenhouseRemixEmbedForm,
+} from "./bid/platforms/greenhouse/remix";
 import { exportLeverCardTemplatesFromDom } from "./bid/platforms/lever";
 import { collectWorkableApiScanFields, collectWorkableFormFieldsAsync } from "./bid/platforms/workable";
 import { prepareBidPage } from "./bid/shared/navigate";
@@ -58,6 +62,7 @@ type ContentMessage =
     }
   | { action: "bidPing" }
   | { action: "checkBidSubmitted"; platform: BidPlatform }
+  | { action: "checkBidJobPage"; platform?: BidPlatform }
   | { action: "chatgptPing" }
   | { action: "chatgptCancelOperation" }
   | {
@@ -111,12 +116,13 @@ type ContentResponse =
       formReady?: boolean;
       greenhouseRemixEmbed?: boolean;
       alreadySubmitted?: boolean;
+      unavailable?: boolean;
       cardTemplates?: Record<
         string,
         Array<{ label: string; type: string; options?: string[] }>
       >;
     }
-  | { ok: false; error: string };
+  | { ok: false; error: string; unavailable?: boolean };
 
 const HIGHLIGHT_CLASS_NEGATIVE = "herex-highlight-negative";
 const HIGHLIGHT_CLASS_POSITIVE = "herex-highlight-positive";
@@ -2902,6 +2908,24 @@ function registerMessageListener(): void {
       sendResponse({
         ok: true,
         submitted: isBidApplicationSubmitted(msg.platform),
+      });
+      return;
+    }
+
+    if (msg.action === "checkBidJobPage") {
+      const platform = msg.platform ?? detectPlatformFromUrl(window.location.href);
+      if (platform === "greenhouse" && isGreenhouseJobUnavailablePage()) {
+        sendResponse({
+          ok: false,
+          unavailable: true,
+          error: greenhouseJobUnavailableError(),
+        });
+        return;
+      }
+      sendResponse({
+        ok: true,
+        unavailable: false,
+        submitted: isBidApplicationSubmitted(platform),
       });
       return;
     }

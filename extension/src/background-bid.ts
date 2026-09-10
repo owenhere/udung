@@ -65,6 +65,7 @@ import { paylocityApplyUrl } from "./bid/platforms/paylocity";
 import {
   isGreenhouseCustomQuestionKey,
 } from "./bid/platforms/greenhouse";
+import { isGreenhouseJobUnavailableError } from "./bid/platforms/greenhouse/remix";
 import { isConnectionError, sendTabMessage } from "./tab-messaging";
 import {
   bidSubmitConfirmationTimeoutMs,
@@ -1937,14 +1938,29 @@ async function applySingleJob(
 ): Promise<{ status: string; error?: string; pdfLog?: string }> {
   const status = (msg: string) => options.onStatus?.(msg);
   let pdfLog: string | undefined;
-  let submittedSuccess = false;
+  /** Leave tab open only when the user must finish captcha / manual steps. */
+  let keepTabOpen = false;
 
   const finish = async (result: { status: string; error?: string }) => {
+    // Invalid/expired Greenhouse posting: delete JSON + resume and treat as handled.
+    if (
+      result.status === "failed" &&
+      job.platform === "greenhouse" &&
+      isGreenhouseJobUnavailableError(result.error)
+    ) {
+      status("Greenhouse job invalid/expired — removing JSON + PDF…");
+      await removeJobFilesAfterSubmit(job, status);
+      return pdfLog ? { status: "submitted", pdfLog } : { status: "submitted" };
+    }
+
     if (result.status === "submitted") {
-      submittedSuccess = true;
+      // success path — tab closed in finally
     } else if (result.status === "failed" || result.status === "filled") {
       // Persist failed so Apply-all skips this job (no infinite pending loop).
       const error = result.error || "Apply did not complete submit";
+      if (/hCaptcha|reCAPTCHA|Human Check|manual review|enter code manually/i.test(error)) {
+        keepTabOpen = true;
+      }
       await updateBidJobStatusApi(job.runFolder, job.filename, "failed", error).catch(() => {});
       result = { status: "failed", error };
     }
@@ -1974,6 +1990,28 @@ async function applySingleJob(
     await waitForTabComplete(tab.id);
     await ensureContentScript(tab.id);
     await sleep(2000);
+
+    // Fail fast on Greenhouse "can't find that page" before PDF load / Apply clicks.
+    if (job.platform === "greenhouse") {
+      const pageState = await sendTabMessage<{
+        ok?: boolean;
+        unavailable?: boolean;
+        error?: string;
+        submitted?: boolean;
+      }>(tab.id, {
+        action: "checkBidJobPage",
+        platform: job.platform,
+      }).catch(() => null);
+      if (pageState?.unavailable || isGreenhouseJobUnavailableError(pageState?.error)) {
+        return finish({
+          status: "failed",
+          error: pageState?.error || "GREENHOUSE_JOB_UNAVAILABLE",
+        });
+      }
+      if (pageState?.submitted) {
+        return finishAlreadySubmitted(job, status, finish);
+      }
+    }
 
     const alreadySubmitted = await sendTabMessage<{ ok?: boolean; submitted?: boolean }>(
       tab.id,
@@ -2591,7 +2629,9 @@ async function applySingleJob(
         : "Form filled but not submitted — needs manual review.";
     return finish({ status: "failed", error: submitNote });
   } finally {
-    if (submittedSuccess && tab.id) {
+    // Close apply tabs after each job so expired Greenhouse pages cannot pile up.
+    // Keep open only for captcha / manual verification.
+    if (tab.id && !keepTabOpen) {
       await chrome.tabs.remove(tab.id).catch(() => {});
     }
   }

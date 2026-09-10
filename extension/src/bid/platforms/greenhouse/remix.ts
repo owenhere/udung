@@ -133,6 +133,51 @@ export function isGreenhouseRemixEmbedUrl(url: string): boolean {
   }
 }
 
+/** Prefix used in prepare/scan errors so the bid worker can delete JSON+PDF and move on. */
+export const GREENHOUSE_JOB_UNAVAILABLE_PREFIX = "GREENHOUSE_JOB_UNAVAILABLE";
+
+/**
+ * Greenhouse invalid/expired posting — e.g. boards.greenhouse.io embed showing
+ * "Sorry, but we can't find that page."
+ */
+export function isGreenhouseJobUnavailablePage(): boolean {
+  const host = location.hostname || "";
+  if (!/greenhouse\.io$/i.test(host) && !/\.greenhouse\.io$/i.test(host)) {
+    // Still allow detection if we're clearly on a GH embed path via iframe parent URL patterns.
+    if (!/greenhouse/i.test(host) && !/\/embed\/job_app\b/i.test(location.pathname + location.search)) {
+      return false;
+    }
+  }
+
+  const body = (document.body?.innerText || "").replace(/\s+/g, " ").trim();
+  if (!body) return false;
+
+  if (/sorry,?\s+but we can'?t find that page/i.test(body)) return true;
+  if (/we can'?t find that page/i.test(body)) return true;
+  if (/this job (posting )?is no longer (available|open)/i.test(body)) return true;
+  if (/job (posting )?(has been )?(closed|expired|removed|taken down)/i.test(body)) return true;
+  if (/position (has )?been filled/i.test(body)) return true;
+  if (/no longer accepting applications/i.test(body)) return true;
+  if (/application (window|period) has closed/i.test(body)) return true;
+  return false;
+}
+
+export function greenhouseJobUnavailableError(): string {
+  return `${GREENHOUSE_JOB_UNAVAILABLE_PREFIX}: This Greenhouse job is invalid or expired.`;
+}
+
+export function isGreenhouseJobUnavailableError(message?: string): boolean {
+  const t = (message || "").trim();
+  if (!t) return false;
+  return (
+    t.includes(GREENHOUSE_JOB_UNAVAILABLE_PREFIX) ||
+    /can'?t find that page/i.test(t) ||
+    /greenhouse job is invalid or expired/i.test(t) ||
+    /job (posting )?is no longer (available|open)/i.test(t) ||
+    /no longer accepting applications/i.test(t)
+  );
+}
+
 async function fillRemixTextInput(
   input: HTMLInputElement | HTMLTextAreaElement,
   value: string,
