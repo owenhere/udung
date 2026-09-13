@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { collections } from "@/lib/db";
+import { ObjectId } from "mongodb";
 import { normalizeProfileRoles } from "@/lib/job-role";
 import { normalizeCalendarColor } from "@/lib/calendar-profile-color";
 
@@ -23,7 +24,32 @@ export async function POST(request: Request) {
     const bidPromptConditions =
       typeof body.bidPromptConditions === "string" ? body.bidPromptConditions.trim() : "";
     const calendarColor = normalizeCalendarColor(body.calendarColor) ?? "";
-    const doc = {
+    let templateId: ObjectId | undefined;
+    const templateIdRaw =
+      typeof body.templateId === "string"
+        ? body.templateId.trim()
+        : body.templateId == null
+          ? ""
+          : String(body.templateId);
+    if (templateIdRaw) {
+      if (!ObjectId.isValid(templateIdRaw)) {
+        return NextResponse.json({ error: "Invalid templateId" }, { status: 400 });
+      }
+      templateId = new ObjectId(templateIdRaw);
+    }
+
+    const db = await getDb();
+    if (templateId) {
+      const exists = await db.collection(collections.templates).findOne(
+        { _id: templateId },
+        { projection: { _id: 1 } }
+      );
+      if (!exists) {
+        return NextResponse.json({ error: "Template not found" }, { status: 404 });
+      }
+    }
+
+    const doc: Record<string, unknown> = {
       profile: body.profile ?? {
         info: { name: "", title: "", location: "", email: "", phone: "", linkedin: "" },
         summary: "",
@@ -39,7 +65,8 @@ export async function POST(request: Request) {
       createdAt: now,
       updatedAt: now,
     };
-    const db = await getDb();
+    if (templateId) doc.templateId = templateId;
+
     const result = await db.collection(collections.profiles).insertOne(doc);
     return NextResponse.json({ id: result.insertedId.toString() });
   } catch (e) {

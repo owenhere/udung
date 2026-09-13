@@ -34,7 +34,9 @@ interface Template {
 
 export default function NewApplicationPage() {
   const router = useRouter();
-  const [profiles, setProfiles] = useState<{ _id: string; profile: { info: { name: string } } }[]>([]);
+  const [profiles, setProfiles] = useState<
+    { _id: string; profile: { info: { name: string } }; templateId?: string }[]
+  >([]);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [company, setCompany] = useState("");
   const [title, setTitle] = useState("");
@@ -56,11 +58,35 @@ export default function NewApplicationPage() {
       .then(([profs, tmpls]) => {
         setProfiles(profs);
         setTemplates(tmpls);
-        if (profs.length && !profileId) setProfileId(profs[0]._id);
-        if (tmpls.length && !selectedTemplateId) setSelectedTemplateId(tmpls[0]._id);
+        const firstProfileId =
+          Array.isArray(profs) && profs.length ? String(profs[0]._id) : "";
+        if (profs.length && !profileId) setProfileId(firstProfileId);
+        if (tmpls.length && !selectedTemplateId) {
+          const pid = profileId || firstProfileId;
+          const profileTemplateId = (profs as { _id: string; templateId?: string }[]).find(
+            (p) => p._id === pid
+          )?.templateId;
+          const fromProfile =
+            typeof profileTemplateId === "string" &&
+            tmpls.some((t: Template) => t._id === profileTemplateId)
+              ? profileTemplateId
+              : "";
+          setSelectedTemplateId(fromProfile || tmpls[0]._id);
+        }
       })
       .catch(() => {});
   }, [profileId, selectedTemplateId]);
+
+  useEffect(() => {
+    if (!profileId || !templates.length) return;
+    const profileTemplateId = profiles.find((p) => p._id === profileId)?.templateId;
+    if (
+      typeof profileTemplateId === "string" &&
+      templates.some((t) => t._id === profileTemplateId)
+    ) {
+      setSelectedTemplateId(profileTemplateId);
+    }
+  }, [profileId, profiles, templates]);
 
   const parsedResume = useMemo((): ResumeTemplateData | null => {
     try {

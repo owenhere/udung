@@ -52,6 +52,7 @@ interface Template {
 interface Profile {
   _id: string;
   profile: { info: { name: string } };
+  templateId?: string;
 }
 
 export default function ApplicationDetailPage() {
@@ -87,7 +88,19 @@ export default function ApplicationDetailPage() {
         setJdDraft(app?.associatedJob?.description ?? "");
         setTemplates(tmpls);
         setProfiles(profs);
-        if (tmpls.length && !selectedTemplateId) setSelectedTemplateId(tmpls[0]._id);
+        if (!selectedTemplateId && Array.isArray(tmpls) && tmpls.length) {
+          const profileTemplateId =
+            Array.isArray(profs) && app?.associatedProfile
+              ? (profs as Profile[]).find((p) => p._id === String(app.associatedProfile))
+                  ?.templateId
+              : undefined;
+          const fromProfile =
+            typeof profileTemplateId === "string" &&
+            tmpls.some((t: Template) => t._id === profileTemplateId)
+              ? profileTemplateId
+              : "";
+          setSelectedTemplateId(fromProfile || tmpls[0]._id);
+        }
         setLoading(false);
       })
       .catch(() => setLoading(false));

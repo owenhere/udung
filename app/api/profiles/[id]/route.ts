@@ -33,7 +33,13 @@ export async function GET(
     }
     const profile = await db.collection(collections.profiles).findOne({ _id: oid });
     if (!profile) return NextResponse.json({ error: "Profile not found" }, { status: 404 });
-    return NextResponse.json(profile);
+    return NextResponse.json({
+      ...profile,
+      _id: (profile._id as ObjectId).toString(),
+      ...(profile.templateId != null
+        ? { templateId: (profile.templateId as ObjectId).toString() }
+        : {}),
+    });
   } catch (e) {
     console.error(e);
     return NextResponse.json({ error: "Failed to fetch profile" }, { status: 500 });
@@ -79,13 +85,37 @@ export async function PUT(
       const hex = normalizeCalendarColor(body.calendarColor);
       setDoc.calendarColor = hex ?? "";
     }
-    if (Object.keys(setDoc).length <= 1) {
+    let unsetTemplate = false;
+    if (body.templateId !== undefined) {
+      const raw =
+        typeof body.templateId === "string"
+          ? body.templateId.trim()
+          : body.templateId == null
+            ? ""
+            : String(body.templateId);
+      if (!raw) {
+        unsetTemplate = true;
+      } else if (!ObjectId.isValid(raw)) {
+        return NextResponse.json({ error: "Invalid templateId" }, { status: 400 });
+      } else {
+        const tid = new ObjectId(raw);
+        const exists = await db.collection(collections.templates).findOne(
+          { _id: tid },
+          { projection: { _id: 1 } }
+        );
+        if (!exists) {
+          return NextResponse.json({ error: "Template not found" }, { status: 404 });
+        }
+        setDoc.templateId = tid;
+      }
+    }
+    if (Object.keys(setDoc).length <= 1 && !unsetTemplate) {
       return NextResponse.json({ error: "Nothing to update" }, { status: 400 });
     }
-    const result = await db.collection(collections.profiles).updateOne(
-      { _id: oid },
-      { $set: setDoc }
-    );
+    const update: { $set?: Record<string, unknown>; $unset?: Record<string, ""> } = {};
+    if (Object.keys(setDoc).length > 0) update.$set = setDoc;
+    if (unsetTemplate) update.$unset = { templateId: "" };
+    const result = await db.collection(collections.profiles).updateOne({ _id: oid }, update);
     if (result.matchedCount === 0) {
       return NextResponse.json({ error: "Profile not found" }, { status: 404 });
     }

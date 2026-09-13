@@ -58,7 +58,9 @@ export default function EditApplicationPage() {
   const params = useParams();
   const id = params.id as string;
   const [application, setApplication] = useState<Application | null>(null);
-  const [profiles, setProfiles] = useState<{ _id: string; profile: { info: { name: string } } }[]>([]);
+  const [profiles, setProfiles] = useState<
+    { _id: string; profile: { info: { name: string } }; templateId?: string }[]
+  >([]);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [company, setCompany] = useState("");
   const [title, setTitle] = useState("");
@@ -85,11 +87,33 @@ export default function EditApplicationPage() {
         setApplication(app);
         setProfiles(profs);
         setTemplates(tmpls);
-        if (tmpls.length) setSelectedTemplateId(tmpls[0]._id);
+        if (Array.isArray(tmpls) && tmpls.length) {
+          const appProfileId = String(app?.associatedProfile ?? "");
+          const profileTemplateId = (profs as { _id: string; templateId?: string }[]).find(
+            (p) => p._id === appProfileId
+          )?.templateId;
+          const fromProfile =
+            typeof profileTemplateId === "string" &&
+            tmpls.some((t: Template) => t._id === profileTemplateId)
+              ? profileTemplateId
+              : "";
+          setSelectedTemplateId(fromProfile || tmpls[0]._id);
+        }
         setLoading(false);
       })
       .catch(() => setLoading(false));
   }, [id]);
+
+  useEffect(() => {
+    if (!profileId || !templates.length || !hasPopulated.current) return;
+    const profileTemplateId = profiles.find((p) => p._id === profileId)?.templateId;
+    if (
+      typeof profileTemplateId === "string" &&
+      templates.some((t) => t._id === profileTemplateId)
+    ) {
+      setSelectedTemplateId(profileTemplateId);
+    }
+  }, [profileId, profiles, templates]);
 
   useEffect(() => {
     if (!application || hasPopulated.current) return;

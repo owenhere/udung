@@ -160,6 +160,20 @@ async function main() {
       const jobTemplateDoc = await templatesColl.findOne({ _id: new ObjectId(templateIdStr) });
       const tpl = (jobTemplateDoc as { template?: string } | null)?.template;
       if (tpl) templateString = tpl;
+    } else {
+      const profileIdStr = job.profileId ? String(job.profileId).trim() : "";
+      if (profileIdStr && ObjectId.isValid(profileIdStr)) {
+        const profileDoc = await db.collection(collections.profiles).findOne(
+          { _id: new ObjectId(profileIdStr) },
+          { projection: { templateId: 1 } }
+        );
+        const profileTemplateId = (profileDoc as { templateId?: ObjectId } | null)?.templateId;
+        if (profileTemplateId instanceof ObjectId) {
+          const profileTemplateDoc = await templatesColl.findOne({ _id: profileTemplateId });
+          const tpl = (profileTemplateDoc as { template?: string } | null)?.template;
+          if (tpl) templateString = tpl;
+        }
+      }
     }
 
     try {

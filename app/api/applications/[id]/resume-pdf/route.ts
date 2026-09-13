@@ -64,12 +64,33 @@ export async function GET(
         return NextResponse.json({ error: "Forbidden: template not accessible" }, { status: 403 });
       }
     } else {
-      if (!userAdmin && !userTemplateIds.length) {
-        return NextResponse.json({ error: "No template available" }, { status: 400 });
+      // Prefer the profile's assigned template when no explicit templateId is passed.
+      const profileDoc = await db.collection(collections.profiles).findOne(
+        { _id: profileId },
+        { projection: { templateId: 1 } }
+      );
+      const profileTemplateId = (profileDoc as { templateId?: ObjectId } | null)?.templateId;
+      if (profileTemplateId instanceof ObjectId) {
+        if (
+          userAdmin ||
+          userTemplateIds.some((tid) => tid.toString() === profileTemplateId.toString())
+        ) {
+          templateId = profileTemplateId;
+        } else if (!userAdmin) {
+          return NextResponse.json(
+            { error: "Forbidden: profile template not accessible" },
+            { status: 403 }
+          );
+        }
       }
-      templateId = userAdmin
-        ? (await db.collection(collections.templates).findOne({}))?._id
-        : userTemplateIds[0];
+      if (!templateId) {
+        if (!userAdmin && !userTemplateIds.length) {
+          return NextResponse.json({ error: "No template available" }, { status: 400 });
+        }
+        templateId = userAdmin
+          ? (await db.collection(collections.templates).findOne({}))?._id
+          : userTemplateIds[0];
+      }
       if (!templateId) {
         return NextResponse.json({ error: "No template found" }, { status: 404 });
       }

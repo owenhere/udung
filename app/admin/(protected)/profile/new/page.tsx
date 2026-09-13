@@ -7,6 +7,7 @@ import { JsonEditor } from "@/components/JsonEditor";
 import { ProfileBidPromptConditions } from "@/components/ProfileBidPromptConditions";
 import { ProfileCalendarColorPicker } from "@/components/ProfileCalendarColorPicker";
 import { ProfileRolesMultiSelect } from "@/components/ProfileRolesMultiSelect";
+import { ProfileTemplateSelect } from "@/components/ProfileTemplateSelect";
 import { ProfileUseForJobSaveToggle } from "@/components/ProfileUseForJobSaveToggle";
 
 const DEFAULT_PROFILE = {
@@ -36,6 +37,7 @@ export default function NewProfilePage() {
   const [useForJobSave, setUseForJobSave] = useState(true);
   const [bidPromptConditions, setBidPromptConditions] = useState("");
   const [calendarColor, setCalendarColor] = useState("");
+  const [templateId, setTemplateId] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -63,6 +65,7 @@ export default function NewProfilePage() {
           useForJobSave,
           bidPromptConditions,
           calendarColor,
+          templateId: templateId || undefined,
         }),
       });
       const data = await res.json();
@@ -103,7 +106,8 @@ export default function NewProfilePage() {
         </button>
       </div>
       {error && <p className="mb-2 text-sm text-red-600 dark:text-red-400">{error}</p>}
-      <div className="mb-4">
+      <div className="mb-4 flex flex-col gap-4">
+        <ProfileTemplateSelect value={templateId} onChange={setTemplateId} />
         <ProfileCalendarColorPicker
           value={calendarColor}
           onChange={setCalendarColor}

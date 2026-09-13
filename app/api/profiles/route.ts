@@ -31,6 +31,9 @@ export async function GET(request: Request) {
       profiles.map((p) => ({
         ...p,
         _id: (p._id as ObjectId).toString(),
+        ...(p.templateId != null
+          ? { templateId: (p.templateId as ObjectId).toString() }
+          : {}),
       }))
     );
   } catch (e) {

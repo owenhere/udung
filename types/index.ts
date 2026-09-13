@@ -69,6 +69,8 @@ export interface Profile {
   bidPromptConditions?: string;
   /** Hex color for calendar event blocks. */
   calendarColor?: string;
+  /** Default resume HTML template for PDF build/download for this profile. */
+  templateId?: ObjectId;
   createdAt: Date;
   updatedAt: Date;
 }

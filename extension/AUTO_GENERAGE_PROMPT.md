@@ -386,11 +386,20 @@ Apply the same normalization principles to `info.title` and every `experience.ti
 
 ### Canonical Titles Only
 
-Use standard engineering titles that appear broadly in job postings:
+Use standard engineering titles that appear broadly in job postings. Prefer the title family that matches the **JD job title / primary role family**:
 
 - Software Engineer
 - Senior Software Engineer
 - Lead Software Engineer
+- Full Stack Engineer
+- Senior Full Stack Engineer
+- Lead Full Stack Engineer
+- Backend Engineer
+- Senior Backend Engineer
+- Lead Backend Engineer
+- Frontend Engineer
+- Senior Frontend Engineer
+- Lead Frontend Engineer
 - Data Engineer
 - Senior Data Engineer
 - Lead Data Engineer
@@ -401,9 +410,33 @@ Use standard engineering titles that appear broadly in job postings:
 - Cloud Infrastructure Engineer
 - Senior Cloud Infrastructure Engineer
 
+### JD Title Alignment (required for `info.title`)
+
+`info.title` must reflect the **posted JD title's role family**, not a generic default.
+
+Match in this order:
+
+1. JD title contains Full Stack / Full-Stack / fullstack → **Full Stack Engineer** (add Senior/Lead only if JD seniority supports it)
+2. JD title contains Backend / Back-End / Server-Side → **Backend Engineer**
+3. JD title contains Frontend / Front-End / UI Engineer / React Engineer (UI-focused) → **Frontend Engineer**
+4. JD title is Software Engineer / Software Developer / Application Engineer (general) → **Software Engineer**
+5. Otherwise use the primary role family from §6
+
+Do **not** collapse Full Stack, Backend, or Frontend into Software Engineer when the JD clearly names that family.
+
+Examples:
+
+- JD: "Full Stack Engineer" → `info.title`: "Full Stack Engineer" or "Senior Full Stack Engineer"
+- JD: "Senior Backend Engineer" → `info.title`: "Senior Backend Engineer"
+- JD: "Frontend Engineer (React)" → `info.title`: "Frontend Engineer" or "Senior Frontend Engineer"
+- JD: "Software Engineer" → `info.title`: "Software Engineer" or "Senior Software Engineer"
+
 ### Mapping Rules
 
-- Backend, APIs, services, full-stack, enterprise applications → Software Engineer
+- Full-stack, fullstack, FE+BE product engineering → **Full Stack Engineer**
+- Backend, APIs, services, microservices (backend-primary JD) → **Backend Engineer**
+- Frontend, UI, React/Angular/Vue-primary JD → **Frontend Engineer**
+- General software / application / enterprise engineering without FE/BE/FS emphasis → **Software Engineer**
 - Data, analytics, ETL, pipelines, warehousing → Data Engineer
 - Machine learning, AI, applied models, ML platforms → Machine Learning Engineer
 - Infrastructure, DevOps, SRE, cloud, systems → Platform Engineer or Cloud Infrastructure Engineer
@@ -421,6 +454,8 @@ Avoid:
 - Principal, unless the profile clearly supports multiple senior/lead roles
 - Director, VP, Head, or Manager, unless people management is explicitly required
 
+Copy JD seniority into `info.title` when clear (e.g. JD says Senior Full Stack → Senior Full Stack Engineer). Do not invent Senior/Lead when the JD is mid-level only.
+
 ### Forbidden Title Tokens
 
 Never include:
@@ -437,17 +472,22 @@ Never include:
 
 - `info.title`: 2–4 words preferred.
 - `experience.title`: 2–4 words.
-- Must be generic, portable, and industry-standard.
+- Must be portable and industry-standard, while still matching the JD role family for `info.title`.
 
 ### Career Progression
 
 Experience titles must progress logically from earliest to latest, such as:
 
 - Software Engineer → Senior Software Engineer → Lead Software Engineer
+- Full Stack Engineer → Senior Full Stack Engineer → Lead Full Stack Engineer
+- Backend Engineer → Senior Backend Engineer
+- Frontend Engineer → Senior Frontend Engineer
 - Data Engineer → Senior Data Engineer → Lead Data Engineer
 - Platform Engineer → Senior Platform Engineer
 
 Do not repeat the same title across all roles unless the underlying timeline genuinely supports it.
+
+For `experience.title`, keep historical progression credible. Older roles may stay Software Engineer / Backend Engineer even when `info.title` is Full Stack Engineer for a Full Stack JD.
 
 ---
 
@@ -829,7 +869,7 @@ Before output, internally validate every requirement below.
 
 ### Title
 
-- `info.title` is normalized, generic, portable, and industry-standard.
+- `info.title` matches the JD role family (Full Stack / Backend / Frontend / Software Engineer / etc.) — do not default Full Stack JDs to Software Engineer.
 - Experience titles are normalized and show logical progression.
 - No forbidden title tokens appear.
 

@@ -65,6 +65,7 @@ export async function GET(
     let profileName: string | null = null;
     let profileInfo: ProfileData["info"] | null = null;
     let profileData: ProfileData | null = null;
+    let profileTemplateId: string | null = null;
     let applicationResume: ResumeData | null = null;
     let profileId = doc.profileId as ObjectId | undefined;
 
@@ -87,6 +88,8 @@ export async function GET(
       profileData = pdata;
       profileName = pdata?.info?.name ?? null;
       profileInfo = pdata?.info ?? null;
+      const tid = (profile as { templateId?: ObjectId } | null)?.templateId;
+      if (tid instanceof ObjectId) profileTemplateId = tid.toString();
     }
 
     const serialized = serializeInterview(doc as Parameters<typeof serializeInterview>[0]);
@@ -118,6 +121,7 @@ export async function GET(
       ...serialized,
       resumeSnapshot,
       profileName,
+      profileTemplateId,
       assigneeName,
       assigneeEmail,
       round: r?.round ?? 1,

@@ -41,6 +41,7 @@ type InterviewDetail = {
   jobDescription?: string;
   profileId?: string | null;
   profileName?: string | null;
+  profileTemplateId?: string | null;
   applicationId?: string | null;
   resumeSnapshot?: ResumeData | null;
   assigneeUserId?: string;
@@ -170,7 +171,14 @@ export default function InterviewDetailPage() {
               .map((t) => ({ ...t, _id: String(t._id) }))
           : [];
         setTemplates(list);
-        if (list.length) setSelectedTemplateId(list[0]._id);
+        if (list.length) {
+          const fromProfile =
+            typeof data.profileTemplateId === "string" &&
+            list.some((t) => t._id === data.profileTemplateId)
+              ? data.profileTemplateId
+              : "";
+          setSelectedTemplateId(fromProfile || list[0]._id);
+        }
         setLoading(false);
       })
       .catch((e) => {

@@ -331,6 +331,18 @@ export async function importOneJobJson(
     return { ok: false, skipped: true, reason: "no resume template in DB", company };
   }
 
+  const profileDoc = await db.collection(collections.profiles).findOne(
+    { _id: new ObjectId(profileIdStr) },
+    { projection: { templateId: 1 } }
+  );
+  let profileTemplateString: string | null = null;
+  const profileTemplateId = (profileDoc as { templateId?: ObjectId } | null)?.templateId;
+  if (profileTemplateId instanceof ObjectId) {
+    const profileTemplateDoc = await templatesColl.findOne({ _id: profileTemplateId });
+    const tpl = (profileTemplateDoc as { template?: string } | null)?.template;
+    if (tpl) profileTemplateString = tpl;
+  }
+
   const jobDoc: AssociatedJob = {
     company,
     aboutCompany: typeof job.about === "string" ? job.about.trim() : "",
@@ -383,7 +395,7 @@ export async function importOneJobJson(
   await fs.mkdir(pdfRunDir, { recursive: true });
   await fs.mkdir(processedJobDir, { recursive: true });
 
-  let templateString = defaultTemplateString;
+  let templateString = profileTemplateString ?? defaultTemplateString;
   const jobTemplateIdStr = job.templateId ? String(job.templateId).trim() : "";
   if (jobTemplateIdStr && ObjectId.isValid(jobTemplateIdStr)) {
     const jobTemplateDoc = await templatesColl.findOne({

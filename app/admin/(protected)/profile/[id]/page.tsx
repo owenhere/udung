@@ -9,6 +9,7 @@ import { ProfileCalendarColorPicker } from "@/components/ProfileCalendarColorPic
 import { ProfileGmailConnect } from "@/components/ProfileGmailConnect";
 import { ProfileIdentityForm } from "@/components/ProfileIdentityForm";
 import { ProfileRolesMultiSelect } from "@/components/ProfileRolesMultiSelect";
+import { ProfileTemplateSelect } from "@/components/ProfileTemplateSelect";
 import { ProfileUseForJobSaveToggle } from "@/components/ProfileUseForJobSaveToggle";
 import { identityComplete } from "@/lib/profile-identity";
 import type { ProfileInfo } from "@/types";
@@ -20,6 +21,7 @@ interface ProfileDoc {
   useForJobSave?: boolean;
   bidPromptConditions?: string;
   calendarColor?: string;
+  templateId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -65,6 +67,8 @@ export default function EditProfilePage() {
   const [originalBidPromptConditions, setOriginalBidPromptConditions] = useState("");
   const [calendarColor, setCalendarColor] = useState("");
   const [originalCalendarColor, setOriginalCalendarColor] = useState("");
+  const [templateId, setTemplateId] = useState("");
+  const [originalTemplateId, setOriginalTemplateId] = useState("");
   const [locked, setLocked] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -96,6 +100,12 @@ export default function EditProfilePage() {
           typeof data.calendarColor === "string" ? data.calendarColor : "";
         setCalendarColor(loadedColor);
         setOriginalCalendarColor(loadedColor);
+        const loadedTemplate =
+          data.templateId != null && data.templateId !== ""
+            ? String(data.templateId)
+            : "";
+        setTemplateId(loadedTemplate);
+        setOriginalTemplateId(loadedTemplate);
         setLoading(false);
       })
       .catch(() => setLoading(false));
@@ -110,8 +120,14 @@ export default function EditProfilePage() {
   const useChanged = useForJobSave !== originalUseForJobSave;
   const bidChanged = bidPromptConditions !== originalBidPromptConditions;
   const colorChanged = calendarColor !== originalCalendarColor;
+  const templateChanged = templateId !== originalTemplateId;
   const hasChanges =
-    editedJson !== originalJson || rolesChanged || useChanged || bidChanged || colorChanged;
+    editedJson !== originalJson ||
+    rolesChanged ||
+    useChanged ||
+    bidChanged ||
+    colorChanged ||
+    templateChanged;
 
   const updateIdentity = (nextInfo: Partial<ProfileInfo>) => {
     const current = parseProfileJson(editedJson);
@@ -167,6 +183,7 @@ export default function EditProfilePage() {
           useForJobSave,
           bidPromptConditions,
           calendarColor,
+          templateId,
         }),
       });
       if (!res.ok) {
@@ -180,6 +197,7 @@ export default function EditProfilePage() {
       setOriginalUseForJobSave(useForJobSave);
       setOriginalBidPromptConditions(bidPromptConditions);
       setOriginalCalendarColor(calendarColor);
+      setOriginalTemplateId(templateId);
       setSaving(false);
     } catch {
       setError("Save failed");
@@ -249,7 +267,10 @@ export default function EditProfilePage() {
           >
             {tab.label}
             {tab.id === "identity" && !identityOk ? " !" : ""}
-            {tab.id === "settings" && (rolesChanged || useChanged || bidChanged || colorChanged) ? " •" : ""}
+            {tab.id === "settings" &&
+            (rolesChanged || useChanged || bidChanged || colorChanged || templateChanged)
+              ? " •"
+              : ""}
             {tab.id === "data" && editedJson !== originalJson ? " •" : ""}
           </button>
         ))}
@@ -277,6 +298,11 @@ export default function EditProfilePage() {
 
       {activeTab === "settings" && (
         <div className="flex flex-col gap-4">
+          <ProfileTemplateSelect
+            value={templateId}
+            onChange={setTemplateId}
+            disabled={locked}
+          />
           <ProfileCalendarColorPicker
             profileId={id}
             value={calendarColor}
