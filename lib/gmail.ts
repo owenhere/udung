@@ -206,7 +206,12 @@ export async function fetchGreenhouseVerificationCode(options: {
   ];
 
   const seenIds = new Set<string>();
-  const candidates: Array<{ internalDate: number; code: string }> = [];
+  type Candidate = {
+    internalDate: number;
+    code: string;
+    companyMatched: boolean;
+  };
+  const candidates: Candidate[] = [];
   try {
     for (const q of queries) {
       const list = await gmail.users.messages.list({
@@ -236,16 +241,23 @@ export async function fetchGreenhouseVerificationCode(options: {
           continue;
         }
 
+        const code = parseGreenhouseVerificationCode(body);
+        if (!code) continue;
+
+        let companyMatched = true;
         if (expectedCompany) {
           const subjectCompany = parseGreenhouseSecuritySubjectCompany(subjectHeader);
-          if (!subjectCompany) continue;
-          if (!greenhouseSubjectCompanyMatches(subjectCompany, expectedCompany)) continue;
+          companyMatched = !!(
+            subjectCompany &&
+            greenhouseSubjectCompanyMatches(subjectCompany, expectedCompany)
+          );
         }
 
-        const code = parseGreenhouseVerificationCode(body);
-        if (code) {
-          candidates.push({ internalDate: internalDate || 0, code });
-        }
+        candidates.push({
+          internalDate: internalDate || 0,
+          code,
+          companyMatched,
+        });
       }
     }
   } catch (error) {
@@ -263,5 +275,9 @@ export async function fetchGreenhouseVerificationCode(options: {
 
   if (candidates.length === 0) return null;
   candidates.sort((a, b) => b.internalDate - a.internalDate);
-  return candidates[0]!.code;
+
+  // Prefer company-matched codes; fall back to newest Greenhouse code for this inbox
+  // so a slightly mismatched company name does not drop a valid security code.
+  const matched = candidates.find((c) => c.companyMatched);
+  return (matched ?? candidates[0])!.code;
 }

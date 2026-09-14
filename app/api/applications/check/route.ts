@@ -8,6 +8,7 @@ import {
   findDuplicateJob,
   normalizeJobCompany,
   normalizeJobEmail,
+  normalizeJobLink,
   parseDuplicatePolicy,
 } from "@/lib/job-duplicate";
 
@@ -30,7 +31,7 @@ function corsHeaders(request: Request): Headers {
 }
 
 function normalizeLink(s: string): string {
-  return (s || "").trim().toLowerCase().replace(/\/$/, "");
+  return normalizeJobLink(s);
 }
 
 export async function GET(request: Request) {
@@ -89,11 +90,12 @@ export async function GET(request: Request) {
     let duplicateInFiles = false;
     let duplicateEmail = "";
 
-    if (companyNorm && (profileId || emailNorm)) {
+    if ((companyNorm || linkNorm) && (profileId || emailNorm)) {
       const duplicateResult = await findDuplicateJob({
         company: companyParam ?? "",
         profileId: profileId ?? undefined,
         email: emailNorm || undefined,
+        link: linkParam ?? undefined,
         ...parseDuplicatePolicy(
           {
             duplicateNever: searchParams.get("duplicateNever"),

@@ -306,6 +306,7 @@ export async function importOneJobJson(
     company,
     email: email || undefined,
     profileId: profileIdStr,
+    link: typeof job.link === "string" ? job.link : undefined,
     excludeFilePaths: [absPath],
   });
   if (duplicateResult.duplicate) {

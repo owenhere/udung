@@ -21,6 +21,26 @@ const GOOGLE_SHEET_ID = process.env.GOOGLE_SHEET_ID;
 /** Path to service account JSON file (e.g. ./keys/sheet-service-account.json) */
 const GOOGLE_APPLICATION_CREDENTIALS = process.env.GOOGLE_APPLICATION_CREDENTIALS;
 
+/** Serialize check+write per email so parallel JobRight workers cannot race-save the same job. */
+const storeLocks = new Map<string, Promise<unknown>>();
+
+async function withStoreLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = storeLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => gate);
+  storeLocks.set(key, chained);
+  await prev.catch(() => undefined);
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (storeLocks.get(key) === chained) storeLocks.delete(key);
+  }
+}
+
 function getStorageDir(): string {
   return getExtensionStorageDir();
 }
@@ -290,58 +310,61 @@ export async function POST(request: Request) {
         );
       }
 
-      let duplicateResult;
-      try {
-        duplicateResult = await findDuplicateJob({
-          company,
-          email: profileEmail,
-          ignoreGrace: duplicatePolicy.ignoreGrace,
-          graceMonths: duplicatePolicy.graceMonths,
-        });
-      } catch (err) {
-        console.error("Duplicate check failed:", err);
-        return NextResponse.json(
-          {
-            error:
-              "Could not verify whether this job already exists. Please try again.",
-          },
-          { status: 503 }
-        );
-      }
-
-      if (duplicateResult.duplicate) {
-        return NextResponse.json(
-          {
-            ok: false,
-            duplicate: true,
-            detectedRoles,
-            profileId,
+      return await withStoreLock(profileEmail, async () => {
+        let duplicateResult;
+        try {
+          duplicateResult = await findDuplicateJob({
+            company,
             email: profileEmail,
-            inDb: duplicateResult.inDb,
-            inFiles: duplicateResult.inFiles,
-            error: `A job for "${company}" with email ${profileEmail} already exists.`,
-          },
-          { status: 409 }
-        );
-      }
+            link,
+            ignoreGrace: duplicatePolicy.ignoreGrace,
+            graceMonths: duplicatePolicy.graceMonths,
+          });
+        } catch (err) {
+          console.error("Duplicate check failed:", err);
+          return NextResponse.json(
+            {
+              error:
+                "Could not verify whether this job already exists. Please try again.",
+            },
+            { status: 503 }
+          );
+        }
 
-      const written = await writeJobJsonFile({
-        payload,
-        profileId,
-        profileJson,
-        userEmail,
-        detectedRoles,
-        skipGoogleSheet,
-      });
+        if (duplicateResult.duplicate) {
+          return NextResponse.json(
+            {
+              ok: false,
+              duplicate: true,
+              detectedRoles,
+              profileId,
+              email: profileEmail,
+              inDb: duplicateResult.inDb,
+              inFiles: duplicateResult.inFiles,
+              error: `A job for "${company}" with email ${profileEmail} already exists.`,
+            },
+            { status: 409 }
+          );
+        }
 
-      return NextResponse.json({
-        ok: true,
-        matchProfiles: true,
-        profileId,
-        detectedRoles,
-        file: written.file,
-        saved: [{ profileId, file: written.file, email: profileEmail }],
-        savedCount: 1,
+        const written = await writeJobJsonFile({
+          payload,
+          profileId,
+          profileJson,
+          userEmail,
+          detectedRoles,
+          skipGoogleSheet,
+        });
+
+        return NextResponse.json({
+          ok: true,
+          matchProfiles: true,
+          profileId,
+          detectedRoles,
+          file: written.file,
+          saved: [{ profileId, file: written.file, email: profileEmail }],
+          savedCount: 1,
+        });
       });
     }
 
@@ -406,6 +429,7 @@ export async function POST(request: Request) {
           duplicateResult = await findDuplicateJob({
           company,
           email: profileEmail,
+          link,
           ignoreGrace: duplicatePolicy.ignoreGrace,
           graceMonths: duplicatePolicy.graceMonths,
         });
@@ -430,14 +454,38 @@ export async function POST(request: Request) {
           continue;
         }
 
-        const written = await writeJobJsonFile({
-          payload,
-          profileId: pid,
-          profileJson,
-          userEmail,
-          detectedRoles,
-          skipGoogleSheet,
+        const written = await withStoreLock(profileEmail, async () => {
+          // Re-check inside the lock — another worker may have just saved this job.
+          const again = await findDuplicateJob({
+            company,
+            email: profileEmail,
+            link,
+            ignoreGrace: duplicatePolicy.ignoreGrace,
+            graceMonths: duplicatePolicy.graceMonths,
+          });
+          if (again.duplicate) {
+            return null;
+          }
+          return writeJobJsonFile({
+            payload,
+            profileId: pid,
+            profileJson,
+            userEmail,
+            detectedRoles,
+            skipGoogleSheet,
+          });
         });
+
+        if (!written) {
+          skippedDuplicates.push({
+            profileId: pid,
+            email: profileEmail,
+            inDb: false,
+            inFiles: true,
+          });
+          continue;
+        }
+
         saved.push({ profileId: pid, file: written.file, email: profileEmail });
       }
 
@@ -534,6 +582,7 @@ export async function POST(request: Request) {
       duplicateResult = await findDuplicateJob({
         company,
         email: profileEmail,
+        link,
         ignoreGrace: duplicatePolicy.ignoreGrace,
         graceMonths: duplicatePolicy.graceMonths,
       });

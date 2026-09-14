@@ -11,6 +11,10 @@ import type { ApplicationStatus, ResumeData, ResumeTemplateData } from "@/types"
 import { buildCluelyApplicationPrompt } from "@/lib/cluelyPrompt";
 import { resumeDataToPlainText } from "@/lib/resumePlainText";
 import { downloadTextFile, sanitizeFilenamePart } from "@/lib/downloadTextFile";
+import {
+  buildJobDescriptionPlainText,
+  jobDescriptionFilename,
+} from "@/lib/jobDescriptionTxt";
 import { ScheduleInterviewForm } from "@/components/ScheduleInterviewForm";
 
 const STATUS_OPTIONS: ApplicationStatus[] = [
@@ -121,21 +125,13 @@ export default function ApplicationDetailPage() {
   const jobDescriptionPlainText = useMemo(() => {
     if (!application) return "";
     const job = application.associatedJob;
-    const lines: string[] = [];
-    if (job?.company?.trim()) lines.push(`Company: ${job.company.trim()}`);
-    if (job?.title?.trim()) lines.push(`Title: ${job.title.trim()}`);
-    if (job?.link?.trim()) lines.push(`Link: ${job.link.trim()}`);
-    if (job?.aboutCompany?.trim()) {
-      lines.push("");
-      lines.push("About company:");
-      lines.push(job.aboutCompany.trim());
-    }
-    if (job?.description?.trim()) {
-      lines.push("");
-      lines.push("Job description:");
-      lines.push(job.description.trim());
-    }
-    return lines.join("\n").trim();
+    return buildJobDescriptionPlainText({
+      company: job?.company,
+      title: job?.title,
+      link: job?.link,
+      aboutCompany: job?.aboutCompany,
+      description: job?.description,
+    });
   }, [application]);
 
   const resumeData: ResumeTemplateData = application?.resume
@@ -256,10 +252,9 @@ export default function ApplicationDetailPage() {
     if (!application) return;
     setDownloadError("");
     try {
-      const company = sanitizeFilenamePart(application.associatedJob?.company ?? "", "Company");
       downloadTextFile(
         jobDescriptionPlainText || "(No job description saved.)",
-        `${company} - JD.txt`
+        jobDescriptionFilename(application.associatedJob?.company)
       );
     } catch (e) {
       setDownloadError(e instanceof Error ? e.message : "TXT download failed");

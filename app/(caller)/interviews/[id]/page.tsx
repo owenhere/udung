@@ -9,6 +9,10 @@ import { ScheduleInterviewForm } from "@/components/ScheduleInterviewForm";
 import { downloadResumeAsDocx } from "@/lib/docx";
 import { resumeDataToPlainText } from "@/lib/resumePlainText";
 import { downloadTextFile } from "@/lib/downloadTextFile";
+import {
+  buildJobDescriptionPlainText,
+  jobDescriptionFilename,
+} from "@/lib/jobDescriptionTxt";
 import { INTERVIEW_STATUSES, type InterviewStatus, type ResumeData, type ResumeTemplateData } from "@/types";
 import { normalizeInterviewStatus } from "@/lib/interview-status";
 import {
@@ -442,6 +446,20 @@ export default function InterviewDetailPage() {
     );
   };
 
+  const handleDownloadJdTxt = () => {
+    if (!interview) return;
+    const text = buildJobDescriptionPlainText({
+      company: interview.company,
+      jobTitle: interview.jobTitle,
+      jobLink: interview.jobLink,
+      jobDescription: isAdmin ? jdDraft : interview.jobDescription,
+    });
+    downloadTextFile(
+      text || "(No job description)",
+      jobDescriptionFilename(interview.company)
+    );
+  };
+
   if (loading) {
     return (
       <div className="mx-auto max-w-4xl px-4 py-8">
@@ -758,9 +776,16 @@ export default function InterviewDetailPage() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={handleDownloadJdTxt}
+                className="rounded bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900"
+              >
+                Download JD as TXT
+              </button>
+              <button
+                type="button"
                 onClick={handleSaveJd}
                 disabled={savingJd}
-                className="rounded bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900"
+                className="rounded border border-zinc-300 px-3 py-1.5 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-600 dark:hover:bg-zinc-800"
               >
                 {savingJd ? "Saving…" : "Save JD"}
               </button>
@@ -780,9 +805,18 @@ export default function InterviewDetailPage() {
             />
           </div>
         ) : (
-          <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-lg bg-zinc-50 p-4 text-sm text-zinc-700 dark:bg-zinc-950 dark:text-zinc-300">
-            {interview.jobDescription || "(No job description)"}
-          </pre>
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={handleDownloadJdTxt}
+              className="rounded bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900"
+            >
+              Download JD as TXT
+            </button>
+            <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-lg bg-zinc-50 p-4 text-sm text-zinc-700 dark:bg-zinc-950 dark:text-zinc-300">
+              {interview.jobDescription || "(No job description)"}
+            </pre>
+          </div>
         )}
       </Section>
 

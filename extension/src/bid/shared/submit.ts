@@ -110,7 +110,20 @@ function isAshbyApplicationSubmitted(): boolean {
 }
 
 export function isBidApplicationSubmitted(platform?: BidPlatform): boolean {
+  // Security-code step is NOT a successful submit — do not false-positive.
+  if (
+    (!platform || platform === "greenhouse") &&
+    isGreenhouseEmailVerificationVisible()
+  ) {
+    return false;
+  }
   if (isGreenhouseSubmitConfirmationUrl()) return true;
+  if (platform === "greenhouse") {
+    // Greenhouse: only trust /confirmation URL or explicit already-submitted copy.
+    // Broad thank/success/confirm heuristics false-positive during verification.
+    const body = document.body?.innerText || "";
+    return isAlreadySubmittedApplicationText(body);
+  }
   if (platform && isBidSubmitConfirmationUrl(platform, location.href)) return true;
   if (platform === "jobdiva" && isJobdivaApplicationSubmitted()) return true;
   if (platform === "applytojob" && isApplytojobApplicationSubmitted()) return true;
@@ -330,7 +343,7 @@ export async function submitBidApplication(
 
     const verificationVisible =
       isGreenhouseEmailVerificationVisible() ||
-      (await waitForGreenhouseEmailVerification(5000));
+      (await waitForGreenhouseEmailVerification(10_000));
     if (verificationVisible) {
       const profileEmail = options?.profileEmail?.trim();
       if (!profileEmail) {
@@ -338,7 +351,8 @@ export async function submitBidApplication(
           submitted: false,
           submitClicked: true,
           verificationRequired: true,
-          error: "Greenhouse email verification required but profile email is missing",
+          error:
+            "Greenhouse security code required but profile email is missing — tab left open so you can enter it manually.",
         };
       }
       const verification = await resolveGreenhouseEmailVerification({

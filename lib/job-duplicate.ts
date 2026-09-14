@@ -13,14 +13,49 @@ export type DuplicateCheckOptions = {
   ignoreGrace?: boolean;
   /** When ignoreGrace is false, processed records older than this many months are allowed. */
   graceMonths?: number;
+  /** Apply / job posting URL — same normalized link + email is always a duplicate. */
+  link?: string;
 };
 
 export function normalizeJobCompany(s: string): string {
-  return (s || "").trim().toLowerCase();
+  return (s || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[.,]/g, " ")
+    .replace(/\b(incorporated|corporation|inc|llc|ltd|corp)\b\.?/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function normalizeJobEmail(s: string): string {
   return (s || "").trim().toLowerCase();
+}
+
+/** Canonicalize apply URLs so tracking params / trailing slash don't bypass dedupe. */
+export function normalizeJobLink(url: string): string {
+  const raw = (url || "").trim();
+  if (!raw) return "";
+  try {
+    const u = new URL(raw);
+    u.hash = "";
+    const drop = [
+      "utm_source",
+      "utm_medium",
+      "utm_campaign",
+      "utm_term",
+      "utm_content",
+      "gh_src",
+      "source",
+      "ref",
+      "referrer",
+    ];
+    for (const key of drop) u.searchParams.delete(key);
+    let href = u.toString().toLowerCase();
+    if (href.endsWith("/")) href = href.slice(0, -1);
+    return href;
+  } catch {
+    return raw.toLowerCase().replace(/\/$/, "");
+  }
 }
 
 /** LinkedIn application links are skipped — not stored in job JSON or DB. */
@@ -33,10 +68,6 @@ export function isLinkedInJobLink(url: string): boolean {
  */
 export function isPersonioJobLink(url: string): boolean {
   return /personio\.(de|com)\b/i.test((url || "").trim());
-}
-
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function clampGraceMonths(value: unknown, fallback = DEFAULT_IMPORT_GRACE_MONTHS): number {
@@ -61,7 +92,7 @@ export function parseDuplicatePolicy(
     neverRaw === false ||
     neverRaw === "false" ||
     neverRaw === "0" ||
-    input.duplicateGraceMonths != null && input.duplicateGraceMonths !== ""
+    (input.duplicateGraceMonths != null && input.duplicateGraceMonths !== "")
   ) {
     return { ignoreGrace: false, graceMonths: clampGraceMonths(input.duplicateGraceMonths) };
   }
@@ -113,13 +144,22 @@ export async function resolveProfileEmail(profileId: string): Promise<string> {
 }
 
 function isMatchingJobFile(
-  data: { company?: string; profile?: unknown; email?: unknown },
+  data: { company?: string; link?: string; profile?: unknown; email?: unknown },
   companyNorm: string,
-  emailNorm: string
+  emailNorm: string,
+  linkNorm: string
 ): boolean {
-  const storedCompany = normalizeJobCompany(String(data.company ?? ""));
   const storedEmail = emailFromJobJson(data);
-  return storedCompany === companyNorm && storedEmail === emailNorm && Boolean(emailNorm);
+  if (!storedEmail || storedEmail !== emailNorm) return false;
+
+  const storedCompany = normalizeJobCompany(String(data.company ?? ""));
+  if (companyNorm && storedCompany === companyNorm) return true;
+
+  if (linkNorm) {
+    const storedLink = normalizeJobLink(String(data.link ?? ""));
+    if (storedLink && storedLink === linkNorm) return true;
+  }
+  return false;
 }
 
 async function getJobFileStoredDate(
@@ -142,6 +182,7 @@ async function scanJsonDirForDuplicate(
   dir: string,
   companyNorm: string,
   emailNorm: string,
+  linkNorm: string,
   recursive: boolean,
   graceCutoff: Date | null,
   excludePaths?: Set<string>
@@ -161,11 +202,12 @@ async function scanJsonDirForDuplicate(
         const raw = await fs.readFile(entryPath, "utf8");
         const data = JSON.parse(raw) as {
           company?: string;
+          link?: string;
           profile?: unknown;
           email?: unknown;
           _storedAt?: unknown;
         };
-        if (!isMatchingJobFile(data, companyNorm, emailNorm)) continue;
+        if (!isMatchingJobFile(data, companyNorm, emailNorm, linkNorm)) continue;
 
         // Pending queue (job-json): always block. Processed dirs: ignore entries older than grace.
         if (graceCutoff) {
@@ -185,6 +227,7 @@ async function scanJsonDirForDuplicate(
         entryPath,
         companyNorm,
         emailNorm,
+        linkNorm,
         true,
         graceCutoff,
         excludePaths
@@ -217,13 +260,7 @@ async function findProfileIdsByEmail(emailNorm: string): Promise<ObjectId[]> {
   return docs.map((doc) => doc._id as ObjectId);
 }
 
-function buildCompanyEmailDbFilter(companyNorm: string, emailNorm: string, profileIds: ObjectId[]) {
-  const companyFilter = {
-    "associatedJob.company": {
-      $regex: new RegExp(`^${escapeRegex(companyNorm)}$`, "i"),
-    },
-  };
-
+function buildEmailMatchFilter(emailNorm: string, profileIds: ObjectId[]) {
   const orFilters: Record<string, unknown>[] = [
     {
       $expr: {
@@ -237,12 +274,20 @@ function buildCompanyEmailDbFilter(companyNorm: string, emailNorm: string, profi
   if (profileIds.length > 0) {
     orFilters.push({ associatedProfile: { $in: profileIds } });
   }
+  return { $or: orFilters };
+}
 
-  return { ...companyFilter, $or: orFilters };
+function graceCreatedAtFilter(options?: DuplicateCheckOptions): Record<string, unknown> {
+  if (options?.ignoreGrace) return {};
+  return {
+    createdAt: {
+      $gte: getDuplicateGraceCutoffDate(options?.graceMonths ?? DEFAULT_IMPORT_GRACE_MONTHS),
+    },
+  };
 }
 
 /**
- * True if an application exists with the same company + email.
+ * True if an application exists with the same company + email, or same apply link + email.
  * Import/PDF: entries older than graceMonths (default 1) are ignored.
  * JobRight (`ignoreGrace` / Never): any age counts as a duplicate.
  */
@@ -253,28 +298,45 @@ export async function isDuplicateJobInDb(
 ): Promise<boolean> {
   const companyNorm = normalizeJobCompany(company);
   const emailNorm = normalizeJobEmail(email);
-  if (!companyNorm || !emailNorm) return false;
+  const linkNorm = normalizeJobLink(options?.link ?? "");
+  if (!emailNorm || (!companyNorm && !linkNorm)) return false;
 
   const db = await getDb();
   const profileIds = await findProfileIdsByEmail(emailNorm);
-  const count = await db.collection(collections.applications).countDocuments({
-    ...buildCompanyEmailDbFilter(companyNorm, emailNorm, profileIds),
-    ...(options?.ignoreGrace
-      ? {}
-      : {
-          createdAt: {
-            $gte: getDuplicateGraceCutoffDate(options?.graceMonths ?? DEFAULT_IMPORT_GRACE_MONTHS),
-          },
-        }),
-  });
-  return count > 0;
+  const emailFilter = buildEmailMatchFilter(emailNorm, profileIds);
+  const graceFilter = graceCreatedAtFilter(options);
+
+  // Compare normalized company/link in JS so "Meta Inc" and "Meta" (and tracking URLs) match.
+  const recentForEmail = await db
+    .collection(collections.applications)
+    .find(
+      {
+        ...emailFilter,
+        ...graceFilter,
+      },
+      { projection: { "associatedJob.company": 1, "associatedJob.link": 1 } }
+    )
+    .limit(500)
+    .toArray();
+
+  for (const app of recentForEmail) {
+    const job = app.associatedJob as { company?: string; link?: string } | undefined;
+    if (companyNorm && normalizeJobCompany(String(job?.company ?? "")) === companyNorm) {
+      return true;
+    }
+    if (linkNorm) {
+      const appLink = normalizeJobLink(String(job?.link ?? ""));
+      if (appLink && appLink === linkNorm) return true;
+    }
+  }
+
+  return false;
 }
 
 /**
- * True if a job JSON file exists with same company + email.
+ * True if a job JSON file exists with same company + email, or same link + email.
  * Pending job-json always blocks.
  * Processed auto/manually: import/PDF only if within grace window; JobRight collect always blocks.
- * Manually scans entire data/manually tree (legacy job/ + per-profile job/).
  * @param excludeFilePaths — ignore these paths (e.g. the file currently being imported)
  */
 export async function isDuplicateJobInFiles(
@@ -285,7 +347,8 @@ export async function isDuplicateJobInFiles(
 ): Promise<boolean> {
   const companyNorm = normalizeJobCompany(company);
   const emailNorm = normalizeJobEmail(email);
-  if (!companyNorm || !emailNorm) return false;
+  const linkNorm = normalizeJobLink(options?.link ?? "");
+  if (!emailNorm || (!companyNorm && !linkNorm)) return false;
 
   const excludePaths = new Set(
     (excludeFilePaths || []).map((p) => path.resolve(p)).filter(Boolean)
@@ -301,6 +364,7 @@ export async function isDuplicateJobInFiles(
       storageDir,
       companyNorm,
       emailNorm,
+      linkNorm,
       false,
       null,
       excludePaths
@@ -315,6 +379,7 @@ export async function isDuplicateJobInFiles(
       getJobBucketRoot("auto"),
       companyNorm,
       emailNorm,
+      linkNorm,
       true,
       graceCutoff,
       excludePaths
@@ -329,6 +394,7 @@ export async function isDuplicateJobInFiles(
       getBucketBase("manually"),
       companyNorm,
       emailNorm,
+      linkNorm,
       true,
       graceCutoff,
       excludePaths
@@ -344,6 +410,7 @@ export async function findDuplicateJob(params: {
   company: string;
   email?: string;
   profileId?: string;
+  link?: string;
   /** Absolute/relative paths to ignore during file scan (import self-match). */
   excludeFilePaths?: string[];
   /** JobRight: never re-save the same company+email. Import/PDF uses graceMonths. */
@@ -361,13 +428,16 @@ export async function findDuplicateJob(params: {
     email = await resolveProfileEmail(params.profileId);
   }
 
-  if (!company || !email) {
+  const link = typeof params.link === "string" ? params.link.trim() : "";
+
+  if ((!company && !link) || !email) {
     return { duplicate: false, inDb: false, inFiles: false, email };
   }
 
   const checkOpts: DuplicateCheckOptions = {
     ignoreGrace: params.ignoreGrace === true,
     graceMonths: params.graceMonths,
+    link,
   };
   const [inDb, inFiles] = await Promise.all([
     isDuplicateJobInDb(company, email, checkOpts),

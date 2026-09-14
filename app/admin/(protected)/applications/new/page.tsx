@@ -6,6 +6,11 @@ import { useRouter } from "next/navigation";
 import { ResumePreview } from "@/components/ResumePreview";
 import { JsonEditor } from "@/components/JsonEditor";
 import { downloadResumeAsDocx } from "@/lib/docx";
+import { downloadTextFile } from "@/lib/downloadTextFile";
+import {
+  buildJobDescriptionPlainText,
+  jobDescriptionFilename,
+} from "@/lib/jobDescriptionTxt";
 import type { ResumeTemplateData } from "@/types";
 import { normalizeEmail, normalizeLinkedInUrl } from "@/lib/linkedin-url";
 
@@ -268,9 +273,30 @@ export default function NewApplicationPage() {
             </div>
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-zinc-700 dark:text-zinc-300">
-              Job Description (JD)
-            </label>
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                Job Description (JD)
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  const text = buildJobDescriptionPlainText({
+                    company,
+                    title,
+                    link,
+                    aboutCompany,
+                    description: jd,
+                  });
+                  downloadTextFile(
+                    text || "(No job description)",
+                    jobDescriptionFilename(company)
+                  );
+                }}
+                className="rounded border border-zinc-300 px-2 py-1 text-xs font-medium hover:bg-zinc-100 dark:border-zinc-600 dark:hover:bg-zinc-800"
+              >
+                Download JD as TXT
+              </button>
+            </div>
             <textarea
               value={jd}
               onChange={(e) => setJd(e.target.value)}

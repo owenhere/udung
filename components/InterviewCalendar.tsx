@@ -39,6 +39,11 @@ import {
 import { ExternalHref } from "@/components/LinkifiedText";
 import { RichNotesView } from "@/components/RichNotesView";
 import { htmlToPlain } from "@/lib/rich-notes";
+import { downloadTextFile } from "@/lib/downloadTextFile";
+import {
+  buildJobDescriptionPlainText,
+  jobDescriptionFilename,
+} from "@/lib/jobDescriptionTxt";
 import {
   calendarColorText,
   profileCalendarColor,
@@ -237,6 +242,7 @@ function EventHoverCard({
   const [detailsHtml, setDetailsHtml] = useState(
     () => notesCache.get(ev._id) ?? ev.details ?? ""
   );
+  const [jdDownloading, setJdDownloading] = useState(false);
 
   useEffect(() => {
     const cached = notesCache.get(ev._id);
@@ -273,6 +279,34 @@ function EventHoverCard({
       : ev.round
         ? `Round ${ev.round}`
         : null;
+
+  const handleDownloadJdTxt = async () => {
+    if (jdDownloading) return;
+    setJdDownloading(true);
+    try {
+      const res = await fetch(`/api/interviews/${ev._id}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === "string" ? data.error : "Failed to load JD"
+        );
+      }
+      const text = buildJobDescriptionPlainText({
+        company: data.company ?? ev.company,
+        jobTitle: data.jobTitle ?? ev.jobTitle,
+        jobLink: data.jobLink ?? ev.jobLink,
+        jobDescription: data.jobDescription,
+      });
+      downloadTextFile(
+        text || "(No job description)",
+        jobDescriptionFilename(data.company ?? ev.company)
+      );
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "JD download failed");
+    } finally {
+      setJdDownloading(false);
+    }
+  };
 
   useLayoutEffect(() => {
     const el = cardRef.current;
@@ -399,6 +433,18 @@ function EventHoverCard({
           >
             Open details
           </Link>
+          <button
+            type="button"
+            disabled={jdDownloading}
+            className="text-xs font-medium text-zinc-700 underline hover:text-zinc-900 disabled:opacity-50 dark:text-zinc-300 dark:hover:text-zinc-100"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              void handleDownloadJdTxt();
+            }}
+          >
+            {jdDownloading ? "Downloading JD…" : "Download JD as TXT"}
+          </button>
           {onDelete ? (
             <button
               type="button"

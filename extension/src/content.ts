@@ -10,6 +10,7 @@ import {
   isGreenhouseJobUnavailablePage,
   isGreenhouseRemixEmbedForm,
 } from "./bid/platforms/greenhouse/remix";
+import { isGreenhouseEmailVerificationVisible } from "./bid/platforms/greenhouse/verification";
 import { exportLeverCardTemplatesFromDom } from "./bid/platforms/lever";
 import { collectWorkableApiScanFields, collectWorkableFormFieldsAsync } from "./bid/platforms/workable";
 import { prepareBidPage } from "./bid/shared/navigate";
@@ -62,6 +63,7 @@ type ContentMessage =
     }
   | { action: "bidPing" }
   | { action: "checkBidSubmitted"; platform: BidPlatform }
+  | { action: "checkGreenhouseVerificationState" }
   | { action: "checkBidJobPage"; platform?: BidPlatform }
   | { action: "chatgptPing" }
   | { action: "chatgptCancelOperation" }
@@ -2908,6 +2910,17 @@ function registerMessageListener(): void {
       sendResponse({
         ok: true,
         submitted: isBidApplicationSubmitted(msg.platform),
+      });
+      return;
+    }
+
+    if (msg.action === "checkGreenhouseVerificationState") {
+      const verificationVisible = isGreenhouseEmailVerificationVisible();
+      sendResponse({
+        ok: true,
+        verificationVisible,
+        // Never count verification UI as submitted.
+        submitted: verificationVisible ? false : isBidApplicationSubmitted("greenhouse"),
       });
       return;
     }

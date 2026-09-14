@@ -1970,10 +1970,14 @@ async function applySingleJob(
 
   const finish = async (result: { status: string; error?: string }) => {
     // Invalid/expired Greenhouse posting: delete JSON + resume and treat as handled.
+    // Never delete for verification / captcha / normal apply failures.
     if (
       result.status === "failed" &&
       job.platform === "greenhouse" &&
-      isGreenhouseJobUnavailableError(result.error)
+      isGreenhouseJobUnavailableError(result.error) &&
+      !/security code|verification|Gmail|manual|captcha|hCaptcha|reCAPTCHA/i.test(
+        result.error || ""
+      )
     ) {
       status("Greenhouse job invalid/expired — removing JSON + PDF…");
       await removeJobFilesAfterSubmit(job, status);
@@ -1984,8 +1988,13 @@ async function applySingleJob(
       // success path — tab closed in finally
     } else if (result.status === "failed" || result.status === "filled") {
       // Persist failed so Apply-all skips this job (no infinite pending loop).
+      // Do NOT delete JSON/PDF for failed jobs.
       const error = result.error || "Apply did not complete submit";
-      if (/hCaptcha|reCAPTCHA|Human Check|manual review|enter code manually/i.test(error)) {
+      if (
+        /hCaptcha|reCAPTCHA|Human Check|manual review|enter code manually|security code|verification|Gmail|interrupted|NOT deleted/i.test(
+          error
+        )
+      ) {
         keepTabOpen = true;
       }
       await updateBidJobStatusApi(job.runFolder, job.filename, "failed", error).catch(() => {});
@@ -2581,17 +2590,51 @@ async function applySingleJob(
       }
     } catch (err) {
       if (options.autoSubmit && isConnectionError(err) && tab.id) {
-        if (
-          job.platform === "greenhouse" &&
-          (await waitForGreenhouseConfirmationInTab(tab.id, 12000))
-        ) {
+        // Content script often disconnects when Greenhouse shows the security-code UI.
+        // Only treat as success when the tab is on a real /confirmation URL.
+        const url = await readTabUrl(tab.id);
+        if (job.platform === "greenhouse" && url && isGreenhouseSubmitConfirmationUrl(url)) {
           status("Submit succeeded — confirmation page loaded.");
           await removeJobFilesAfterSubmit(job, status);
           return finish({ status: "submitted" });
         }
-        status("Submit likely succeeded (page navigated) — marking submitted...");
-        await removeJobFilesAfterSubmit(job, status);
-        return finish({ status: "submitted" });
+        if (
+          job.platform !== "greenhouse" &&
+          (await waitForBidSubmitConfirmationInTab(
+            tab.id,
+            job.platform,
+            bidSubmitConfirmationTimeoutMs(job.platform)
+          ))
+        ) {
+          status("Submit succeeded — confirmation detected.");
+          await removeJobFilesAfterSubmit(job, status);
+          return finish({ status: "submitted" });
+        }
+
+        // Re-inject and check whether the security-code form is on screen.
+        let verificationVisible = false;
+        if (job.platform === "greenhouse") {
+          try {
+            await ensureContentScript(tab.id);
+            const verifyState = await sendTabMessage<{
+              verificationVisible?: boolean;
+              submitted?: boolean;
+            }>(tab.id, { action: "checkGreenhouseVerificationState" }).catch(() => null);
+            verificationVisible = verifyState?.verificationVisible === true;
+            if (verifyState?.submitted) {
+              await removeJobFilesAfterSubmit(job, status);
+              return finish({ status: "submitted" });
+            }
+          } catch {
+            // ignore reinject failures
+          }
+        }
+
+        keepTabOpen = true;
+        const errMsg = verificationVisible
+          ? "Greenhouse security code required — tab left open. Enter the code manually (job NOT deleted)."
+          : "Apply interrupted (page remounted) — tab left open for review (job NOT deleted).";
+        return finish({ status: "failed", error: errMsg });
       }
       const errMsg = err instanceof Error ? err.message : "Fill failed";
       return finish({ status: "failed", error: errMsg });
@@ -2656,7 +2699,8 @@ async function applySingleJob(
     if (fillRes.verificationRequired && !fillRes.submitted) {
       const err =
         fillRes.error ||
-        "Greenhouse email verification required — check Gmail config or enter code manually.";
+        "Greenhouse security code required — check Gmail connection or enter the code manually (tab left open).";
+      keepTabOpen = true;
       return finish({ status: "failed", error: err });
     }
 
@@ -2667,6 +2711,7 @@ async function applySingleJob(
     }
 
     if (options.autoSubmit && tab.id && !fillRes.submitted) {
+      // Only delete after a real confirmation URL/DOM — never on timeout alone.
       if (
         await waitForBidSubmitConfirmationInTab(
           tab.id,
@@ -2674,16 +2719,25 @@ async function applySingleJob(
           bidSubmitConfirmationTimeoutMs(job.platform)
         )
       ) {
-        status("Submit succeeded — confirmation detected.");
-        await removeJobFilesAfterSubmit(job, status);
-        return finish({ status: "submitted" });
+        const url = await readTabUrl(tab.id);
+        const confirmedUrl =
+          job.platform !== "greenhouse" ||
+          (url != null && isGreenhouseSubmitConfirmationUrl(url));
+        if (confirmedUrl) {
+          status("Submit succeeded — confirmation detected.");
+          await removeJobFilesAfterSubmit(job, status);
+          return finish({ status: "submitted" });
+        }
       }
     }
 
     const submitNote =
       options.autoSubmit && fillRes.submitClicked
-        ? "Auto-submit clicked but confirmation not detected — review the form."
-        : "Form filled but not submitted — needs manual review.";
+        ? "Auto-submit clicked but confirmation not detected — needs manual review (job NOT deleted)."
+        : "Form filled but not submitted — needs manual review (job NOT deleted).";
+    keepTabOpen =
+      keepTabOpen ||
+      !!(options.autoSubmit && fillRes.submitClicked && job.platform === "greenhouse");
     return finish({ status: "failed", error: submitNote });
   } finally {
     // Close apply tabs after each job so expired Greenhouse pages cannot pile up.

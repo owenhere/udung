@@ -3,18 +3,19 @@ import type { GreenhouseVerificationCodeFetch } from "../../shared/verification-
 
 /** Greenhouse email verification timing — keep polls short; Gmail fetch is the slow part. */
 const GH_VERIFY = {
-  fetchDeadlineMs: 45_000,
-  pollIntervalMs: 1_500,
+  /** Greenhouse codes often land 30–90s after submit; give Gmail time. */
+  fetchDeadlineMs: 90_000,
+  pollIntervalMs: 2_000,
   /** Brief pause so a second code email can arrive before we fill. */
-  replacementSettleMs: 1_200,
-  replacementRechecks: 1,
-  formVisibleTimeoutMs: 8_000,
+  replacementSettleMs: 1_500,
+  replacementRechecks: 2,
+  formVisibleTimeoutMs: 12_000,
   formVisiblePollMs: 250,
-  submitEnabledTimeoutMs: 5_000,
+  submitEnabledTimeoutMs: 8_000,
   submitEnabledPollMs: 150,
-  afterFillMs: 200,
-  afterSubmitMs: 600,
-  resubmitRetryMs: 800,
+  afterFillMs: 250,
+  afterSubmitMs: 800,
+  resubmitRetryMs: 1_000,
 } as const;
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -55,9 +56,17 @@ function setSingleCharInput(input: HTMLInputElement, char: string): void {
 }
 
 export function isGreenhouseEmailVerificationVisible(): boolean {
-  return !!document.querySelector(
-    "#email-verification, .email-verification #security-input-0, #security-input-0"
+  if (
+    document.querySelector(
+      "#email-verification, .email-verification, #security-input-0"
+    )
+  ) {
+    return true;
+  }
+  const single = document.querySelector<HTMLInputElement>(
+    'input[autocomplete="one-time-code"], input[aria-label*="security code" i]'
   );
+  return !!(single && single.offsetParent !== null);
 }
 
 export function greenhouseVerificationTargetEmail(): string | null {
@@ -68,9 +77,15 @@ export function greenhouseVerificationTargetEmail(): string | null {
 }
 
 export function getGreenhouseSecurityInputs(): HTMLInputElement[] {
-  return Array.from({ length: 8 }, (_, index) =>
+  const boxed = Array.from({ length: 8 }, (_, index) =>
     document.querySelector<HTMLInputElement>(`#security-input-${index}`)
   ).filter((input): input is HTMLInputElement => input instanceof HTMLInputElement);
+  if (boxed.length > 0) return boxed;
+
+  const single = document.querySelector<HTMLInputElement>(
+    '#email-verification input[type="text"], .email-verification input[type="text"], input[autocomplete="one-time-code"], input[name*="security" i], input[id*="security" i], input[aria-label*="security code" i]'
+  );
+  return single ? [single] : [];
 }
 
 export async function fillGreenhouseSecurityCode(code: string): Promise<boolean> {
@@ -81,6 +96,35 @@ export async function fillGreenhouseSecurityCode(code: string): Promise<boolean>
   fieldset?.scrollIntoView({ block: "center", behavior: "instant" });
 
   const inputs = getGreenhouseSecurityInputs();
+  if (inputs.length === 0) return false;
+
+  // Single input: paste full 8-char code.
+  if (inputs.length === 1) {
+    const input = inputs[0]!;
+    setSingleCharInput(input, "");
+    await sleep(40);
+    input.focus();
+    const tracker = (input as unknown as { _valueTracker?: { setValue: (v: string) => void } })
+      ._valueTracker;
+    if (tracker) tracker.setValue(input.value);
+    const nativeSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      "value"
+    )?.set;
+    if (nativeSetter) nativeSetter.call(input, normalized);
+    else input.value = normalized;
+    input.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertFromPaste",
+        data: normalized,
+      })
+    );
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    return input.value === normalized;
+  }
+
   if (inputs.length !== 8) return false;
 
   for (const input of inputs) {
@@ -195,12 +239,16 @@ export async function resolveGreenhouseEmailVerification(params: {
       : "";
     return {
       resolved: false,
-      error: `Greenhouse verification code not found in Gmail${companyHint} (check server Gmail OAuth config)`,
+      error: `Greenhouse security code not found in Gmail${companyHint} within 90s — tab left open so you can enter the code manually.`,
     };
   }
 
   if (!(await fillGreenhouseSecurityCode(code))) {
-    return { resolved: false, error: "Could not fill Greenhouse security code inputs" };
+    return {
+      resolved: false,
+      error:
+        "Could not fill Greenhouse security code inputs — tab left open so you can enter the code manually.",
+    };
   }
 
   await waitForGreenhouseSubmitEnabled();
