@@ -113,6 +113,7 @@ type ContentResponse =
       captchaRequired?: boolean;
       submitClicked?: boolean;
       verificationRequired?: boolean;
+      verificationVisible?: boolean;
       error?: string;
       steps?: number;
       formReady?: boolean;
