@@ -30,6 +30,28 @@ export const DUMMY_RESUME: ResumeTemplateData = {
   ],
   "experience": [
     {
+      "title": "Staff AI/ML Engineer",
+      "company": "Meta",
+      "location": "Remote",
+      "startDate": "02/2025",
+      "endDate": "Present",
+      "descriptionLines": [
+        "Led platform work for production ML systems serving high-traffic products.",
+        "Owned model evaluation, rollout gates, and reliability standards across teams."
+      ]
+    },
+    {
+      "title": "Senior AI/ML Engineer",
+      "company": "Meta",
+      "location": "Remote",
+      "startDate": "05/2022",
+      "endDate": "02/2025",
+      "descriptionLines": [
+        "Built training and inference pipelines for ranking and recommendation models.",
+        "Improved feature freshness and reduced training-to-serving skew."
+      ]
+    },
+    {
       "title": "Senior Data Engineer",
       "company": "Informulate",
       "location": "Orlando, FL (Remote)",

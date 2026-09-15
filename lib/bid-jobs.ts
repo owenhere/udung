@@ -34,7 +34,6 @@ export type BidPlatform =
   | "generic";
 
 export const AUTO_BID_PLATFORMS: BidPlatform[] = [
-  "lever",
   "greenhouse",
   "ashby",
   "rippling",
