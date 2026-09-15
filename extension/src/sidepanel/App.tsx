@@ -52,7 +52,31 @@ interface AutoNextResponse {
 interface AutoUpdateResponse {
   success: boolean;
   error?: string;
+  file?: string;
+  filename?: string;
 }
+
+const SELECTABLE_AUTO_BID_PLATFORMS = [
+  "lever",
+  "greenhouse",
+  "ashby",
+  "rippling",
+  "workable",
+  "jobdiva",
+  "applytojob",
+  "gem",
+] as const;
+
+/** Default checked platforms (lever unchecked → manually unless you enable it). */
+const DEFAULT_AUTO_BID_PLATFORMS = [
+  "greenhouse",
+  "ashby",
+  "rippling",
+  "workable",
+  "jobdiva",
+  "applytojob",
+  "gem",
+] as const;
 
 /** Parse UI delay ms; allows 0 (unlike `n || fallback`). */
 function parseDelayMs(value: string, fallback: number): number {
@@ -171,6 +195,12 @@ export default function App() {
   const [bidResults, setBidResults] = useState<
     Array<{ filename: string; company: string; status: string; error?: string; pdfLog?: string }>
   >([]);
+
+  /** PDF/JSON folder routing after resume generate/update */
+  const [routeJobsToAuto, setRouteJobsToAuto] = useState(true);
+  const [autoBidPlatforms, setAutoBidPlatforms] = useState<string[]>([
+    ...DEFAULT_AUTO_BID_PLATFORMS,
+  ]);
 
   const clearForm = useCallback(() => {
     setCompany("");
@@ -324,6 +354,8 @@ export default function App() {
         "qaWorkerDelayBeforePollMs",
         "qaWorkerDelayAfterDoneMs",
         "bidRunFolder",
+        "routeJobsToAuto",
+        "autoBidPlatforms",
       ],
       async (data) => {
         if (typeof data.autoInitialPrompt === "string") setAutoInitialPrompt(data.autoInitialPrompt);
@@ -344,6 +376,13 @@ export default function App() {
         if (typeof data.qaWorkerDelayAfterDoneMs === "string") setQaWorkerDelayAfterDoneMs(data.qaWorkerDelayAfterDoneMs);
         if (typeof data.bidRunFolder === "string" && data.bidRunFolder.trim()) {
           setBidRunFolder(data.bidRunFolder.trim());
+        }
+        if (typeof data.routeJobsToAuto === "boolean") {
+          setRouteJobsToAuto(data.routeJobsToAuto);
+        }
+        if (Array.isArray(data.autoBidPlatforms)) {
+          const platforms = data.autoBidPlatforms.map(String).filter(Boolean);
+          if (platforms.length) setAutoBidPlatforms(platforms);
         }
         const role = await getExtensionRole();
         setExtensionRoleState(role);
@@ -393,6 +432,8 @@ export default function App() {
       autoUpdateBatchSize,
       autoUpdateDelayBeforePollMs,
       autoUpdateDelayAfterDoneMs,
+      routeJobsToAuto,
+      autoBidPlatforms,
     });
   }, [
     autoInitialPrompt,
@@ -407,6 +448,8 @@ export default function App() {
     autoUpdateBatchSize,
     autoUpdateDelayBeforePollMs,
     autoUpdateDelayAfterDoneMs,
+    routeJobsToAuto,
+    autoBidPlatforms,
   ]);
 
   useEffect(() => {
@@ -855,6 +898,34 @@ export default function App() {
     []
   );
 
+  const importJobJsonToPdf = useCallback(
+    async (opts: { filePath?: string | null; filename?: string | null }) => {
+      const filePath = opts.filePath?.trim() || "";
+      const filename = opts.filename?.trim() || "";
+      if (!filePath && !filename) return;
+      const importRes = await fetchWithAuth("/api/extension/job-json/import-one", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(filePath ? { filePath } : { filename }),
+          routeToAuto: routeJobsToAuto,
+          autoPlatforms: autoBidPlatforms,
+        }),
+      });
+      const importBody = (await importRes.json()) as {
+        success?: boolean;
+        error?: string;
+        reason?: string;
+        bucket?: string;
+      };
+      if (!importRes.ok || importBody.success === false) {
+        throw new Error(importBody.error || importBody.reason || "Import PDF failed");
+      }
+      return importBody.bucket;
+    },
+    [routeJobsToAuto, autoBidPlatforms]
+  );
+
   const runAutomation = useCallback(async () => {
     autoRunningRef.current = true;
     setAutoRunning(true);
@@ -974,9 +1045,14 @@ export default function App() {
             throw new Error(updateData.error || "Failed to update processed JSON.");
           }
 
+          setAutoStatus("Importing PDF / moving to auto or manually…");
+          const bucket = await importJobJsonToPdf({
+            filePath: updateData.file || nextData.file,
+            filename: updateData.filename || nextData.filename,
+          });
           processedInCurrentChat += 1;
           setAutoProcessed((value) => value + 1);
-          setAutoStatus("Processed one JSON");
+          setAutoStatus(`Processed one JSON → ${bucket || "folder"}`);
           await waitBetweenJobs("job saved");
         } catch (itemErr) {
           const itemErrorMessage = itemErr instanceof Error ? itemErr.message : "Failed to process item.";
@@ -1011,6 +1087,7 @@ export default function App() {
     autoUpdatePath,
     buildNextPathWithExclusions,
     getChatGptTab,
+    importJobJsonToPdf,
     markJobJsonFailed,
     openChatGptTab,
     sendMessageToTab,
@@ -1145,9 +1222,14 @@ export default function App() {
             throw new Error(updateData.error || "Failed to apply updates.");
           }
 
+          setAutoUpdateStatus("Importing PDF / moving to auto or manually…");
+          const bucket = await importJobJsonToPdf({
+            filePath: updateData.file || nextData.file,
+            filename: updateData.filename || nextData.filename,
+          });
           processedInCurrentChat += 1;
           setAutoUpdateProcessed((value) => value + 1);
-          setAutoUpdateStatus("Processed one JSON");
+          setAutoUpdateStatus(`Processed one JSON → ${bucket || "folder"}`);
           await waitBetweenJobs("job updated");
         } catch (itemErr) {
           const itemErrorMessage = itemErr instanceof Error ? itemErr.message : "Failed to process item.";
@@ -1182,6 +1264,7 @@ export default function App() {
     autoUpdateApplyPath,
     buildNextPathWithExclusions,
     getChatGptTab,
+    importJobJsonToPdf,
     markJobJsonFailed,
     openChatGptTab,
     sendMessageToTab,
@@ -2127,6 +2210,54 @@ export default function App() {
             ))}
           </ul>
         )}
+      </details>
+      <details style={{ marginTop: "8px", borderTop: "1px solid #e4e4e7", paddingTop: "8px" }}>
+        <summary style={{ margin: "0 0 6px", fontSize: "12px", fontWeight: 600, cursor: "pointer", color: "#18181b" }}>
+          PDF folder routing (Auto vs Manually)
+        </summary>
+        <label style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "6px", fontSize: "12px", color: "#18181b", fontWeight: 600 }}>
+          <input
+            type="checkbox"
+            checked={routeJobsToAuto}
+            onChange={(e) => setRouteJobsToAuto(e.target.checked)}
+          />
+          Move matching platforms to Auto folder
+        </label>
+        <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#3f3f46", lineHeight: 1.45 }}>
+          Off = all jobs → <code style={{ color: "#18181b" }}>data/manually/</code>. On = checked platforms →{" "}
+          <code style={{ color: "#18181b" }}>data/auto/</code>; unchecked → manually.
+        </p>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1fr 1fr",
+            gap: "4px 8px",
+            fontSize: "12px",
+            color: "#18181b",
+            fontWeight: 500,
+            opacity: routeJobsToAuto ? 1 : 0.7,
+            marginBottom: "8px",
+          }}
+        >
+          {SELECTABLE_AUTO_BID_PLATFORMS.map((platform) => (
+            <label key={platform} style={{ display: "flex", alignItems: "center", gap: "4px", color: "#18181b" }}>
+              <input
+                type="checkbox"
+                disabled={!routeJobsToAuto}
+                checked={autoBidPlatforms.includes(platform)}
+                onChange={(e) => {
+                  setAutoBidPlatforms((prev) => {
+                    if (e.target.checked) {
+                      return prev.includes(platform) ? prev : [...prev, platform];
+                    }
+                    return prev.filter((p) => p !== platform);
+                  });
+                }}
+              />
+              {platform}
+            </label>
+          ))}
+        </div>
       </details>
       <details style={{ marginTop: "8px", borderTop: "1px solid #e4e4e7", paddingTop: "8px" }}>
         <summary style={{ margin: "0 0 6px", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}>

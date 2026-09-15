@@ -9,6 +9,7 @@ import { normalizeProfileExperienceFields } from "@/lib/extension-job-json";
 import { normalizeEmail, normalizeLinkedInUrl } from "@/lib/linkedin-url";
 import {
   classifyJobBucket,
+  detectBidPlatform,
   getBucketLinksPath,
   getJobBucketRoot,
   getManualProfileJobRoot,
@@ -16,6 +17,7 @@ import {
   getManualProfilePdfRoot,
   getPdfBucketRoot,
   profileFolderSlug,
+  type BidPlatform,
   type JobBucket,
 } from "@/lib/bid-jobs";
 import { findDuplicateJob } from "@/lib/job-duplicate";
@@ -32,6 +34,7 @@ export type ImportOneResult =
       ok: true;
       company: string;
       bucket: JobBucket;
+      platform: BidPlatform;
       appId: string;
       pdfPath: string;
       destJsonPath: string;
@@ -274,7 +277,13 @@ async function writeAutoLinkSorted(
 
 export async function importOneJobJson(
   filePath: string,
-  options?: { useQueueFolder?: boolean }
+  options?: {
+    useQueueFolder?: boolean;
+    /** Force auto or manually (Lever still cannot be forced to auto). */
+    forceBucket?: JobBucket | null;
+    /** Which platforms go to auto when forceBucket is unset. */
+    autoPlatforms?: string[] | null;
+  }
 ): Promise<ImportOneResult> {
   const useQueue = options?.useQueueFolder !== false;
   const absPath = path.resolve(filePath);
@@ -377,7 +386,19 @@ export async function importOneJobJson(
       ? timestampFromFile
       : now.getTime().toString();
   const jobLink = typeof job.link === "string" ? job.link.trim() : "";
-  const bucket = classifyJobBucket(jobLink);
+  const jobJd =
+    typeof job.jd === "string"
+      ? job.jd
+      : typeof job.description === "string"
+        ? job.description
+        : "";
+  // Resume update → PDF/JSON: folder from extension autoPlatforms / routeToAuto.
+  const bucket = classifyJobBucket(jobLink, {
+    jd: jobJd,
+    forceBucket: options?.forceBucket ?? null,
+    autoPlatforms: options?.autoPlatforms ?? null,
+  });
+  const platform = detectBidPlatform(jobLink);
   const folderName = useQueue ? AUTO_QUEUE_FOLDER : `${now.toISOString().slice(0, 16).replace(/[:T]/g, "-")}`;
 
   let pdfRunDir: string;
@@ -389,6 +410,7 @@ export async function importOneJobJson(
     processedJobDir = path.join(getJobBucketRoot("auto"), folderName);
     linksPath = getBucketLinksPath("auto");
   } else {
+    // manually — including all Lever jobs
     pdfRunDir = path.join(getManualProfilePdfRoot(profileSlug), folderName);
     processedJobDir = path.join(getManualProfileJobRoot(profileSlug), folderName);
     linksPath = getManualProfileListPath(profileSlug);
@@ -437,6 +459,7 @@ export async function importOneJobJson(
     ok: true,
     company,
     bucket,
+    platform,
     appId: result.insertedId.toString(),
     pdfPath,
     destJsonPath,

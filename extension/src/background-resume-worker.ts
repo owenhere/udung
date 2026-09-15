@@ -23,6 +23,10 @@ type ResumeOptions = {
   newChatEvery: number;
   delayMsBeforePoll: number;
   delayMsBetweenJobs: number;
+  /** When false, all PDF/JSON imports go to manually. */
+  routeToAuto?: boolean;
+  /** Platforms allowed in data/auto when routeToAuto is true. */
+  autoPlatforms?: string[];
 };
 
 let resumeRunning = false;
@@ -340,7 +344,11 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
             fetchWithAuth("/api/extension/job-json/import-one", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(filePath ? { filePath } : { filename }),
+              body: JSON.stringify({
+                ...(filePath ? { filePath } : { filename }),
+                routeToAuto: options.routeToAuto !== false,
+                autoPlatforms: options.autoPlatforms,
+              }),
             })
           );
           throwIfStopped();

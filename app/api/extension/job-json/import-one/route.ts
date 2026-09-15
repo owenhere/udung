@@ -3,6 +3,17 @@ import path from "path";
 import { authorizeExtensionOrRunner } from "@/lib/extension-auth";
 import { importOneJobJson } from "@/lib/import-one-job-json";
 import { getExtensionStorageDir } from "@/lib/extension-job-json";
+import type { JobBucket } from "@/lib/bid-jobs";
+
+function parseForceBucket(raw: unknown): JobBucket | null {
+  if (raw === "auto" || raw === "manually") return raw;
+  return null;
+}
+
+function parseAutoPlatforms(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw.map((x) => String(x)).filter(Boolean);
+}
 
 /** Import one job-json file → application + PDF; move out of pending queue. */
 export async function POST(request: Request) {
@@ -12,7 +23,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
 
-    const body = (await request.json()) as { filePath?: string; filename?: string };
+    const body = (await request.json()) as {
+      filePath?: string;
+      filename?: string;
+      forceBucket?: string;
+      /** false = never send to auto (all manually). */
+      routeToAuto?: boolean;
+      autoPlatforms?: string[];
+    };
     let filePath = typeof body.filePath === "string" ? body.filePath.trim() : "";
     if (!filePath && typeof body.filename === "string") {
       filePath = path.join(getExtensionStorageDir(), body.filename.trim());
@@ -34,7 +52,17 @@ export async function POST(request: Request) {
       );
     }
 
-    const result = await importOneJobJson(resolved, { useQueueFolder: true });
+    const forceBucket =
+      body.routeToAuto === false
+        ? ("manually" as const)
+        : parseForceBucket(body.forceBucket);
+    const autoPlatforms = parseAutoPlatforms(body.autoPlatforms);
+
+    const result = await importOneJobJson(resolved, {
+      useQueueFolder: true,
+      forceBucket,
+      autoPlatforms,
+    });
     if (!result.ok) {
       return NextResponse.json(
         { success: false, skipped: true, reason: result.reason, company: result.company },

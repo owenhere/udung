@@ -375,6 +375,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       newChatEvery: Math.max(1, Number(msg.newChatEvery) || 10),
       delayMsBeforePoll: Math.max(0, Number(msg.delayMsBeforePoll) || 2000),
       delayMsBetweenJobs: Math.max(0, Number(msg.delayMsBetweenJobs) || 1200),
+      routeToAuto: msg.routeToAuto !== false,
+      autoPlatforms: Array.isArray(msg.autoPlatforms)
+        ? msg.autoPlatforms.map((p: unknown) => String(p)).filter(Boolean)
+        : undefined,
     }).catch(() => {});
     sendResponse({ ok: true, started: true });
     return false;

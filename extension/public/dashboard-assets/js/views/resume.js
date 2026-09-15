@@ -45,6 +45,27 @@ export function mount(root) {
           <input type="number" id="delayBetweenJobs" min="0" step="100" value="1200" style="width:100%" />
         </div>
 
+        <div class="field-block routing-box" style="padding:10px;border:1px solid #d4d4d8;border-radius:8px;background:#f4f4f5;color:#18181b">
+          <label class="field routing-label" style="display:flex;align-items:center;gap:8px;cursor:pointer;color:#18181b;font-weight:600">
+            <input type="checkbox" id="routeToAuto" checked />
+            Move matching platforms to <strong style="color:#09090b">Auto</strong> folder
+          </label>
+          <p class="hint routing-hint" style="margin-top:6px;color:#3f3f46">
+            Off = all jobs go to <code style="color:#18181b">data/manually/{profile}/</code>.
+            On = checked platforms go to <code style="color:#18181b">data/auto/</code>; unchecked → manually.
+          </p>
+          <div id="autoPlatformChecks" style="margin-top:8px;display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;font-size:13px;color:#18181b;font-weight:500">
+            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="lever" /> lever</label>
+            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="greenhouse" checked /> greenhouse</label>
+            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="ashby" checked /> ashby</label>
+            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="rippling" checked /> rippling</label>
+            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="workable" checked /> workable</label>
+            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="jobdiva" checked /> jobdiva</label>
+            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="applytojob" checked /> applytojob</label>
+            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="gem" checked /> gem</label>
+          </div>
+        </div>
+
         <div class="field-block">
           <label class="field" for="promptSelect">Admin prompt</label>
           <div class="bar" style="margin-top:6px">
@@ -301,6 +322,80 @@ export function mount(root) {
     loadPrompts().catch((e) => showFlash("err", e.message));
   });
 
+  const DEFAULT_AUTO_PLATFORMS = [
+    "greenhouse",
+    "ashby",
+    "rippling",
+    "workable",
+    "jobdiva",
+    "applytojob",
+    "gem",
+  ];
+
+  function readRoutingSettings() {
+    const routeToAuto = root.querySelector("#routeToAuto")?.checked !== false;
+    const autoPlatforms = [];
+    root.querySelectorAll("#autoPlatformChecks input[data-platform]").forEach((el) => {
+      if (el.checked) autoPlatforms.push(el.getAttribute("data-platform"));
+    });
+    return {
+      routeToAuto,
+      autoPlatforms: autoPlatforms.length ? autoPlatforms : [...DEFAULT_AUTO_PLATFORMS],
+    };
+  }
+
+  function applyRoutingSettings(data) {
+    const routeEl = root.querySelector("#routeToAuto");
+    if (routeEl && typeof data.routeJobsToAuto === "boolean") {
+      routeEl.checked = data.routeJobsToAuto;
+    }
+    const selected = Array.isArray(data.autoBidPlatforms)
+      ? data.autoBidPlatforms.map(String)
+      : DEFAULT_AUTO_PLATFORMS;
+    const set = new Set(selected);
+    root.querySelectorAll("#autoPlatformChecks input[data-platform]").forEach((el) => {
+      const p = el.getAttribute("data-platform");
+      el.checked = set.has(p);
+    });
+    syncPlatformChecksEnabled();
+  }
+
+  function syncPlatformChecksEnabled() {
+    const on = root.querySelector("#routeToAuto")?.checked !== false;
+    const box = root.querySelector("#autoPlatformChecks");
+    if (box) {
+      box.style.opacity = on ? "1" : "0.7";
+      box.style.color = "#18181b";
+    }
+    box?.querySelectorAll("input").forEach((el) => {
+      el.disabled = !on;
+    });
+    box?.querySelectorAll("label").forEach((el) => {
+      el.style.color = "#18181b";
+    });
+  }
+
+  function persistRoutingSettings() {
+    const { routeToAuto, autoPlatforms } = readRoutingSettings();
+    chrome.storage.local.set({
+      routeJobsToAuto: routeToAuto,
+      autoBidPlatforms: autoPlatforms,
+    });
+  }
+
+  chrome.storage.local.get(["routeJobsToAuto", "autoBidPlatforms"], (data) => {
+    if (!alive) return;
+    applyRoutingSettings(data || {});
+  });
+
+  root.querySelector("#routeToAuto")?.addEventListener("change", () => {
+    syncPlatformChecksEnabled();
+    persistRoutingSettings();
+  });
+  root.querySelectorAll("#autoPlatformChecks input[data-platform]").forEach((el) => {
+    el.addEventListener("change", persistRoutingSettings);
+  });
+
   root.querySelector("#btnResumeStart").addEventListener("click", async () => {
     try {
       showFlash();
@@ -314,14 +409,23 @@ export function mount(root) {
         showFlash("err", "Select an admin prompt first.");
         return;
       }
+      persistRoutingSettings();
+      const routing = readRoutingSettings();
       await bg("startResumeWorker", {
         mode,
         initialPrompt,
         newChatEvery: Number(root.querySelector("#newChatEvery").value) || 10,
         delayMsBeforePoll: Number(root.querySelector("#delayBeforePoll").value) || 2000,
         delayMsBetweenJobs: Number(root.querySelector("#delayBetweenJobs").value) || 1200,
+        routeToAuto: routing.routeToAuto,
+        autoPlatforms: routing.autoPlatforms,
       });
-      showFlash("ok", "Resume worker started.");
+      showFlash(
+        "ok",
+        routing.routeToAuto
+          ? `Resume worker started (Auto: ${routing.autoPlatforms.join(", ")}).`
+          : "Resume worker started (all → Manually)."
+      );
       resumePoll.refresh();
     } catch (e) {
       showFlash("err", e.message);

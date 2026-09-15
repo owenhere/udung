@@ -33,7 +33,34 @@ export type BidPlatform =
   | "paylocity"
   | "generic";
 
-export const AUTO_BID_PLATFORMS: BidPlatform[] = [
+/** Default platforms routed to data/auto on import/PDF convert. Others → manually. */
+export const DEFAULT_AUTO_BID_PLATFORMS: BidPlatform[] = [
+  "greenhouse",
+  "ashby",
+  "rippling",
+  "workable",
+  "jobdiva",
+  "applytojob",
+  "gem",
+];
+
+/** @deprecated Use DEFAULT_AUTO_BID_PLATFORMS; kept as mutable alias for callers. */
+export const AUTO_BID_PLATFORMS: BidPlatform[] = [...DEFAULT_AUTO_BID_PLATFORMS];
+
+/** Not shown in UI — always routed to manually (unknown / unsupported ATS). */
+export const MANUAL_ONLY_PLATFORMS: BidPlatform[] = [
+  "workday",
+  "pinpoint",
+  "hirebridge",
+  "adp",
+  "paycom",
+  "paylocity",
+  "generic",
+];
+
+/** Platforms users can toggle for Auto vs Manually folder routing in the extension. */
+export const SELECTABLE_AUTO_BID_PLATFORMS: BidPlatform[] = [
+  "lever",
   "greenhouse",
   "ashby",
   "rippling",
@@ -150,7 +177,8 @@ function getPdfRoot(): string {
 
 export function detectBidPlatform(url: string): BidPlatform {
   const u = (url || "").toLowerCase();
-  if (/jobs\.lever\.co/.test(u)) return "lever";
+  // Lever hosts: jobs.lever.co, jobs.eu.lever.co, company.lever.co, etc.
+  if (/\.lever\.co\b/.test(u) || /:\/\/lever\.co\b/.test(u)) return "lever";
   if (/greenhouse\.io/.test(u) || /grnh\.se/.test(u)) return "greenhouse";
   if (/ashbyhq\.com/.test(u)) return "ashby";
   if (/myworkdayjobs\.com/.test(u)) return "workday";
@@ -167,18 +195,84 @@ export function detectBidPlatform(url: string): BidPlatform {
   return "generic";
 }
 
-export function isAutoBidPlatform(platform: BidPlatform): boolean {
-  return AUTO_BID_PLATFORMS.includes(platform);
+export function isAutoBidPlatform(
+  platform: BidPlatform,
+  autoPlatforms: readonly BidPlatform[] = DEFAULT_AUTO_BID_PLATFORMS
+): boolean {
+  if (MANUAL_ONLY_PLATFORMS.includes(platform)) return false;
+  return autoPlatforms.includes(platform);
 }
 
 function isLinkedInJobLink(url: string): boolean {
   return /linkedin\.com/i.test((url || "").trim());
 }
 
-export function classifyJobBucket(link: string): JobBucket {
+const ATS_URL_IN_TEXT = /https?:\/\/[^\s"'<>)\]]+/gi;
+
+/** Pull known ATS apply URLs out of free text (JD / description). */
+export function extractAtsUrlsFromText(text: string): string[] {
+  if (!text?.trim()) return [];
+  const found: string[] = [];
+  for (const match of text.matchAll(ATS_URL_IN_TEXT)) {
+    const url = (match[0] || "").replace(/[.,;:]+$/, "");
+    const platform = detectBidPlatform(url);
+    if (platform !== "generic") found.push(url);
+  }
+  return found;
+}
+
+function normalizeAutoPlatforms(
+  platforms?: readonly string[] | null
+): BidPlatform[] {
+  if (!platforms?.length) return [...DEFAULT_AUTO_BID_PLATFORMS];
+  const allowed = new Set<string>(SELECTABLE_AUTO_BID_PLATFORMS);
+  const out: BidPlatform[] = [];
+  for (const raw of platforms) {
+    const p = String(raw || "").trim().toLowerCase() as BidPlatform;
+    if (!allowed.has(p)) continue;
+    if (!out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
+export type ClassifyJobBucketOptions = {
+  jd?: string;
+  /** Override which platforms go to auto (from extension UI). */
+  autoPlatforms?: readonly string[] | null;
+  /** Force destination regardless of platform. */
+  forceBucket?: JobBucket | null;
+};
+
+/**
+ * Decide auto vs manually for resume import / PDF build.
+ * Uses extension UI selection (autoPlatforms) or forceBucket override.
+ */
+export function classifyJobBucket(
+  link: string,
+  opts?: ClassifyJobBucketOptions
+): JobBucket {
+  if (opts?.forceBucket === "manually") return "manually";
+  if (opts?.forceBucket === "auto") {
+    const trimmed = (link || "").trim();
+    const p = detectBidPlatform(trimmed);
+    if (MANUAL_ONLY_PLATFORMS.includes(p)) return "manually";
+    return "auto";
+  }
+
+  const autoPlatforms = normalizeAutoPlatforms(opts?.autoPlatforms);
   const trimmed = (link || "").trim();
-  if (!trimmed || isLinkedInJobLink(trimmed)) return "manually";
-  return isAutoBidPlatform(detectBidPlatform(trimmed)) ? "auto" : "manually";
+
+  if (trimmed && !isLinkedInJobLink(trimmed)) {
+    const fromLink = detectBidPlatform(trimmed);
+    return isAutoBidPlatform(fromLink, autoPlatforms) ? "auto" : "manually";
+  }
+
+  for (const u of extractAtsUrlsFromText(opts?.jd || "")) {
+    const p = detectBidPlatform(u);
+    if (isAutoBidPlatform(p, autoPlatforms)) return "auto";
+  }
+
+  return "manually";
 }
 
 export async function listRunFolders(): Promise<string[]> {
@@ -423,6 +517,11 @@ export async function loadBidJobs(options?: {
     }
 
     const company = typeof job.company === "string" ? job.company.trim() : "";
+    const platform = detectBidPlatform(link);
+    // Skip Lever / manual-only platforms even if a stale file sits under data/auto.
+    if (!isAutoBidPlatform(platform)) {
+      continue;
+    }
     const pdfFilename = await findPdfFilenameForJob(runFolder, filename, company);
     const hasPdf = pdfFilename !== null;
 
@@ -443,7 +542,7 @@ export async function loadBidJobs(options?: {
       summary: typeof (job.profile as Record<string, unknown> | undefined)?.summary === "string"
         ? String((job.profile as Record<string, unknown>).summary)
         : "",
-      platform: detectBidPlatform(link),
+      platform,
       pdfFilename: hasPdf ? pdfFilename : null,
       bidStatus,
       bidError: typeof job._bidError === "string" ? job._bidError : undefined,

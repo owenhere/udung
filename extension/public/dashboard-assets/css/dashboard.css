@@ -232,6 +232,23 @@ label.field {
 .err { color: var(--bad); font-size: 0.85rem; margin: 8px 0; }
 .ok-msg { color: var(--ok); font-size: 0.85rem; margin: 8px 0; }
 .hint { font-size: 0.8rem; color: var(--muted); margin-top: 14px; line-height: 1.45; }
+
+/* Light panel on dark theme — force dark readable text */
+.routing-box,
+.routing-box .field,
+.routing-box .hint,
+.routing-box label,
+.routing-box code,
+.routing-box strong {
+  color: #18181b !important;
+}
+.routing-box .hint {
+  color: #3f3f46 !important;
+}
+.routing-box #autoPlatformChecks label {
+  color: #18181b !important;
+  font-weight: 500;
+}
 .row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
 .spinner {

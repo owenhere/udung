@@ -22,7 +22,7 @@ export { GPT_ONLY_BID_STRATEGY, filterGptScanFields, shouldSendFieldToGpt };
 /** Detect ATS platform from job URL (extension-side). Keep in sync with lib/bid-jobs.ts */
 export function detectPlatformFromUrl(url: string): BidPlatform {
   const u = (url || "").toLowerCase();
-  if (/jobs\.lever\.co/.test(u)) return "lever";
+  if (/\.lever\.co\b/.test(u) || /:\/\/lever\.co\b/.test(u)) return "lever";
   if (/greenhouse\.io/.test(u) || /grnh\.se/.test(u)) return "greenhouse";
   if (/ashbyhq\.com/.test(u)) return "ashby";
   if (/myworkdayjobs\.com/.test(u)) return "workday";
