@@ -44,6 +44,12 @@
       color: var(--text);
       background: var(--page-bg);
 
+      /* ATS-safe: keep fl/fi/ff as plain letters; no soft-hyphen insertion */
+      font-variant-ligatures: none;
+      font-feature-settings: "liga" 0, "clig" 0, "dlig" 0, "hlig" 0;
+      -webkit-hyphens: none;
+      hyphens: none;
+
       -webkit-font-smoothing: antialiased;
       -moz-osx-font-smoothing: grayscale;
       -webkit-print-color-adjust: exact;
@@ -376,6 +382,10 @@
       body {
         background: #ffffff;
         color: #111111;
+        font-variant-ligatures: none;
+        font-feature-settings: "liga" 0, "clig" 0, "dlig" 0, "hlig" 0;
+        -webkit-hyphens: none;
+        hyphens: none;
       }
 
       body {
@@ -433,23 +443,6 @@
 
       a {
         text-decoration: none !important;
-      }
-
-      .section-title,
-      h1,
-      h2,
-      h3,
-      h4 {
-        break-after: avoid;
-        page-break-after: avoid;
-      }
-
-      .job,
-      .role,
-      .project,
-      .education-item {
-        break-inside: avoid;
-        page-break-inside: avoid;
       }
     }
 

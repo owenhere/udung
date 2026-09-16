@@ -19,7 +19,7 @@ dotenv.config();
 
 function wrapInDocument(html: string): string {
   const style =
-    "<style>html,body{margin:0!important;padding:0!important;background:#fff!important;-webkit-print-color-adjust:exact;print-color-adjust:exact;}</style>";
+    "<style>html,body{margin:0!important;padding:0!important;background:#fff!important;-webkit-print-color-adjust:exact;print-color-adjust:exact;font-variant-ligatures:none!important;font-feature-settings:\"liga\" 0,\"clig\" 0,\"dlig\" 0,\"hlig\" 0!important;-webkit-hyphens:none!important;hyphens:none!important;}</style>";
   if (html.includes("</head>")) return html.replace("</head>", `${style}</head>`);
   return `<!DOCTYPE html><html><head><meta charset="utf-8">${style}</head><body>${html}</body></html>`;
 }
@@ -78,9 +78,9 @@ async function generatePdf(
     const page = await browser.newPage();
     await page.setContent(fullHtml, { waitUntil: "load" });
     const pdfBuffer = await page.pdf({
-      format: "A4",
+      format: "Letter",
       printBackground: true,
-      margin: { top: "12mm", right: "12mm", bottom: "12mm", left: "12mm" },
+      margin: { top: "0.45in", right: "0.5in", bottom: "0.45in", left: "0.5in" },
     });
     return Buffer.from(pdfBuffer);
   } finally {

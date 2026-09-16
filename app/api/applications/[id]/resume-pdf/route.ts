@@ -9,7 +9,7 @@ import type { ResumeTemplateData, ResumeData } from "@/types";
 
 function wrapInDocument(html: string): string {
   const noMarginStyle =
-    "<style>html,body{margin:0!important;padding:0!important;background:#fff!important;-webkit-print-color-adjust:exact;print-color-adjust:exact;}</style>";
+    "<style>html,body{margin:0!important;padding:0!important;background:#fff!important;-webkit-print-color-adjust:exact;print-color-adjust:exact;font-variant-ligatures:none!important;font-feature-settings:\"liga\" 0,\"clig\" 0,\"dlig\" 0,\"hlig\" 0!important;-webkit-hyphens:none!important;hyphens:none!important;}</style>";
   if (html.includes("</head>")) {
     html = html.replace("</head>", `${noMarginStyle}</head>`);
   } else if (html.trimStart().startsWith("<!DOCTYPE") || html.trimStart().startsWith("<html")) {
@@ -128,9 +128,9 @@ export async function GET(
       const page = await browser.newPage();
       await page.setContent(fullHtml, { waitUntil: "load" });
       const pdfBuffer = await page.pdf({
-        format: "A4",
+        format: "Letter",
         printBackground: true,
-        margin: { top: "12mm", right: "12mm", bottom: "12mm", left: "12mm" },
+        margin: { top: "0.45in", right: "0.5in", bottom: "0.45in", left: "0.5in" },
       });
       const company =
         (application.associatedJob as { company?: string })?.company ?? "resume";
