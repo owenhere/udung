@@ -37,10 +37,7 @@ export interface ExperienceItem {
   startDate: string;
   endDate: string;
   descriptionLines: string[];
-  /**
-   * Filled by buildResumeTemplateData when consecutive rows share a company.
-   * Profile JSON stays flat; this is template-only grouping.
-   */
+  /** @deprecated Kept for older templates; resume build keeps experience flat. */
   roles?: ExperienceRoleItem[];
 }
 
