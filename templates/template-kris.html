@@ -3,17 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-
   <title>{{info.name}} — Resume</title>
-
   <style>
     /*
-      GPRS visual style + ATS-safe structure
-      - Source order = Header → Summary → Experience → Skills → Education → Projects → Certifications
-      - Block flow only for major sections (no page-level grid/columns that scramble PDF reading order)
-      - Certifications: single column
+      Kris — GPRS look + Workday-safe linear structure
+      No flex/grid/tables for content. Title — dates on one text line.
     */
-
     :root {
       --ink: #0f172a;
       --text: #273449;
@@ -22,20 +17,12 @@
       --accent: #2563eb;
       --accent-dark: #1d4ed8;
       --border: #d8e1ec;
-      --border-dark: #b9c6d8;
       --surface: #f8fafc;
       --white: #ffffff;
     }
 
-    *,
-    *::before,
-    *::after {
-      box-sizing: border-box;
-    }
-
-    html {
-      font-size: 16px;
-    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html { font-size: 16px; }
 
     body {
       margin: 0;
@@ -55,19 +42,9 @@
       print-color-adjust: exact;
     }
 
-    p,
-    h1,
-    h2,
-    h3 {
-      margin-top: 0;
-    }
+    p, h1, h2, h3 { margin-top: 0; }
+    a { color: inherit; text-decoration: none; }
 
-    a {
-      color: inherit;
-      text-decoration: none;
-    }
-
-    /* ---- Page (single column block) ---- */
     .resume {
       display: block;
       width: 100%;
@@ -82,7 +59,6 @@
       border-radius: 4px;
     }
 
-    /* ---- Header (block; accent bar via border, not absolute) ---- */
     .resume-header {
       display: block;
       margin: 0 0 19px;
@@ -116,11 +92,7 @@
       color: var(--muted);
     }
 
-    .contact-item {
-      display: inline;
-      color: var(--muted);
-    }
-
+    .contact-item { display: inline; color: var(--muted); }
     .contact-sep {
       display: inline;
       margin: 0 8px;
@@ -128,21 +100,10 @@
       font-size: 8px;
       vertical-align: middle;
     }
+    .contact a { color: var(--text); }
 
-    .contact a {
-      color: var(--text);
-      text-decoration: none;
-    }
-
-    /* ---- Sections: sequential block flow ---- */
-    section {
-      display: block;
-      margin-top: 17px;
-    }
-
-    section:first-of-type {
-      margin-top: 0;
-    }
+    section { display: block; margin-top: 17px; }
+    section:first-of-type { margin-top: 0; }
 
     .section-title {
       display: block;
@@ -165,7 +126,6 @@
       color: var(--text);
     }
 
-    /* ---- Entries: block layout; title/date via table for stable PDF order ---- */
     .job,
     .project,
     .education-item,
@@ -177,47 +137,21 @@
     .job:last-child,
     .project:last-child,
     .education-item:last-child,
-    .certification-item:last-child {
-      margin-bottom: 0;
-    }
+    .certification-item:last-child { margin-bottom: 0; }
 
-    .entry-table {
-      width: 100%;
-      border-collapse: collapse;
-      border-spacing: 0;
-      table-layout: fixed;
-    }
-
-    .entry-table td {
-      padding: 0;
-      vertical-align: baseline;
-      border: none;
-    }
-
-    .entry-table .entry-title {
-      width: auto;
+    .entry-heading {
+      display: block;
+      margin: 0;
       font-size: 10.9pt;
       line-height: 1.35;
       font-weight: 750;
       color: var(--ink);
     }
 
-    .entry-table .entry-dates {
-      width: 28%;
-      text-align: right;
-      white-space: nowrap;
+    .entry-heading .dates {
       font-size: 9.5pt;
-      line-height: 1.35;
       font-weight: 600;
       color: var(--muted);
-    }
-
-    .entry-table h3 {
-      margin: 0;
-      font-size: inherit;
-      font-weight: inherit;
-      line-height: inherit;
-      color: inherit;
     }
 
     .subline {
@@ -228,16 +162,8 @@
       color: var(--muted);
     }
 
-    .organization {
-      font-weight: 700;
-      color: var(--accent-dark);
-    }
-
-    .separator {
-      display: inline;
-      padding: 0 4px;
-      color: var(--light-muted);
-    }
+    .organization { font-weight: 400; color: var(--accent-dark); }
+    .separator { display: inline; padding: 0 4px; color: var(--light-muted); }
 
     ul.bullets {
       display: block;
@@ -255,45 +181,20 @@
       color: var(--text);
     }
 
-    ul.bullets li:last-child {
-      margin-bottom: 0;
-    }
+    ul.bullets li:last-child { margin-bottom: 0; }
+    ul.bullets li::marker { color: var(--accent-dark); font-size: 0.85em; }
 
-    ul.bullets li::marker {
-      color: var(--accent-dark);
-      font-size: 0.85em;
-    }
-
-    .education-item .organization {
-      font-weight: 650;
-    }
-
-    /* ---- Skills: one row per category (block, not page grid) ---- */
-    .skills-list {
-      display: block;
-    }
-
+    .skills-list { display: block; }
     .skill-row {
       display: block;
       margin: 0 0 5px;
       font-size: 10.2pt;
       line-height: 1.45;
     }
+    .skill-row:last-child { margin-bottom: 0; }
+    .skill-category { font-weight: 750; color: var(--ink); }
+    .skill-values { color: var(--text); }
 
-    .skill-row:last-child {
-      margin-bottom: 0;
-    }
-
-    .skill-category {
-      font-weight: 750;
-      color: var(--ink);
-    }
-
-    .skill-values {
-      color: var(--text);
-    }
-
-    /* ---- Projects ---- */
     .project {
       padding: 10px 12px;
       border: 1px solid var(--border);
@@ -319,10 +220,7 @@
       color: var(--muted);
     }
 
-    /* ---- Certifications: SINGLE COLUMN (ATS-safe) ---- */
-    .certifications-list {
-      display: block;
-    }
+    .certifications-list { display: block; }
 
     .certification-item {
       margin: 0 0 8px;
@@ -331,9 +229,7 @@
       background: var(--surface);
     }
 
-    .certification-item:last-child {
-      margin-bottom: 0;
-    }
+    .certification-item:last-child { margin-bottom: 0; }
 
     .certification-item h3 {
       margin: 0;
@@ -362,20 +258,14 @@
     }
 
     @media print {
-      html,
-      body {
+      html, body {
         background: #ffffff;
         font-variant-ligatures: none;
         font-feature-settings: "liga" 0, "clig" 0, "dlig" 0, "hlig" 0;
         -webkit-hyphens: none;
         hyphens: none;
       }
-
-      body {
-        padding: 0;
-        font-size: 10.3pt;
-      }
-
+      body { padding: 0; font-size: 10.3pt; }
       .resume {
         width: auto;
         max-width: none;
@@ -385,67 +275,30 @@
         border-radius: 0;
         box-shadow: none;
       }
-
-      .resume-header {
-        margin-bottom: 16px;
-      }
-
-      section {
-        margin-top: 14px;
-      }
-
-      .project {
-        padding: 7px 9px;
-        border-color: #d5dce6;
-        background: #ffffff;
-      }
-
-      .certification-item {
-        background: #ffffff;
-      }
-
-      a {
-        color: inherit !important;
-        text-decoration: none !important;
-      }
+      .project, .certification-item { background: #ffffff; }
+      a { color: inherit !important; text-decoration: none !important; }
     }
 
     @media (max-width: 700px) {
-      body {
-        padding: 18px 12px;
-        background: var(--white);
-      }
-
+      body { padding: 18px 12px; background: var(--white); }
       .resume {
         min-height: auto;
         padding: 18px 16px;
         box-shadow: none;
         border-radius: 0;
       }
-
-      .resume-header h1 {
-        font-size: 21pt;
-      }
-
-      .entry-table .entry-dates {
-        width: 34%;
-        white-space: normal;
-      }
+      .resume-header h1 { font-size: 21pt; }
     }
   </style>
 </head>
-
 <body>
   <main class="resume">
 
-    <!-- 1. HEADER -->
     <header class="resume-header">
       <h1>{{info.name}}</h1>
-
       {{#if info.title}}
       <p class="professional-title">{{info.title}}</p>
       {{/if}}
-
       <p class="contact">
         {{#if info.location}}<span class="contact-item">{{info.location}}</span>{{/if}}
         {{#if info.email}}{{#if info.location}}<span class="contact-sep">•</span>{{/if}}<span class="contact-item"><a href="mailto:{{info.email}}">{{info.email}}</a></span>{{/if}}
@@ -454,7 +307,6 @@
       </p>
     </header>
 
-    <!-- 2. SUMMARY -->
     {{#if summary}}
     <section>
       <h2 class="section-title">Professional Summary</h2>
@@ -462,44 +314,30 @@
     </section>
     {{/if}}
 
-    <!-- 3. EXPERIENCE -->
     {{#if experience.length}}
     <section>
       <h2 class="section-title">Experience</h2>
-
       {{#each experience}}
       <article class="job">
-        <table class="entry-table" role="presentation">
-          <tr>
-            <td class="entry-title"><h3>{{title}}</h3></td>
-            {{#if startDate}}
-            <td class="entry-dates">{{startDate}}{{#if endDate}} – {{endDate}}{{/if}}</td>
-            {{/if}}
-          </tr>
-        </table>
-
+        <h3 class="entry-heading">
+          {{title}}{{#if startDate}} <span class="dates">— {{startDate}}{{#if endDate}} – {{endDate}}{{/if}}</span>{{/if}}
+        </h3>
         <p class="subline">
           {{#if company}}<span class="organization">{{company}}</span>{{/if}}
           {{#if location}}<span class="separator">•</span><span>{{location}}</span>{{/if}}
         </p>
-
         {{#if descriptionLines.length}}
         <ul class="bullets">
-          {{#each descriptionLines}}
-          <li>{{this}}</li>
-          {{/each}}
+          {{#each descriptionLines}}<li>{{this}}</li>{{/each}}
         </ul>
         {{else if description}}
-        <ul class="bullets">
-          <li>{{description}}</li>
-        </ul>
+        <ul class="bullets"><li>{{description}}</li></ul>
         {{/if}}
       </article>
       {{/each}}
     </section>
     {{/if}}
 
-    <!-- 4. SKILLS -->
     {{#if skills.length}}
     <section>
       <h2 class="section-title">Technical Skills</h2>
@@ -514,22 +352,14 @@
     </section>
     {{/if}}
 
-    <!-- 5. EDUCATION -->
     {{#if education.length}}
     <section>
       <h2 class="section-title">Education</h2>
-
       {{#each education}}
       <article class="education-item">
-        <table class="entry-table" role="presentation">
-          <tr>
-            <td class="entry-title"><h3>{{degree}}</h3></td>
-            {{#if startDate}}
-            <td class="entry-dates">{{startDate}}{{#if endDate}} – {{endDate}}{{/if}}</td>
-            {{/if}}
-          </tr>
-        </table>
-
+        <h3 class="entry-heading">
+          {{degree}}{{#if startDate}} <span class="dates">— {{startDate}}{{#if endDate}} – {{endDate}}{{/if}}</span>{{/if}}
+        </h3>
         <p class="subline">
           {{#if school}}<span class="organization">{{school}}</span>{{/if}}
           {{#if location}}<span class="separator">•</span><span>{{location}}</span>{{/if}}
@@ -539,49 +369,32 @@
     </section>
     {{/if}}
 
-    <!-- 6. PROJECTS -->
     {{#if projects.length}}
     <section>
       <h2 class="section-title">Projects</h2>
-
       {{#each projects}}
       <article class="project">
-        <table class="entry-table" role="presentation">
-          <tr>
-            <td class="entry-title"><h3>{{name}}</h3></td>
-            {{#if date}}
-            <td class="entry-dates">{{date}}</td>
-            {{/if}}
-          </tr>
-        </table>
-
-        {{#if context}}
-        <p class="project-context">{{context}}</p>
-        {{/if}}
-
+        <h3 class="entry-heading">
+          {{name}}{{#if date}} <span class="dates">— {{date}}</span>{{/if}}
+        </h3>
+        {{#if context}}<p class="project-context">{{context}}</p>{{/if}}
         {{#if technologies.length}}
         <p class="technology-list">
           {{#each technologies}}{{this}}{{#unless @last}} • {{/unless}}{{/each}}
         </p>
         {{/if}}
-
         {{#if descriptionLines.length}}
         <ul class="bullets">
-          {{#each descriptionLines}}
-          <li>{{this}}</li>
-          {{/each}}
+          {{#each descriptionLines}}<li>{{this}}</li>{{/each}}
         </ul>
         {{else if description}}
-        <ul class="bullets">
-          <li>{{description}}</li>
-        </ul>
+        <ul class="bullets"><li>{{description}}</li></ul>
         {{/if}}
       </article>
       {{/each}}
     </section>
     {{/if}}
 
-    <!-- 7. CERTIFICATIONS (single column) -->
     {{#if certifications.length}}
     <section>
       <h2 class="section-title">Certifications</h2>

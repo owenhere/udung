@@ -17,6 +17,14 @@ export type DuplicateCheckOptions = {
   link?: string;
 };
 
+export type DuplicateMatchInfo = {
+  via: "company" | "link";
+  company?: string;
+  link?: string;
+  applicationId?: string;
+  filePath?: string;
+};
+
 export function normalizeJobCompany(s: string): string {
   return (s || "")
     .trim()
@@ -178,7 +186,7 @@ async function getJobFileStoredDate(
   }
 }
 
-async function scanJsonDirForDuplicate(
+async function scanJsonDirForDuplicateMatch(
   dir: string,
   companyNorm: string,
   emailNorm: string,
@@ -186,12 +194,12 @@ async function scanJsonDirForDuplicate(
   recursive: boolean,
   graceCutoff: Date | null,
   excludePaths?: Set<string>
-): Promise<boolean> {
+): Promise<DuplicateMatchInfo | null> {
   let entries: { name: string; isDirectory: () => boolean; isFile: () => boolean }[];
   try {
     entries = await fs.readdir(dir, { withFileTypes: true });
   } catch {
-    return false;
+    return null;
   }
 
   for (const entry of entries) {
@@ -215,7 +223,18 @@ async function scanJsonDirForDuplicate(
           if (!storedAt || !isRecentEnough(storedAt, graceCutoff)) continue;
         }
 
-        return true;
+        const storedCompany = String(data.company ?? "");
+        const storedLink = String(data.link ?? "");
+        const via: "company" | "link" =
+          companyNorm && normalizeJobCompany(storedCompany) === companyNorm
+            ? "company"
+            : "link";
+        return {
+          via,
+          company: storedCompany || undefined,
+          link: storedLink || undefined,
+          filePath: path.relative(process.cwd(), entryPath).replace(/\\/g, "/"),
+        };
       } catch {
         // skip unreadable files
       }
@@ -223,7 +242,7 @@ async function scanJsonDirForDuplicate(
     }
 
     if (recursive && entry.isDirectory()) {
-      const found = await scanJsonDirForDuplicate(
+      const found = await scanJsonDirForDuplicateMatch(
         entryPath,
         companyNorm,
         emailNorm,
@@ -232,11 +251,34 @@ async function scanJsonDirForDuplicate(
         graceCutoff,
         excludePaths
       );
-      if (found) return true;
+      if (found) return found;
     }
   }
 
-  return false;
+  return null;
+}
+
+/** @deprecated Prefer scanJsonDirForDuplicateMatch */
+async function scanJsonDirForDuplicate(
+  dir: string,
+  companyNorm: string,
+  emailNorm: string,
+  linkNorm: string,
+  recursive: boolean,
+  graceCutoff: Date | null,
+  excludePaths?: Set<string>
+): Promise<boolean> {
+  return Boolean(
+    await scanJsonDirForDuplicateMatch(
+      dir,
+      companyNorm,
+      emailNorm,
+      linkNorm,
+      recursive,
+      graceCutoff,
+      excludePaths
+    )
+  );
 }
 
 /** Profile ids whose resume email matches (case-insensitive). */
@@ -287,19 +329,19 @@ function graceCreatedAtFilter(options?: DuplicateCheckOptions): Record<string, u
 }
 
 /**
- * True if an application exists with the same company + email, or same apply link + email.
+ * Find an application with the same company + email, or same apply link + email.
  * Import/PDF: entries older than graceMonths (default 1) are ignored.
  * JobRight (`ignoreGrace` / Never): any age counts as a duplicate.
  */
-export async function isDuplicateJobInDb(
+export async function findDuplicateJobInDb(
   company: string,
   email: string,
   options?: DuplicateCheckOptions
-): Promise<boolean> {
+): Promise<DuplicateMatchInfo | null> {
   const companyNorm = normalizeJobCompany(company);
   const emailNorm = normalizeJobEmail(email);
   const linkNorm = normalizeJobLink(options?.link ?? "");
-  if (!emailNorm || (!companyNorm && !linkNorm)) return false;
+  if (!emailNorm || (!companyNorm && !linkNorm)) return null;
 
   const db = await getDb();
   const profileIds = await findProfileIdsByEmail(emailNorm);
@@ -307,6 +349,7 @@ export async function isDuplicateJobInDb(
   const graceFilter = graceCreatedAtFilter(options);
 
   // Compare normalized company/link in JS so "Meta Inc" and "Meta" (and tracking URLs) match.
+  // No hard 500 cap — high-volume profiles (thousands of apps) must still dedupe correctly.
   const recentForEmail = await db
     .collection(collections.applications)
     .find(
@@ -314,23 +357,51 @@ export async function isDuplicateJobInDb(
         ...emailFilter,
         ...graceFilter,
       },
-      { projection: { "associatedJob.company": 1, "associatedJob.link": 1 } }
+      {
+        projection: {
+          "associatedJob.company": 1,
+          "associatedJob.link": 1,
+          "associatedJob.title": 1,
+          createdAt: 1,
+        },
+      }
     )
-    .limit(500)
+    .sort({ createdAt: -1 })
     .toArray();
 
   for (const app of recentForEmail) {
     const job = app.associatedJob as { company?: string; link?: string } | undefined;
-    if (companyNorm && normalizeJobCompany(String(job?.company ?? "")) === companyNorm) {
-      return true;
+    const storedCompany = String(job?.company ?? "");
+    if (companyNorm && normalizeJobCompany(storedCompany) === companyNorm) {
+      return {
+        via: "company",
+        company: storedCompany || company,
+        link: job?.link ? String(job.link) : undefined,
+        applicationId: String(app._id),
+      };
     }
     if (linkNorm) {
       const appLink = normalizeJobLink(String(job?.link ?? ""));
-      if (appLink && appLink === linkNorm) return true;
+      if (appLink && appLink === linkNorm) {
+        return {
+          via: "link",
+          company: storedCompany || undefined,
+          link: String(job?.link ?? ""),
+          applicationId: String(app._id),
+        };
+      }
     }
   }
 
-  return false;
+  return null;
+}
+
+export async function isDuplicateJobInDb(
+  company: string,
+  email: string,
+  options?: DuplicateCheckOptions
+): Promise<boolean> {
+  return Boolean(await findDuplicateJobInDb(company, email, options));
 }
 
 /**
@@ -339,16 +410,16 @@ export async function isDuplicateJobInDb(
  * Processed auto/manually: import/PDF only if within grace window; JobRight collect always blocks.
  * @param excludeFilePaths — ignore these paths (e.g. the file currently being imported)
  */
-export async function isDuplicateJobInFiles(
+export async function findDuplicateJobInFiles(
   company: string,
   email: string,
   excludeFilePaths?: string[],
   options?: DuplicateCheckOptions
-): Promise<boolean> {
+): Promise<DuplicateMatchInfo | null> {
   const companyNorm = normalizeJobCompany(company);
   const emailNorm = normalizeJobEmail(email);
   const linkNorm = normalizeJobLink(options?.link ?? "");
-  if (!emailNorm || (!companyNorm && !linkNorm)) return false;
+  if (!emailNorm || (!companyNorm && !linkNorm)) return null;
 
   const excludePaths = new Set(
     (excludeFilePaths || []).map((p) => path.resolve(p)).filter(Boolean)
@@ -357,53 +428,36 @@ export async function isDuplicateJobInFiles(
   const graceCutoff = options?.ignoreGrace
     ? null
     : getDuplicateGraceCutoffDate(options?.graceMonths ?? DEFAULT_IMPORT_GRACE_MONTHS);
-  const storageDir = getExtensionStorageDir();
-  // Active queue — no grace period.
-  if (
-    await scanJsonDirForDuplicate(
-      storageDir,
+
+  const dirs: Array<{ dir: string; recursive: boolean; grace: Date | null }> = [
+    { dir: getExtensionStorageDir(), recursive: false, grace: null },
+    { dir: getJobBucketRoot("auto"), recursive: true, grace: graceCutoff },
+    { dir: getBucketBase("manually"), recursive: true, grace: graceCutoff },
+  ];
+
+  for (const { dir, recursive, grace } of dirs) {
+    const hit = await scanJsonDirForDuplicateMatch(
+      dir,
       companyNorm,
       emailNorm,
       linkNorm,
-      false,
-      null,
+      recursive,
+      grace,
       excludePaths
-    )
-  ) {
-    return true;
+    );
+    if (hit) return hit;
   }
 
-  // Auto: shared job root
-  if (
-    await scanJsonDirForDuplicate(
-      getJobBucketRoot("auto"),
-      companyNorm,
-      emailNorm,
-      linkNorm,
-      true,
-      graceCutoff,
-      excludePaths
-    )
-  ) {
-    return true;
-  }
+  return null;
+}
 
-  // Manually: entire bucket (legacy job/ + {profileSlug}/job/)
-  if (
-    await scanJsonDirForDuplicate(
-      getBucketBase("manually"),
-      companyNorm,
-      emailNorm,
-      linkNorm,
-      true,
-      graceCutoff,
-      excludePaths
-    )
-  ) {
-    return true;
-  }
-
-  return false;
+export async function isDuplicateJobInFiles(
+  company: string,
+  email: string,
+  excludeFilePaths?: string[],
+  options?: DuplicateCheckOptions
+): Promise<boolean> {
+  return Boolean(await findDuplicateJobInFiles(company, email, excludeFilePaths, options));
 }
 
 export async function findDuplicateJob(params: {
@@ -421,6 +475,7 @@ export async function findDuplicateJob(params: {
   inDb: boolean;
   inFiles: boolean;
   email: string;
+  match?: DuplicateMatchInfo;
 }> {
   const company = params.company.trim();
   let email = normalizeJobEmail(params.email ?? "");
@@ -439,15 +494,17 @@ export async function findDuplicateJob(params: {
     graceMonths: params.graceMonths,
     link,
   };
-  const [inDb, inFiles] = await Promise.all([
-    isDuplicateJobInDb(company, email, checkOpts),
-    isDuplicateJobInFiles(company, email, params.excludeFilePaths, checkOpts),
+  const [dbMatch, fileMatch] = await Promise.all([
+    findDuplicateJobInDb(company, email, checkOpts),
+    findDuplicateJobInFiles(company, email, params.excludeFilePaths, checkOpts),
   ]);
 
+  const match = dbMatch || fileMatch || undefined;
   return {
-    duplicate: inDb || inFiles,
-    inDb,
-    inFiles,
+    duplicate: Boolean(match),
+    inDb: Boolean(dbMatch),
+    inFiles: Boolean(fileMatch),
     email,
+    match,
   };
 }

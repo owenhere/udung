@@ -7,7 +7,9 @@ import {
   findDuplicateJob,
   isLinkedInJobLink,
   isPersonioJobLink,
+  normalizeJobCompany,
   parseDuplicatePolicy,
+  type DuplicateMatchInfo,
 } from "@/lib/job-duplicate";
 import { getExtensionStorageDir } from "@/lib/extension-job-json";
 import {
@@ -20,6 +22,35 @@ import { authorizeExtensionOrRunner } from "@/lib/extension-auth";
 const GOOGLE_SHEET_ID = process.env.GOOGLE_SHEET_ID;
 /** Path to service account JSON file (e.g. ./keys/sheet-service-account.json) */
 const GOOGLE_APPLICATION_CREDENTIALS = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+
+function formatDuplicateError(
+  company: string,
+  email: string,
+  where: string,
+  match?: DuplicateMatchInfo
+): string {
+  const base = `A job for "${company}" with email ${email} already exists in ${where}.`;
+  if (!match) return base;
+  const bits: string[] = [];
+  if (match.via === "link") {
+    bits.push("matched by apply URL");
+    if (match.company && normalizeJobCompany(match.company) !== normalizeJobCompany(company)) {
+      bits.push(`stored company "${match.company}"`);
+    }
+  } else if (match.via === "company") {
+    bits.push("matched by company name");
+  }
+  if (match.applicationId) bits.push(`applicationId=${match.applicationId}`);
+  if (match.filePath) bits.push(`file=${match.filePath}`);
+  if (match.link) bits.push(`link=${match.link}`);
+  return bits.length ? `${base} (${bits.join("; ")})` : base;
+}
+
+function duplicateWhereLabel(inDb: boolean, inFiles: boolean): string {
+  if (inDb && inFiles) return "the database and saved job JSON files";
+  if (inDb) return "the database";
+  return "saved job JSON files";
+}
 
 /** Serialize check+write per email so parallel JobRight workers cannot race-save the same job. */
 const storeLocks = new Map<string, Promise<unknown>>();
@@ -332,6 +363,7 @@ export async function POST(request: Request) {
         }
 
         if (duplicateResult.duplicate) {
+          const where = duplicateWhereLabel(duplicateResult.inDb, duplicateResult.inFiles);
           return NextResponse.json(
             {
               ok: false,
@@ -341,7 +373,8 @@ export async function POST(request: Request) {
               email: profileEmail,
               inDb: duplicateResult.inDb,
               inFiles: duplicateResult.inFiles,
-              error: `A job for "${company}" with email ${profileEmail} already exists.`,
+              match: duplicateResult.match,
+              error: formatDuplicateError(company, profileEmail, where, duplicateResult.match),
             },
             { status: 409 }
           );
@@ -412,6 +445,7 @@ export async function POST(request: Request) {
         email: string;
         inDb: boolean;
         inFiles: boolean;
+        match?: DuplicateMatchInfo;
       }[] = [];
       const skippedNoEmail: string[] = [];
 
@@ -450,6 +484,7 @@ export async function POST(request: Request) {
             email: profileEmail,
             inDb: duplicateResult.inDb,
             inFiles: duplicateResult.inFiles,
+            match: duplicateResult.match,
           });
           continue;
         }
@@ -595,18 +630,14 @@ export async function POST(request: Request) {
     }
 
     if (duplicateResult.duplicate) {
-      const where =
-        duplicateResult.inDb && duplicateResult.inFiles
-          ? "the database and saved job JSON files"
-          : duplicateResult.inDb
-            ? "the database"
-            : "saved job JSON files";
+      const where = duplicateWhereLabel(duplicateResult.inDb, duplicateResult.inFiles);
       return NextResponse.json(
         {
-          error: `A job for "${company}" with email ${profileEmail} already exists in ${where}.`,
+          error: formatDuplicateError(company, profileEmail, where, duplicateResult.match),
           duplicate: true,
           inDb: duplicateResult.inDb,
           inFiles: duplicateResult.inFiles,
+          match: duplicateResult.match,
           email: profileEmail,
         },
         { status: 409 }

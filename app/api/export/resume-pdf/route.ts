@@ -81,6 +81,7 @@ export async function POST(request: Request) {
       const pdfBuffer = await page.pdf({
         format: "Letter",
         printBackground: true,
+        preferCSSPageSize: true,
         margin: { top: "0.45in", right: "0.5in", bottom: "0.45in", left: "0.5in" },
       });
       const baseName = typeof filename === "string" && filename.trim()

@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{info.name}} — Resume</title>
+  <style>
+    /*
+      Justin — high-contrast ATS / Workday-safe
+      Linear DOM order only: no flex/grid/tables for content.
+      Title and dates share one text line for reliable PDF extraction.
+    */
+    :root {
+      --ink: #000000;
+      --text: #111111;
+      --muted: #333333;
+      --faint: #555555;
+      --line: #cccccc;
+      --white: #ffffff;
+      --page-bg: #eeeeee;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { font-size: 16px; }
+
+    body {
+      margin: 0;
+      padding: 36px 40px;
+      font-family: Calibri, "Segoe UI", Arial, Helvetica, sans-serif;
+      font-size: 10.5pt;
+      line-height: 1.45;
+      color: var(--text);
+      background: var(--page-bg);
+      font-variant-ligatures: none;
+      font-feature-settings: "liga" 0, "clig" 0, "dlig" 0, "hlig" 0;
+      -webkit-hyphens: none;
+      hyphens: none;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    p, h1, h2, h3 { margin-top: 0; color: var(--text); }
+    a { color: var(--text); text-decoration: none; }
+
+    .resume {
+      display: block;
+      width: 100%;
+      max-width: 8.5in;
+      min-height: 11in;
+      margin: 0 auto;
+      padding: 0.5in 0.55in;
+      background: var(--white);
+      border: 1px solid #dddddd;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.08);
+    }
+
+    .resume-header {
+      display: block;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 2px solid var(--ink);
+      text-align: center;
+    }
+
+    .resume-header h1 {
+      margin: 0;
+      font-size: 22pt;
+      line-height: 1.1;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .professional-title {
+      margin: 4px 0 0;
+      font-size: 11.5pt;
+      line-height: 1.3;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .contact {
+      display: block;
+      margin: 8px 0 0;
+      font-size: 10pt;
+      line-height: 1.5;
+      color: var(--text);
+    }
+
+    .contact-sep {
+      display: inline;
+      padding: 0 6px;
+      color: var(--faint);
+    }
+
+    section { display: block; margin-top: 14px; }
+    section:first-of-type { margin-top: 0; }
+
+    .section-title {
+      display: block;
+      margin: 0 0 8px;
+      padding-bottom: 3px;
+      font-size: 11pt;
+      line-height: 1.2;
+      font-weight: 700;
+      letter-spacing: 1.1px;
+      text-transform: uppercase;
+      color: var(--ink);
+      border-bottom: 1.5px solid var(--ink);
+    }
+
+    .summary {
+      display: block;
+      margin: 0;
+      font-size: 10.5pt;
+      line-height: 1.5;
+      color: var(--text);
+    }
+
+    .job,
+    .project,
+    .education-item,
+    .certification-item {
+      display: block;
+      margin: 0 0 11px;
+    }
+
+    .job:last-child,
+    .project:last-child,
+    .education-item:last-child,
+    .certification-item:last-child { margin-bottom: 0; }
+
+    /* One linear heading line: Title — dates (Workday-safe) */
+    .entry-heading {
+      display: block;
+      margin: 0;
+      font-size: 11pt;
+      line-height: 1.35;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .entry-heading .dates {
+      font-size: 10pt;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .subline {
+      display: block;
+      margin: 1px 0 0;
+      font-size: 10.25pt;
+      line-height: 1.35;
+      color: var(--text);
+    }
+
+    .organization { font-weight: 400; color: var(--ink); }
+    .separator { display: inline; padding: 0 5px; color: var(--faint); }
+
+    ul.bullets {
+      display: block;
+      margin: 4px 0 0;
+      padding: 0 0 0 18px;
+      list-style-type: disc;
+    }
+
+    ul.bullets li {
+      display: list-item;
+      margin: 0 0 3px;
+      padding-left: 2px;
+      font-size: 10.35pt;
+      line-height: 1.45;
+      color: var(--text);
+    }
+
+    ul.bullets li:last-child { margin-bottom: 0; }
+    ul.bullets li::marker { color: var(--ink); }
+
+    .skills-list { display: block; }
+
+    .skill-row {
+      display: block;
+      margin: 0 0 4px;
+      font-size: 10.35pt;
+      line-height: 1.45;
+    }
+
+    .skill-row:last-child { margin-bottom: 0; }
+    .skill-category { font-weight: 700; color: var(--ink); }
+    .skill-values { color: var(--text); }
+
+    .project + .project {
+      margin-top: 10px;
+      padding-top: 9px;
+      border-top: 1px solid var(--line);
+    }
+
+    .project-context {
+      display: block;
+      margin: 2px 0 0;
+      font-size: 10.1pt;
+      line-height: 1.35;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .technology-list {
+      display: block;
+      margin: 3px 0 0;
+      font-size: 10pt;
+      line-height: 1.35;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .certifications-list { display: block; }
+
+    .certification-item {
+      display: block;
+      margin: 0 0 6px;
+    }
+
+    .certification-item:last-child { margin-bottom: 0; }
+
+    .certification-item h3 {
+      margin: 0;
+      font-size: 10.35pt;
+      line-height: 1.3;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .certification-meta {
+      display: block;
+      margin: 1px 0 0;
+      font-size: 10pt;
+      line-height: 1.3;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .link {
+      overflow-wrap: break-word;
+      word-break: break-word;
+    }
+
+    @page {
+      size: Letter;
+      margin: 0.45in 0.5in;
+    }
+
+    @media print {
+      html, body {
+        background: #ffffff;
+        color: #111111;
+        font-variant-ligatures: none;
+        font-feature-settings: "liga" 0, "clig" 0, "dlig" 0, "hlig" 0;
+        -webkit-hyphens: none;
+        hyphens: none;
+      }
+      body { padding: 0; font-size: 10.5pt; }
+      .resume {
+        width: auto;
+        max-width: none;
+        min-height: 0;
+        margin: 0;
+        padding: 0;
+        border: 0;
+        box-shadow: none;
+      }
+      a { text-decoration: none !important; }
+    }
+
+    @media (max-width: 700px) {
+      body { padding: 16px 10px; background: var(--white); }
+      .resume {
+        min-height: auto;
+        padding: 16px 14px;
+        border: 0;
+        box-shadow: none;
+      }
+      .resume-header h1 { font-size: 20pt; }
+    }
+  </style>
+</head>
+<body>
+  <main class="resume">
+
+    <header class="resume-header">
+      <h1>{{info.name}}</h1>
+      {{#if info.title}}
+      <p class="professional-title">{{info.title}}</p>
+      {{/if}}
+      <p class="contact">
+        {{#if info.location}}<span>{{info.location}}</span>{{/if}}
+        {{#if info.email}}{{#if info.location}}<span class="contact-sep">|</span>{{/if}}<a href="mailto:{{info.email}}">{{info.email}}</a>{{/if}}
+        {{#if info.phone}}{{#if info.location}}{{#unless info.email}}<span class="contact-sep">|</span>{{/unless}}{{/if}}{{#if info.email}}<span class="contact-sep">|</span>{{/if}}<span>{{info.phone}}</span>{{/if}}
+        {{#if info.linkedin}}{{#if info.phone}}<span class="contact-sep">|</span>{{else}}{{#if info.email}}<span class="contact-sep">|</span>{{else}}{{#if info.location}}<span class="contact-sep">|</span>{{/if}}{{/if}}{{/if}}<a class="link" href="{{info.linkedin}}" target="_blank" rel="noopener noreferrer">{{info.linkedin}}</a>{{/if}}
+      </p>
+    </header>
+
+    {{#if summary}}
+    <section>
+      <h2 class="section-title">Professional Summary</h2>
+      <p class="summary">{{summary}}</p>
+    </section>
+    {{/if}}
+
+    {{#if experience.length}}
+    <section>
+      <h2 class="section-title">Experience</h2>
+      {{#each experience}}
+      <article class="job">
+        <h3 class="entry-heading">
+          {{title}}{{#if startDate}} <span class="dates">— {{startDate}}{{#if endDate}} – {{endDate}}{{/if}}</span>{{/if}}
+        </h3>
+        <p class="subline">
+          {{#if company}}<span class="organization">{{company}}</span>{{/if}}
+          {{#if location}}<span class="separator">|</span><span>{{location}}</span>{{/if}}
+        </p>
+        {{#if descriptionLines.length}}
+        <ul class="bullets">
+          {{#each descriptionLines}}<li>{{this}}</li>{{/each}}
+        </ul>
+        {{else if description}}
+        <ul class="bullets"><li>{{description}}</li></ul>
+        {{/if}}
+      </article>
+      {{/each}}
+    </section>
+    {{/if}}
+
+    {{#if skills.length}}
+    <section>
+      <h2 class="section-title">Technical Skills</h2>
+      <div class="skills-list">
+        {{#each skills}}
+        <p class="skill-row">
+          <span class="skill-category">{{category}}:</span>
+          <span class="skill-values"> {{#each skills}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}</span>
+        </p>
+        {{/each}}
+      </div>
+    </section>
+    {{/if}}
+
+    {{#if education.length}}
+    <section>
+      <h2 class="section-title">Education</h2>
+      {{#each education}}
+      <article class="education-item">
+        <h3 class="entry-heading">
+          {{degree}}{{#if startDate}} <span class="dates">— {{startDate}}{{#if endDate}} – {{endDate}}{{/if}}</span>{{/if}}
+        </h3>
+        <p class="subline">
+          {{#if school}}<span class="organization">{{school}}</span>{{/if}}
+          {{#if location}}<span class="separator">|</span><span>{{location}}</span>{{/if}}
+        </p>
+      </article>
+      {{/each}}
+    </section>
+    {{/if}}
+
+    {{#if projects.length}}
+    <section>
+      <h2 class="section-title">Projects</h2>
+      {{#each projects}}
+      <article class="project">
+        <h3 class="entry-heading">
+          {{name}}{{#if date}} <span class="dates">— {{date}}</span>{{/if}}
+        </h3>
+        {{#if context}}<p class="project-context">{{context}}</p>{{/if}}
+        {{#if technologies.length}}
+        <p class="technology-list">
+          {{#each technologies}}{{this}}{{#unless @last}} | {{/unless}}{{/each}}
+        </p>
+        {{/if}}
+        {{#if descriptionLines.length}}
+        <ul class="bullets">
+          {{#each descriptionLines}}<li>{{this}}</li>{{/each}}
+        </ul>
+        {{else if description}}
+        <ul class="bullets"><li>{{description}}</li></ul>
+        {{/if}}
+      </article>
+      {{/each}}
+    </section>
+    {{/if}}
+
+    {{#if certifications.length}}
+    <section>
+      <h2 class="section-title">Certifications</h2>
+      <div class="certifications-list">
+        {{#each certifications}}
+        <article class="certification-item">
+          <h3>
+            {{name}}{{#if issuer}}<span class="separator">|</span><span class="organization">{{issuer}}</span>{{/if}}
+          </h3>
+          {{#if date}}<p class="certification-meta">{{date}}</p>{{/if}}
+        </article>
+        {{/each}}
+      </div>
+    </section>
+    {{/if}}
+
+  </main>
+</body>
+</html>
