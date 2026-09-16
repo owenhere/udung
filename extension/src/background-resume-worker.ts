@@ -223,22 +223,32 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
 
         const openNewChat = async (reason: string) => {
           emit({ status: reason });
-          const newChat = await sendTabMessage<{ ok?: boolean; error?: string }>(
-            tabId,
-            {
-              action: "chatgptNewChat",
-              initialPrompt: options.initialPrompt,
-              delayMsAfterCreate: 600,
-              timeoutMs: 180000,
-            },
-            { slot: "resume" }
-          );
-          throwIfStopped();
-          if (!newChat.ok) throw new Error(newChat.error || "Failed to create new chat");
-          emit({
-            status: "Initial prompt answered — ready to send job JSON.",
-          });
-          sinceNewChat = 0;
+          const onChatProgress = (msg: { type?: string; status?: string }) => {
+            if (msg?.type === "RESUME_CHATGPT_PROGRESS" && typeof msg.status === "string") {
+              emit({ status: msg.status });
+            }
+          };
+          chrome.runtime.onMessage.addListener(onChatProgress as never);
+          try {
+            const newChat = await sendTabMessage<{ ok?: boolean; error?: string }>(
+              tabId,
+              {
+                action: "chatgptNewChat",
+                initialPrompt: options.initialPrompt,
+                delayMsAfterCreate: 600,
+                timeoutMs: 180000,
+              },
+              { slot: "resume" }
+            );
+            throwIfStopped();
+            if (!newChat.ok) throw new Error(newChat.error || "Failed to create new chat");
+            emit({
+              status: "Initial prompt answered — ready to send job JSON.",
+            });
+            sinceNewChat = 0;
+          } finally {
+            chrome.runtime.onMessage.removeListener(onChatProgress as never);
+          }
         };
 
         if (sinceNewChat === 0 || sinceNewChat >= options.newChatEvery) {

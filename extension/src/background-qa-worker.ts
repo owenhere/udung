@@ -142,18 +142,35 @@ export async function runQaWorkerLoop(options: {
           });
           chatGptTabId = await ensureChatGptTabReady(chatGptTabId ?? undefined, "bidqa");
           await clearSessionBComposer(chatGptTabId);
-          const newChatRes = await sendTabMessage<{ ok?: boolean; error?: string }>(
-            chatGptTabId,
-            {
-              action: "chatgptNewChat",
-              initialPrompt,
-              delayMsAfterCreate: 1500,
-              timeoutMs: 180000,
-            },
-            { slot: "bidqa" }
-          );
-          if (!newChatRes.ok) {
-            throw new Error(String(newChatRes.error || "Failed to create new chat"));
+          const onChatProgress = (msg: { type?: string; status?: string }) => {
+            if (msg?.type === "RESUME_CHATGPT_PROGRESS" && typeof msg.status === "string") {
+              sendWorkerProgress({
+                phase: "processing",
+                status: msg.status,
+                processed: processedTotal,
+                currentJobId: job.id,
+                inChat: 0,
+                chatEvery: batchSize,
+              });
+            }
+          };
+          chrome.runtime.onMessage.addListener(onChatProgress as never);
+          try {
+            const newChatRes = await sendTabMessage<{ ok?: boolean; error?: string }>(
+              chatGptTabId,
+              {
+                action: "chatgptNewChat",
+                initialPrompt,
+                delayMsAfterCreate: 1500,
+                timeoutMs: 180000,
+              },
+              { slot: "bidqa" }
+            );
+            if (!newChatRes.ok) {
+              throw new Error(String(newChatRes.error || "Failed to create new chat"));
+            }
+          } finally {
+            chrome.runtime.onMessage.removeListener(onChatProgress as never);
           }
           processedInCurrentChat = 0;
           chatGptTabId = await ensureChatGptTabReady(chatGptTabId, "bidqa");

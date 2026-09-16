@@ -1373,7 +1373,8 @@ function isStopAnsweringButton(btn: HTMLButtonElement): boolean {
   if (btn.disabled) return false;
   if (!isVisibleElement(btn)) return false;
   const testId = (btn.getAttribute("data-testid") || "").toLowerCase();
-  if (testId === "stop-button" || testId.includes("stop")) return true;
+  // Exact stop control only — `includes("stop")` false-positives leave isGenerating stuck true.
+  if (testId === "stop-button" || testId === "composer-stop-button") return true;
   const label = [
     btn.getAttribute("aria-label") || "",
     btn.getAttribute("title") || "",
@@ -1915,6 +1916,29 @@ function normalizeAssistantCode(raw: string): string {
   return trimmed;
 }
 
+function isUsableAssistantPlainText(text: string): boolean {
+  const trimmed = (text || "").trim();
+  if (trimmed.length < 2) return false;
+  if (looksLikeGptPrompt(trimmed)) return false;
+  if (looksLikeJobInputPayload(trimmed) && !trimmed.includes('"original"')) return false;
+  return true;
+}
+
+/** Short master-prompt acknowledgements ("Understood… send JSON…"). */
+function looksLikeInitialPromptAck(text: string): boolean {
+  const t = (text || "").trim();
+  if (t.length < 8 || t.length > 4000) return false;
+  if (looksLikeJobInputPayload(t)) return false;
+  if (looksLikeGptPrompt(t)) return false;
+  return (
+    /^(understood|ready|got it|ok\b|okay|sure|acknowledged)/i.test(t) ||
+    /\b(please send|send (me )?(one |the )?(complete )?(single[- ])?job|awaiting|ready for|when you('re| are) ready)\b/i.test(
+      t
+    ) ||
+    /\b(json payload|fenced json|valid json)\b/i.test(t)
+  );
+}
+
 function extractTextFromAssistantNode(node: HTMLElement): string {
   const searchRoot = isAssistantTurnIdContainer(node)
     ? node
@@ -1935,16 +1959,29 @@ function extractTextFromAssistantNode(node: HTMLElement): string {
   const pres = searchRoot.querySelectorAll("pre");
   for (let i = pres.length - 1; i >= 0; i--) {
     const text = (pres[i].textContent ?? "").trim();
-    if (text.length > 0 && !looksLikeGptPrompt(text) && !looksLikeJobInputPayload(text)) return text;
+    if (isUsableAssistantPlainText(text)) return text;
   }
 
   if (markdown) {
     const md = (markdown.textContent ?? "").trim();
-    if (md && !looksLikeGptPrompt(md)) return md;
+    if (isUsableAssistantPlainText(md)) return md;
+  }
+
+  // Outer turn nodes sometimes include the user's pasted master prompt. Prefer the
+  // deepest usable markdown bubble so short "Understood…" replies are not discarded.
+  const nestedMarkdown = Array.from(
+    searchRoot.querySelectorAll<HTMLElement>(
+      ".markdown.prose, .markdown-new-styling, .markdown, [class*='markdown']"
+    )
+  )
+    .map((el) => (el.textContent ?? "").trim())
+    .filter((t) => isUsableAssistantPlainText(t));
+  if (nestedMarkdown.length > 0) {
+    return nestedMarkdown[nestedMarkdown.length - 1]!;
   }
 
   const fallback = (searchRoot.textContent ?? "").trim();
-  return looksLikeGptPrompt(fallback) ? "" : fallback;
+  return isUsableAssistantPlainText(fallback) ? fallback : "";
 }
 
 function extractLastJsonLikeBlock(root: ParentNode = document.body): string {
@@ -2069,21 +2106,33 @@ function getLastAssistantPreview(maxLen = 200): string {
   return text.length > maxLen ? `${text.slice(0, maxLen)}…` : text;
 }
 
-function hasCompletedInitialPromptReply(assistantTurnsBeforeSend: number): boolean {
+function composerLooksIdleForNextPrompt(): boolean {
   if (isGenerating()) return false;
+  if (!getPromptInput()) return false;
+  // Empty composer with no Stop control ≈ ready for the job JSON paste.
+  return getComposerPromptText().trim().length === 0 && composerAttachmentState() === "none";
+}
+
+function hasCompletedInitialPromptReply(assistantTurnsBeforeSend: number): boolean {
   const turns = countAssistantTurns();
   if (turns <= assistantTurnsBeforeSend) return false;
   const text = getLastAssistantRawText().trim();
-  // Initial master-prompt replies are usually short acknowledgements ("Ready...") —
-  // require real content, not an empty/streaming shell.
-  return text.length >= 8;
+  if (text.length < 8) return false;
+
+  // Prefer idle composer; also accept clear acknowledgements even if Stop flickers.
+  if (!isGenerating() || looksLikeInitialPromptAck(text) || composerLooksIdleForNextPrompt()) {
+    return true;
+  }
+  return false;
 }
 
 async function waitForInitialPromptReply(
   assistantTurnsBeforeSend: number,
   timeoutMs: number,
-  operationEpoch: number
+  operationEpoch: number,
+  emitProgress?: (status: string) => void
 ): Promise<void> {
+  emitProgress?.("Waiting for ChatGPT to start answering the initial prompt…");
   const started = await waitUntilForOperation(
     () => isGenerating() || countAssistantTurns() > assistantTurnsBeforeSend,
     operationEpoch,
@@ -2095,20 +2144,42 @@ async function waitForInitialPromptReply(
     );
   }
 
+  emitProgress?.("Initial prompt sent — waiting for ChatGPT acknowledgement…");
+
   // ChatGPT can create an assistant shell before the Stop button appears.
-  // Require a completed response that stays unchanged for 2 seconds.
+  // Short acknowledgements settle faster than long JSON replies.
   const deadline = Date.now() + timeoutMs;
   let lastText = "";
   let stableSince = 0;
+  let lastProgressAt = 0;
   while (Date.now() < deadline) {
     throwIfChatGptOperationCancelled(operationEpoch);
     const text = getLastAssistantRawText().trim();
+    const generating = isGenerating();
+    const now = Date.now();
+    if (now - lastProgressAt >= 2500) {
+      lastProgressAt = now;
+      const preview = text
+        ? text.length > 80
+          ? `${text.slice(0, 80)}…`
+          : text
+        : generating
+          ? "(still generating…)"
+          : "(no assistant text yet)";
+      emitProgress?.(`Waiting for initial reply to settle… ${preview}`);
+    }
+
     if (hasCompletedInitialPromptReply(assistantTurnsBeforeSend)) {
+      const settleMs = looksLikeInitialPromptAck(text) || text.length < 600 ? 800 : 1600;
       if (text !== lastText) {
         lastText = text;
-        stableSince = Date.now();
-      } else if (stableSince > 0 && Date.now() - stableSince >= 2000) {
-        return;
+        stableSince = now;
+      } else if (stableSince > 0 && now - stableSince >= settleMs) {
+        // Extra: composer idle confirms the turn is really finished.
+        if (!generating || composerLooksIdleForNextPrompt() || looksLikeInitialPromptAck(text)) {
+          emitProgress?.("Initial prompt acknowledged — ready for job JSON.");
+          return;
+        }
       }
     } else {
       stableSince = 0;
@@ -2130,6 +2201,11 @@ async function createNewChat(
   delayMsAfterCreate = 600,
   operationEpoch = chatGptOperationEpoch
 ): Promise<void> {
+  const emitProgress = (status: string) => {
+    chrome.runtime.sendMessage({ type: "RESUME_CHATGPT_PROGRESS", status }).catch(() => {});
+  };
+
+  emitProgress("Opening new ChatGPT chat…");
   document.dispatchEvent(
     new KeyboardEvent("keydown", {
       key: "O",
@@ -2180,6 +2256,7 @@ async function createNewChat(
       );
     }
 
+    emitProgress(`Pasting initial prompt (${prompt.length} chars)…`);
     const pasteResult = await pasteInitialPromptAtOnce(prompt, operationEpoch);
     if (!pasteResult) {
       throw new Error(
@@ -2194,16 +2271,18 @@ async function createNewChat(
     });
     if (!sendReady) throw new Error("Send button did not become available for initial prompt.");
 
+    emitProgress("Sending initial prompt…");
     const assistantTurnsBeforeSend = countAssistantTurns();
-    await sendPromptUntilReplyStarts(assistantTurnsBeforeSend, operationEpoch);
+    await sendPromptUntilReplyStarts(assistantTurnsBeforeSend, operationEpoch, emitProgress);
 
     await waitForInitialPromptReply(
       assistantTurnsBeforeSend,
       replyTimeoutMs,
-      operationEpoch
+      operationEpoch,
+      emitProgress
     );
     // Give React/ProseMirror a brief settling window before inserting job JSON.
-    await sleep(750);
+    await sleep(500);
   }
 }
 
