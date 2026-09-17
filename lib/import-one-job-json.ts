@@ -20,7 +20,6 @@ import {
   type BidPlatform,
   type JobBucket,
 } from "@/lib/bid-jobs";
-import { findDuplicateJob } from "@/lib/job-duplicate";
 import { getDb, collections } from "@/lib/db";
 import { compileResumeTemplate, buildResumeTemplateData } from "@/lib/handlebars";
 import type { ResumeData, ResumeTemplateData, AssociatedJob } from "@/types";
@@ -310,23 +309,9 @@ export async function importOneJobJson(
     return { ok: false, skipped: true, reason: "missing or invalid profile", company };
   }
 
-  const email =
-    typeof resume.info?.email === "string" ? resume.info.email.trim().toLowerCase() : "";
-  const duplicateResult = await findDuplicateJob({
-    company,
-    email: email || undefined,
-    profileId: profileIdStr,
-    link: typeof job.link === "string" ? job.link : undefined,
-    excludeFilePaths: [absPath],
-  });
-  if (duplicateResult.duplicate) {
-    return {
-      ok: false,
-      skipped: true,
-      reason: duplicateResult.inDb ? "duplicate in DB" : "duplicate in saved JSON",
-      company,
-    };
-  }
+  // Do NOT duplicate-check here. JobRight `/store` already blocks re-saving the same
+  // company/email/link into the queue. Generate/update must still build PDF+JSON even
+  // when an older application exists in Mongo (common after prior applies).
 
   const db = await getDb();
   const appsColl = db.collection(collections.applications);
