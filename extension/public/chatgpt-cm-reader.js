@@ -340,22 +340,138 @@
     return candidates[0] || "";
   }
 
+  function findCodeScroller(root) {
+    if (!root) return null;
+    const candidates = root.querySelectorAll(
+      ".cm-scroller, .cm-editor, #code-block-viewer, pre[data-end], [class*='overflow-auto'], [class*='overflow-y']"
+    );
+    let best = null;
+    let bestScore = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (isUserOrComposerNode(el)) continue;
+      const style = window.getComputedStyle(el);
+      const canScroll =
+        el.scrollHeight > el.clientHeight + 20 ||
+        /auto|scroll/i.test(style.overflowY || "") ||
+        /auto|scroll/i.test(style.overflow || "");
+      if (!canScroll && !el.querySelector(".cm-content, pre.cm-content, code")) continue;
+      const score = (el.scrollHeight || 0) + (el.querySelector(".cm-content, code") ? 1000 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+    return best;
+  }
+
+  function visibleCodeText(root) {
+    if (!root) return "";
+    const nodes = root.querySelectorAll(
+      "pre.cm-content, .cm-content, #code-block-viewer pre, #code-block-viewer code, pre code, pre"
+    );
+    let best = "";
+    for (let i = 0; i < nodes.length; i++) {
+      if (isUserOrComposerNode(nodes[i])) continue;
+      const t = String(nodes[i].textContent || "").trim();
+      if (t.length > best.length) best = t;
+    }
+    return best;
+  }
+
+  function expectedLenFromRoot(root) {
+    let max = 0;
+    if (!root) return 0;
+    const pres = root.querySelectorAll("pre[data-end]");
+    for (let i = 0; i < pres.length; i++) {
+      const end = Number(pres[i].getAttribute("data-end") || 0);
+      const start = Number(pres[i].getAttribute("data-start") || 0);
+      if (Number.isFinite(end) && Number.isFinite(start) && end > start) {
+        max = Math.max(max, end - start);
+      }
+    }
+    return max;
+  }
+
+  /** Virtualized ChatGPT code viewers only paint a window of lines — scroll and stitch. */
+  function scrollAndReadCodeMirror() {
+    const root = lastAssistantRoot();
+    if (!root) return "";
+    const expected = expectedLenFromRoot(root);
+    let best = readFullAssistantJson();
+    if (best.length >= Math.max(500, expected * 0.85)) return best;
+
+    const scroller = findCodeScroller(root);
+    if (!scroller) return best || visibleCodeText(root);
+
+    const chunks = [];
+    const seen = new Set();
+    const addVisible = () => {
+      const t = visibleCodeText(root) || visibleCodeText(scroller);
+      if (!t || seen.has(t)) return;
+      // Prefer accumulating unique line windows
+      const lines = t.split("\n");
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const key = line.length > 80 ? line.slice(0, 40) + "…" + line.slice(-40) : line;
+        if (!seen.has(key)) {
+          seen.add(key);
+          chunks.push(line);
+        }
+      }
+      seen.add(t);
+      if (t.length > best.length) best = t;
+    };
+
+    const maxScroll = Math.max(scroller.scrollHeight, 1);
+    const step = Math.max(Math.floor((scroller.clientHeight || 240) * 0.7), 120);
+    const startTop = scroller.scrollTop;
+    try {
+      scroller.scrollTop = 0;
+      addVisible();
+      let guard = 0;
+      while (scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 4 && guard < 80) {
+        scroller.scrollTop = Math.min(scroller.scrollTop + step, scroller.scrollHeight);
+        addVisible();
+        guard += 1;
+      }
+      addVisible();
+      // Prefer stitched lines if longer than any single window
+      const stitched = chunks.join("\n").trim();
+      if (stitched.length > best.length) best = stitched;
+      // Final attempt: native CM/React doc after scrolling forced layout
+      const after = readFullAssistantJson();
+      if (after.length > best.length) best = after;
+    } finally {
+      try {
+        scroller.scrollTop = startTop;
+      } catch (_) {
+        /* ignore */
+      }
+    }
+    return best;
+  }
+
   window.__herexReadCodeMirror = readFullAssistantJson;
+  window.__herexScrollAndReadCodeMirror = scrollAndReadCodeMirror;
   window.__herexReadCodeMirrorAsync = function herexReadCodeMirrorAsync() {
     return Promise.resolve(readFullAssistantJson());
   };
 
-  if (!window.__herexCmReader) {
+  // V2 listener: SCROLL uses the scroll-stitch reader (virtualized ChatGPT code blocks).
+  if (!window.__herexCmReaderV2) {
+    window.__herexCmReaderV2 = true;
     window.__herexCmReader = true;
     window.addEventListener("message", (event) => {
       if (event.source !== window) return;
       const data = event.data;
       if (!data || !data.requestId) return;
-      if (
-        data.type === "HEREX_READ_CODEMIRROR" ||
-        data.type === "HEREX_SCROLL_AND_READ_CODEMIRROR"
-      ) {
+      if (data.type === "HEREX_READ_CODEMIRROR") {
         const fn = window.__herexReadCodeMirror;
+        const text = typeof fn === "function" ? fn() : "";
+        window.postMessage({ type: "HEREX_CODEMIRROR_TEXT", text, requestId: data.requestId }, "*");
+      } else if (data.type === "HEREX_SCROLL_AND_READ_CODEMIRROR") {
+        const fn = window.__herexScrollAndReadCodeMirror || window.__herexReadCodeMirror;
         const text = typeof fn === "function" ? fn() : "";
         window.postMessage({ type: "HEREX_CODEMIRROR_TEXT", text, requestId: data.requestId }, "*");
       }

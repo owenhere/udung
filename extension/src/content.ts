@@ -1655,18 +1655,110 @@ async function captureAssistantJsonFromEditor(
   onProgress?: (status: string) => void,
   expectQa = false
 ): Promise<string> {
-  onProgress?.("Reading full JSON from ChatGPT editor…");
+  const expected = expectedCodeBlockLength(getLastAssistantTurnEl() ?? document.body);
+  onProgress?.(
+    expected > 0
+      ? `Reading full JSON from ChatGPT editor (expect ~${expected} chars)…`
+      : "Reading full JSON from ChatGPT editor…"
+  );
+
   const fromBg = await readCodeMirrorViaBackground();
-  const fromPage =
+  let fromPage =
     fromBg.length > 80
       ? ""
-      : await readCodeMirrorViaPostMessage("HEREX_READ_CODEMIRROR", 1200);
+      : await readCodeMirrorViaPostMessage("HEREX_READ_CODEMIRROR", 1500);
+
+  // Virtualized viewers often expose only ~50–200 visible chars until we scroll-stitch.
+  const bestSoFar = Math.max(fromBg.length, fromPage.length);
+  if (expected > 500 && bestSoFar < expected * 0.5) {
+    onProgress?.(`Editor JSON incomplete (${bestSoFar}/${expected} chars) — scrolling code block…`);
+    const scrolled = await readCodeMirrorViaPostMessage("HEREX_SCROLL_AND_READ_CODEMIRROR", 8000);
+    if (scrolled.length > fromPage.length) fromPage = scrolled;
+    if (scrolled.length > fromBg.length && fromBg.length < 80) {
+      // keep scrolled as page candidate
+    }
+  }
+
+  let fromCopy = "";
+  const afterScroll = Math.max(fromBg.length, fromPage.length);
+  if (
+    !expectQa &&
+    ((expected > 500 && afterScroll < expected * 0.5) ||
+      (afterScroll < 400 && expected === 0))
+  ) {
+    onProgress?.("Editor still truncated — copying code block via ChatGPT Copy…");
+    fromCopy = await copyLastAssistantCodeBlockToText();
+  }
+
   const fromDom = getLastAssistantRawText();
-  const best = pickBestJsonCandidate([fromBg, fromPage, fromDom], expectQa);
+  const best = pickBestJsonCandidate([fromBg, fromPage, fromCopy, fromDom], expectQa);
   if (expectQa ? isQaReplyJson(best) : isCompleteReplyJson(best)) {
-    return completeJsonFromText(best) || extractValidJsonString(best) || best;
+    const parsed = completeJsonFromText(best) || extractValidJsonString(best) || best;
+    // Reject tiny fragments when ChatGPT advertised a large code block.
+    if (!expectQa && expected > 1000 && parsed.length < expected * 0.35) {
+      return best; // still incomplete — caller will keep polling
+    }
+    return parsed;
   }
   return expectQa && !isQaReplyJson(best) ? "" : best;
+}
+
+async function copyLastAssistantCodeBlockToText(): Promise<string> {
+  const turn = getLastAssistantTurnEl();
+  if (!turn) return "";
+
+  const before = await readClipboardTextSafe();
+  const buttons = Array.from(turn.querySelectorAll<HTMLButtonElement>("button"));
+  const copyBtn =
+    [...buttons].reverse().find((btn) => {
+      if (!isVisibleElement(btn)) return false;
+      const label = [
+        btn.getAttribute("aria-label") || "",
+        btn.getAttribute("title") || "",
+        btn.textContent || "",
+        btn.getAttribute("data-testid") || "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!/\bcopy\b/.test(label)) return false;
+      if (/copied|copy link|copy conversation/.test(label)) return false;
+      // Prefer buttons near a code block.
+      const nearCode = btn.closest("pre, .cm-editor, #code-block-viewer, [class*='code']");
+      return Boolean(nearCode) || /copy code|copy text|copy/.test(label);
+    }) ||
+    buttons.find((btn) => {
+      if (!isVisibleElement(btn)) return false;
+      const label = (btn.getAttribute("aria-label") || btn.textContent || "").toLowerCase();
+      return /^copy$|copy code|copy text/.test(label.trim());
+    });
+
+  if (!copyBtn) return "";
+
+  try {
+    copyBtn.focus();
+    copyBtn.click();
+  } catch {
+    return "";
+  }
+
+  // ChatGPT briefly shows "Copied" — give clipboard a moment.
+  for (let i = 0; i < 10; i++) {
+    await sleep(120);
+    const text = await readClipboardTextSafe();
+    if (!text || text === before) continue;
+    if (looksLikeGptPrompt(text) || looksLikeJobInputPayload(text)) continue;
+    if (text.includes("{") || text.includes("[")) return text.trim();
+  }
+  return "";
+}
+
+async function readClipboardTextSafe(): Promise<string> {
+  try {
+    const text = await navigator.clipboard.readText();
+    return String(text || "").trim();
+  } catch {
+    return "";
+  }
 }
 
 function extractCodeMirrorBlock(root: ParentNode): string {
@@ -2497,12 +2589,19 @@ async function submitPromptAndGetCode(
     throw new Error("Timed out waiting for the new ChatGPT reply to finish.");
   }
 
-  emitProgress("Stop answering gone — reading JSON from editor…");
-  await sleep(400);
+  emitProgress("Stop answering gone — waiting for editor to finish hydrating…");
+  // Large resume JSON often lands in a virtualized code viewer after Stop disappears.
+  const hydrateMs = 1200;
+  await sleep(hydrateMs);
 
   const expectQa = looksLikeGptPrompt(prompt);
   let raw = "";
-  const captureDeadline = Date.now() + Math.min(timeoutMs, 45000);
+  const expectedHint = expectedCodeBlockLength(getLastAssistantTurnEl() ?? document.body);
+  const captureWindowMs = Math.min(
+    timeoutMs,
+    expectedHint > 8000 ? 120000 : expectedHint > 2000 ? 90000 : 60000
+  );
+  const captureDeadline = Date.now() + captureWindowMs;
   while (Date.now() < captureDeadline) {
     throwIfChatGptOperationCancelled(operationEpoch);
     if (hasVisibleStopButton()) {
@@ -2512,28 +2611,37 @@ async function submitPromptAndGetCode(
         operationEpoch,
         { timeoutMs, intervalMs: 150 }
       );
-      await sleep(400);
+      await sleep(600);
     }
     raw = await captureAssistantJsonFromEditor(emitProgress, expectQa);
     const qaSlice = expectQa ? bestQaJsonFromText(raw) : null;
     if (qaSlice) raw = qaSlice;
     if (!qaSlice && (isEchoOfSentPrompt(raw, prompt) || looksLikeGptPrompt(raw) || looksLikeJobInputPayload(raw))) {
       emitProgress("Ignored ChatGPT prompt — waiting for assistant JSON…");
-      await sleep(250);
+      await sleep(300);
       continue;
     }
-    const complete = expectQa ? Boolean(qaSlice) && qaReplyCoversPrompt(raw, prompt) : isCompleteReplyJson(raw);
-    if (complete) {
-      const parsed = completeJsonFromText(raw) || extractValidJsonString(raw) || raw;
+    const expected = expectedCodeBlockLength(getLastAssistantTurnEl() ?? document.body);
+    const parsed = completeJsonFromText(raw) || extractValidJsonString(raw) || raw;
+    const structurallyComplete = expectQa
+      ? Boolean(qaSlice) && qaReplyCoversPrompt(raw, prompt)
+      : isCompleteReplyJson(parsed);
+    // ChatGPT data-end advertises full code length; reject tiny virtualized windows.
+    const lengthOk =
+      expectQa ||
+      expected <= 0 ||
+      parsed.length >= Math.min(expected * 0.55, expected - 80) ||
+      (structurallyComplete && parsed.length >= 1500);
+
+    if (structurallyComplete && lengthOk) {
       raw = parsed;
       emitProgress(`JSON ready (${parsed.length} chars).`);
       break;
     }
-    const expected = expectedCodeBlockLength(getLastAssistantTurnEl() ?? document.createElement("div"));
     emitProgress(
       `Editor JSON incomplete (${raw.length}${expected ? `/${expected}` : ""} chars) — reading full document…`
     );
-    await sleep(250);
+    await sleep(400);
   }
 
   const qaSlice = bestQaJsonFromText(raw);
@@ -2548,8 +2656,11 @@ async function submitPromptAndGetCode(
     throw new Error("Could not read ChatGPT JSON answers from the assistant message");
   }
   if (!expectQa && !isCompleteReplyJson(raw)) {
+    const expected = expectedCodeBlockLength(getLastAssistantTurnEl() ?? document.body);
     throw new Error(
-      "ChatGPT reply finished, but a complete resume JSON object was not available yet"
+      `ChatGPT reply finished, but a complete resume JSON object was not available yet` +
+        ` (got ${raw.length}${expected ? `/${expected}` : ""} chars). ` +
+        `Keep Session A focused and retry — large code blocks are virtualized and need a full editor read.`
     );
   }
   if (

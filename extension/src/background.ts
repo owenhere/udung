@@ -478,8 +478,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           func: () => {
             const w = window as Window & {
               __herexReadCodeMirror?: () => string;
+              __herexScrollAndReadCodeMirror?: () => string;
             };
-            return typeof w.__herexReadCodeMirror === "function" ? w.__herexReadCodeMirror() : "";
+            const direct =
+              typeof w.__herexReadCodeMirror === "function" ? w.__herexReadCodeMirror() : "";
+            if (direct && direct.length >= 500) return direct;
+            const scrolled =
+              typeof w.__herexScrollAndReadCodeMirror === "function"
+                ? w.__herexScrollAndReadCodeMirror()
+                : "";
+            return scrolled.length > direct.length ? scrolled : direct;
           },
         });
         sendResponse({ ok: true, text: String(results?.[0]?.result || "") });
