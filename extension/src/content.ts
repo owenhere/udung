@@ -1679,6 +1679,15 @@ function isRootResumeJson(text: string): boolean {
     if (Array.isArray(obj.exp) || Array.isArray(obj.experience)) return true;
     if (obj.exp_add != null || obj.skills_add != null) return true;
     if (typeof obj.info === "object" && obj.info) return true;
+    // Generate prompt asks for full updated profile using the input schema:
+    // `{ company, title, jd, profile: { info, exp, skills, ... }, ... }`.
+    const profile = obj.profile;
+    if (profile && typeof profile === "object" && !Array.isArray(profile)) {
+      const p = profile as Record<string, unknown>;
+      if (Array.isArray(p.exp) || Array.isArray(p.experience)) return true;
+      if (typeof p.info === "object" && p.info) return true;
+      if (Array.isArray(p.skills) || Array.isArray(p.Skills)) return true;
+    }
     return false;
   } catch {
     return false;
@@ -1907,12 +1916,44 @@ function extractCodeMirrorBlock(root: ParentNode): string {
 }
 
 function looksLikeJobInputPayload(text: string): boolean {
-  // Full job JSON we paste into ChatGPT — never treat as the assistant update/generate reply.
-  return (
-    text.includes('"jd"') &&
-    text.includes('"profile"') &&
-    (text.includes('"company"') || text.includes('"title"'))
-  );
+  // Raw job JSON we paste into ChatGPT. Generate replies often reuse the same outer
+  // schema ({ jd, profile, company, ... }) with a filled profile — those are answers.
+  if (
+    !(
+      text.includes('"jd"') &&
+      text.includes('"profile"') &&
+      (text.includes('"company"') || text.includes('"title"'))
+    )
+  ) {
+    return false;
+  }
+  if (text.includes('"original"') && text.includes('"updated"')) return false;
+  if (text.includes('"exp_add"') || text.includes('"skills_add"')) return false;
+
+  try {
+    const parsed = completeJsonFromText(text) || extractValidJsonString(text);
+    if (parsed) {
+      const obj = JSON.parse(parsed) as Record<string, unknown>;
+      const profile = obj.profile;
+      if (profile && typeof profile === "object" && !Array.isArray(profile)) {
+        const p = profile as Record<string, unknown>;
+        const hasInfo = typeof p.info === "object" && p.info != null;
+        const hasExp = Array.isArray(p.exp) || Array.isArray(p.experience);
+        const hasSkills = Array.isArray(p.skills) || Array.isArray(p.Skills);
+        if (hasInfo && (hasExp || hasSkills)) return false;
+      }
+      if (typeof obj.info === "object" && obj.info) return false;
+      if (Array.isArray(obj.exp) || Array.isArray(obj.experience)) return false;
+    }
+  } catch {
+    /* fall through */
+  }
+
+  // Heuristic: unprocessed queue file without a readable nested profile body.
+  if (/"info"\s*:\s*\{/.test(text) && (/"exp"\s*:\s*\[/.test(text) || /"experience"\s*:\s*\[/.test(text))) {
+    return false;
+  }
+  return true;
 }
 
 function looksLikeGptPrompt(text: string): boolean {

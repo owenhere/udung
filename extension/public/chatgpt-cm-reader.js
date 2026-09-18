@@ -453,23 +453,99 @@
   }
 
   function ensureClipboardWriteHook() {
-    if (window.__herexClipboardWriteHooked) return;
-    window.__herexClipboardWriteHooked = true;
-    window.__herexLastClipboardWrite = "";
-    try {
-      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") return;
-      const original = navigator.clipboard.writeText.bind(navigator.clipboard);
-      navigator.clipboard.writeText = function herexClipboardWriteText(text) {
-        try {
-          window.__herexLastClipboardWrite = String(text || "");
-        } catch (_) {
-          /* ignore */
+    window.__herexLastClipboardWrite = window.__herexLastClipboardWrite || "";
+
+    var capture = function (text) {
+      try {
+        var s = String(text || "");
+        if (s) window.__herexLastClipboardWrite = s;
+      } catch (_) {
+        /* ignore */
+      }
+    };
+
+    if (!window.__herexClipboardWriteTextHooked) {
+      window.__herexClipboardWriteTextHooked = true;
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          var originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+          navigator.clipboard.writeText = function herexClipboardWriteText(text) {
+            capture(text);
+            return originalWriteText(text);
+          };
         }
-        return original(text);
-      };
-    } catch (_) {
-      /* ignore */
+      } catch (_) {
+        /* ignore */
+      }
     }
+
+    // ChatGPT often uses clipboard.write(ClipboardItem) — not writeText.
+    if (!window.__herexClipboardWriteApiHooked) {
+      window.__herexClipboardWriteApiHooked = true;
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.write === "function") {
+          var originalWrite = navigator.clipboard.write.bind(navigator.clipboard);
+          navigator.clipboard.write = async function herexClipboardWrite(items) {
+            try {
+              var list = items || [];
+              for (var i = 0; i < list.length; i++) {
+                var item = list[i];
+                if (!item || typeof item.getType !== "function") continue;
+                var types = item.types || [];
+                if (types.indexOf("text/plain") >= 0) {
+                  try {
+                    var blob = await item.getType("text/plain");
+                    capture(await blob.text());
+                  } catch (_) {
+                    /* ignore */
+                  }
+                }
+              }
+            } catch (_) {
+              /* ignore */
+            }
+            return originalWrite(items);
+          };
+        }
+      } catch (_) {
+        /* ignore */
+      }
+    }
+
+    if (!window.__herexClipboardCopyEventHooked) {
+      window.__herexClipboardCopyEventHooked = true;
+      try {
+        document.addEventListener(
+          "copy",
+          function (event) {
+            try {
+              var data = event.clipboardData && event.clipboardData.getData("text/plain");
+              if (data) capture(data);
+            } catch (_) {
+              /* ignore */
+            }
+          },
+          true
+        );
+      } catch (_) {
+        /* ignore */
+      }
+    }
+
+    // Legacy flag used by older injected builds.
+    window.__herexClipboardWriteHooked = true;
+  }
+
+  function looksLikeJobInputOnly(text) {
+    var t = String(text || "");
+    if (!(t.includes('"jd"') && t.includes('"profile"'))) return false;
+    // Generate/update replies often reuse the outer job schema with a real profile inside.
+    if (t.includes('"original"') && t.includes('"updated"')) return false;
+    if (t.includes('"exp_add"') || t.includes('"skills_add"')) return false;
+    if (/"info"\s*:\s*\{/.test(t) && (/"exp"\s*:\s*\[/.test(t) || /"experience"\s*:\s*\[/.test(t) || /"skills"\s*:\s*\[/.test(t))) {
+      return false;
+    }
+    return t.includes('"company"') || t.includes('"title"');
   }
 
   function copyButtonLabel(btn) {
@@ -546,12 +622,20 @@
       } catch (_) {
         continue;
       }
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 30; i++) {
         await sleepMs(100);
-        const text = String(window.__herexLastClipboardWrite || "").trim();
+        let text = String(window.__herexLastClipboardWrite || "").trim();
+        // After Click, MAIN-world clipboard read often works (user-gesture).
+        if (!text || text === before) {
+          try {
+            text = String((await navigator.clipboard.readText()) || "").trim();
+          } catch (_) {
+            text = "";
+          }
+        }
         if (!text || text === before) continue;
         if (looksLikePrompt(text)) continue;
-        if (text.includes('"jd"') && text.includes('"profile"') && text.includes('"company"')) continue;
+        if (looksLikeJobInputOnly(text)) continue;
         if (text.includes("{") || text.includes("[")) return text;
       }
     }
@@ -565,11 +649,13 @@
     return Promise.resolve(readFullAssistantJson());
   };
 
-  // V3 listener: SCROLL + Copy-button capture (virtualized ChatGPT code blocks).
-  if (!window.__herexCmReaderV3) {
+  // V4: clipboard.write + copy-event capture (ChatGPT no longer only uses writeText).
+  if (!window.__herexCmReaderV4) {
+    window.__herexCmReaderV4 = true;
     window.__herexCmReaderV3 = true;
     window.__herexCmReaderV2 = true;
     window.__herexCmReader = true;
+    ensureClipboardWriteHook();
     window.addEventListener("message", (event) => {
       if (event.source !== window) return;
       const data = event.data;
