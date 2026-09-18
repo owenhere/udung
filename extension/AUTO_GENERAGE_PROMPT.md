@@ -1678,7 +1678,7 @@ The final Skills section should resemble this level of clarity:
     },
     {
       "category": "Agent Frameworks & Retrieval",
-      "skills": [
+  "skills": [
         "LangChain",
         "LangGraph",
         "CrewAI",

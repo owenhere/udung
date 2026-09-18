@@ -452,14 +452,122 @@
     return best;
   }
 
+  function ensureClipboardWriteHook() {
+    if (window.__herexClipboardWriteHooked) return;
+    window.__herexClipboardWriteHooked = true;
+    window.__herexLastClipboardWrite = "";
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") return;
+      const original = navigator.clipboard.writeText.bind(navigator.clipboard);
+      navigator.clipboard.writeText = function herexClipboardWriteText(text) {
+        try {
+          window.__herexLastClipboardWrite = String(text || "");
+        } catch (_) {
+          /* ignore */
+        }
+        return original(text);
+      };
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  function copyButtonLabel(btn) {
+    return [
+      btn.getAttribute("aria-label") || "",
+      btn.getAttribute("title") || "",
+      btn.getAttribute("data-testid") || "",
+      btn.textContent || "",
+    ]
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  }
+
+  function isCopyActionButton(btn) {
+    if (!btn || btn.disabled) return false;
+    const label = copyButtonLabel(btn);
+    if (!/\bcopy\b/.test(label)) return false;
+    if (/copied|copy link|copy conversation|share|bookmark/.test(label)) return false;
+    return true;
+  }
+
+  function findAssistantCopyButtons(root) {
+    if (!root) return [];
+    const buttons = Array.from(root.querySelectorAll("button"));
+    const scored = [];
+    for (let i = 0; i < buttons.length; i++) {
+      const btn = buttons[i];
+      if (!isCopyActionButton(btn)) continue;
+      const label = copyButtonLabel(btn);
+      let score = 10;
+      // Prefer code-block Copy (clean JSON) over message-footer Copy.
+      if (btn.closest("pre, .cm-editor, #code-block-viewer, [class*='code-block']")) score += 100;
+      if (/copy code/.test(label)) score += 40;
+      if (/^copy$/.test((btn.getAttribute("aria-label") || "").trim().toLowerCase())) score += 20;
+      // Message-end Copy (user-facing icon after the answer) still useful.
+      if (btn.closest('[class*="action"], [class*="toolbar"], nav, footer')) score += 15;
+      // Prefer later buttons in the turn (footer actions).
+      score += i * 0.01;
+      scored.push({ btn: btn, score: score });
+    }
+    scored.sort(function (a, b) {
+      return b.score - a.score;
+    });
+    return scored.map(function (row) {
+      return row.btn;
+    });
+  }
+
+  function sleepMs(ms) {
+    return new Promise(function (resolve) {
+      setTimeout(resolve, ms);
+    });
+  }
+
+  /**
+   * Click ChatGPT's Copy control and capture what the page writes to the clipboard.
+   * More reliable than reading clipboard from the extension isolated world.
+   */
+  async function copyAssistantJsonViaClipboard() {
+    ensureClipboardWriteHook();
+    const root = lastAssistantRoot() || document.body;
+    const buttons = findAssistantCopyButtons(root);
+    if (!buttons.length) return "";
+
+    const before = String(window.__herexLastClipboardWrite || "");
+    for (let b = 0; b < buttons.length; b++) {
+      const btn = buttons[b];
+      try {
+        window.__herexLastClipboardWrite = "";
+        btn.focus();
+        btn.click();
+      } catch (_) {
+        continue;
+      }
+      for (let i = 0; i < 20; i++) {
+        await sleepMs(100);
+        const text = String(window.__herexLastClipboardWrite || "").trim();
+        if (!text || text === before) continue;
+        if (looksLikePrompt(text)) continue;
+        if (text.includes('"jd"') && text.includes('"profile"') && text.includes('"company"')) continue;
+        if (text.includes("{") || text.includes("[")) return text;
+      }
+    }
+    return "";
+  }
+
   window.__herexReadCodeMirror = readFullAssistantJson;
   window.__herexScrollAndReadCodeMirror = scrollAndReadCodeMirror;
+  window.__herexCopyAssistantJson = copyAssistantJsonViaClipboard;
   window.__herexReadCodeMirrorAsync = function herexReadCodeMirrorAsync() {
     return Promise.resolve(readFullAssistantJson());
   };
 
-  // V2 listener: SCROLL uses the scroll-stitch reader (virtualized ChatGPT code blocks).
-  if (!window.__herexCmReaderV2) {
+  // V3 listener: SCROLL + Copy-button capture (virtualized ChatGPT code blocks).
+  if (!window.__herexCmReaderV3) {
+    window.__herexCmReaderV3 = true;
     window.__herexCmReaderV2 = true;
     window.__herexCmReader = true;
     window.addEventListener("message", (event) => {
@@ -474,6 +582,21 @@
         const fn = window.__herexScrollAndReadCodeMirror || window.__herexReadCodeMirror;
         const text = typeof fn === "function" ? fn() : "";
         window.postMessage({ type: "HEREX_CODEMIRROR_TEXT", text, requestId: data.requestId }, "*");
+      } else if (data.type === "HEREX_COPY_ASSISTANT_JSON") {
+        const fn = window.__herexCopyAssistantJson;
+        Promise.resolve(typeof fn === "function" ? fn() : "")
+          .then(function (text) {
+            window.postMessage(
+              { type: "HEREX_CODEMIRROR_TEXT", text: String(text || ""), requestId: data.requestId },
+              "*"
+            );
+          })
+          .catch(function () {
+            window.postMessage(
+              { type: "HEREX_CODEMIRROR_TEXT", text: "", requestId: data.requestId },
+              "*"
+            );
+          });
       }
     });
   }

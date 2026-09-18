@@ -349,6 +349,70 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Keep ChatGPT's conversation pinned to the latest tokens while GPT is writing. */
+function scrollChatGptThreadToEnd(): void {
+  try {
+    const turn = getLastAssistantTurnEl();
+    if (turn) {
+      turn.scrollIntoView({ block: "end", inline: "nearest", behavior: "auto" });
+    }
+
+    const candidates: HTMLElement[] = [];
+    const seen = new Set<HTMLElement>();
+    const push = (el: Element | null | undefined) => {
+      if (!el || !(el instanceof HTMLElement) || seen.has(el)) return;
+      seen.add(el);
+      candidates.push(el);
+    };
+
+    push(document.querySelector("main"));
+    push(document.querySelector('[class*="react-scroll"]'));
+    push(document.querySelector('[data-testid="conversation-turns"]'));
+    push(turn?.parentElement ?? null);
+
+    // Walk ancestors of the last turn / composer for the real overflow scroller.
+    let node: HTMLElement | null = turn || getComposerRoot();
+    for (let i = 0; i < 12 && node; i++) {
+      push(node);
+      node = node.parentElement;
+    }
+
+    let best: HTMLElement | null = null;
+    let bestScore = 0;
+    for (const el of candidates) {
+      const style = window.getComputedStyle(el);
+      const overflowY = style.overflowY || style.overflow || "";
+      const canScroll =
+        el.scrollHeight > el.clientHeight + 40 &&
+        (/auto|scroll|overlay/i.test(overflowY) || el === document.documentElement);
+      if (!canScroll) continue;
+      const score = el.scrollHeight - el.clientHeight;
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+
+    if (best) {
+      best.scrollTop = best.scrollHeight;
+    } else {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+    }
+
+    // Also nudge any nested code viewer so new lines stay mounted near the bottom.
+    const codeScrollers = (turn || document).querySelectorAll<HTMLElement>(
+      ".cm-scroller, #code-block-viewer, pre[data-end], [class*='overflow-auto'], [class*='overflow-y']"
+    );
+    for (const scroller of codeScrollers) {
+      if (scroller.scrollHeight > scroller.clientHeight + 20) {
+        scroller.scrollTop = scroller.scrollHeight;
+      }
+    }
+  } catch {
+    /* ignore scroll failures */
+  }
+}
+
 function getFirstElement<T extends Element>(selectors: string[]): T | null {
   for (const selector of selectors) {
     const el = document.querySelector(selector);
@@ -1488,7 +1552,10 @@ function codeMirror6DocText(el: Element | null): string {
 /** Isolated world cannot see page `cmView`. Ask the MAIN-world reader for the full doc. */
 let cmReadSeq = 0;
 function readCodeMirrorViaPostMessage(
-  messageType: "HEREX_READ_CODEMIRROR" | "HEREX_SCROLL_AND_READ_CODEMIRROR",
+  messageType:
+    | "HEREX_READ_CODEMIRROR"
+    | "HEREX_SCROLL_AND_READ_CODEMIRROR"
+    | "HEREX_COPY_ASSISTANT_JSON",
   timeoutMs: number
 ): Promise<string> {
   const requestId = `cm-${Date.now()}-${++cmReadSeq}`;
@@ -1514,6 +1581,23 @@ function readCodeMirrorViaBackground(): Promise<string> {
     try {
       chrome.runtime.sendMessage(
         { action: "readPageWorldCodeMirror" },
+        (res) => {
+          void chrome.runtime.lastError;
+          resolve(String(res?.text || "").trim());
+        }
+      );
+    } catch {
+      resolve("");
+    }
+  });
+}
+
+/** Click ChatGPT Copy in MAIN world and capture clipboard.writeText payload. */
+function copyAssistantJsonViaBackground(): Promise<string> {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(
+        { action: "copyPageWorldAssistantJson" },
         (res) => {
           void chrome.runtime.lastError;
           resolve(String(res?.text || "").trim());
@@ -1656,6 +1740,29 @@ async function captureAssistantJsonFromEditor(
   expectQa = false
 ): Promise<string> {
   const expected = expectedCodeBlockLength(getLastAssistantTurnEl() ?? document.body);
+
+  // Resume/generate: prefer ChatGPT Copy (code-block or answer-end icon).
+  // Virtualized editors often report 0 visible chars even when GPT finished.
+  let fromCopy = "";
+  if (!expectQa) {
+    onProgress?.(
+      expected > 0
+        ? `Copying ChatGPT answer via Copy icon (expect ~${expected} chars)…`
+        : "Copying ChatGPT answer via Copy icon…"
+    );
+    fromCopy = await copyLastAssistantCodeBlockToText();
+    const copyParsed =
+      completeJsonFromText(fromCopy) || extractValidJsonString(fromCopy) || fromCopy;
+    if (
+      isCompleteReplyJson(copyParsed) &&
+      (expected <= 0 ||
+        copyParsed.length >= Math.min(expected * 0.55, expected - 80) ||
+        copyParsed.length >= 1500)
+    ) {
+      return copyParsed;
+    }
+  }
+
   onProgress?.(
     expected > 0
       ? `Reading full JSON from ChatGPT editor (expect ~${expected} chars)…`
@@ -1669,29 +1776,26 @@ async function captureAssistantJsonFromEditor(
       : await readCodeMirrorViaPostMessage("HEREX_READ_CODEMIRROR", 1500);
 
   // Virtualized viewers often expose only ~50–200 visible chars until we scroll-stitch.
-  const bestSoFar = Math.max(fromBg.length, fromPage.length);
+  const bestSoFar = Math.max(fromBg.length, fromPage.length, fromCopy.length);
   if (expected > 500 && bestSoFar < expected * 0.5) {
     onProgress?.(`Editor JSON incomplete (${bestSoFar}/${expected} chars) — scrolling code block…`);
     const scrolled = await readCodeMirrorViaPostMessage("HEREX_SCROLL_AND_READ_CODEMIRROR", 8000);
     if (scrolled.length > fromPage.length) fromPage = scrolled;
-    if (scrolled.length > fromBg.length && fromBg.length < 80) {
-      // keep scrolled as page candidate
-    }
   }
 
-  let fromCopy = "";
-  const afterScroll = Math.max(fromBg.length, fromPage.length);
+  // Retry Copy after scroll if still truncated (button may hydrate late).
+  const afterScroll = Math.max(fromBg.length, fromPage.length, fromCopy.length);
   if (
     !expectQa &&
-    ((expected > 500 && afterScroll < expected * 0.5) ||
-      (afterScroll < 400 && expected === 0))
+    !fromCopy &&
+    ((expected > 500 && afterScroll < expected * 0.5) || afterScroll < 400)
   ) {
-    onProgress?.("Editor still truncated — copying code block via ChatGPT Copy…");
+    onProgress?.("Editor still truncated — retrying ChatGPT Copy icon…");
     fromCopy = await copyLastAssistantCodeBlockToText();
   }
 
   const fromDom = getLastAssistantRawText();
-  const best = pickBestJsonCandidate([fromBg, fromPage, fromCopy, fromDom], expectQa);
+  const best = pickBestJsonCandidate([fromCopy, fromBg, fromPage, fromDom], expectQa);
   if (expectQa ? isQaReplyJson(best) : isCompleteReplyJson(best)) {
     const parsed = completeJsonFromText(best) || extractValidJsonString(best) || best;
     // Reject tiny fragments when ChatGPT advertised a large code block.
@@ -1704,14 +1808,24 @@ async function captureAssistantJsonFromEditor(
 }
 
 async function copyLastAssistantCodeBlockToText(): Promise<string> {
+  // 1) MAIN-world: click Copy and intercept clipboard.writeText (reliable).
+  let text = await copyAssistantJsonViaBackground();
+  if (!text) {
+    text = await readCodeMirrorViaPostMessage("HEREX_COPY_ASSISTANT_JSON", 5000);
+  }
+  if (text && !looksLikeGptPrompt(text) && !looksLikeJobInputPayload(text)) {
+    if (text.includes("{") || text.includes("[")) return text.trim();
+  }
+
+  // 2) Isolated-world fallback: click Copy + clipboard.readText (often blocked).
   const turn = getLastAssistantTurnEl();
   if (!turn) return "";
 
   const before = await readClipboardTextSafe();
   const buttons = Array.from(turn.querySelectorAll<HTMLButtonElement>("button"));
-  const copyBtn =
-    [...buttons].reverse().find((btn) => {
-      if (!isVisibleElement(btn)) return false;
+  const ranked = buttons
+    .map((btn, index) => {
+      if (!isVisibleElement(btn)) return null;
       const label = [
         btn.getAttribute("aria-label") || "",
         btn.getAttribute("title") || "",
@@ -1720,34 +1834,31 @@ async function copyLastAssistantCodeBlockToText(): Promise<string> {
       ]
         .join(" ")
         .toLowerCase();
-      if (!/\bcopy\b/.test(label)) return false;
-      if (/copied|copy link|copy conversation/.test(label)) return false;
-      // Prefer buttons near a code block.
-      const nearCode = btn.closest("pre, .cm-editor, #code-block-viewer, [class*='code']");
-      return Boolean(nearCode) || /copy code|copy text|copy/.test(label);
-    }) ||
-    buttons.find((btn) => {
-      if (!isVisibleElement(btn)) return false;
-      const label = (btn.getAttribute("aria-label") || btn.textContent || "").toLowerCase();
-      return /^copy$|copy code|copy text/.test(label.trim());
-    });
+      if (!/\bcopy\b/.test(label)) return null;
+      if (/copied|copy link|copy conversation|share/.test(label)) return null;
+      let score = 10 + index * 0.01;
+      if (btn.closest("pre, .cm-editor, #code-block-viewer, [class*='code']")) score += 100;
+      if (/copy code/.test(label)) score += 40;
+      if (/^copy$/.test((btn.getAttribute("aria-label") || "").trim().toLowerCase())) score += 25;
+      return { btn, score };
+    })
+    .filter((row): row is { btn: HTMLButtonElement; score: number } => Boolean(row))
+    .sort((a, b) => b.score - a.score);
 
-  if (!copyBtn) return "";
-
-  try {
-    copyBtn.focus();
-    copyBtn.click();
-  } catch {
-    return "";
-  }
-
-  // ChatGPT briefly shows "Copied" — give clipboard a moment.
-  for (let i = 0; i < 10; i++) {
-    await sleep(120);
-    const text = await readClipboardTextSafe();
-    if (!text || text === before) continue;
-    if (looksLikeGptPrompt(text) || looksLikeJobInputPayload(text)) continue;
-    if (text.includes("{") || text.includes("[")) return text.trim();
+  for (const { btn } of ranked) {
+    try {
+      btn.focus();
+      btn.click();
+    } catch {
+      continue;
+    }
+    for (let i = 0; i < 12; i++) {
+      await sleep(120);
+      const clip = await readClipboardTextSafe();
+      if (!clip || clip === before) continue;
+      if (looksLikeGptPrompt(clip) || looksLikeJobInputPayload(clip)) continue;
+      if (clip.includes("{") || clip.includes("[")) return clip.trim();
+    }
   }
   return "";
 }
@@ -2564,20 +2675,23 @@ async function submitPromptAndGetCode(
     // A new assistant turn must exist before completion can be accepted.
     if (countAssistantTurns() <= assistantTurnsBeforeSend) {
       goneTicks = 0;
+      scrollChatGptThreadToEnd();
       await sleep(150);
       continue;
     }
     if (hasVisibleStopButton()) {
       goneTicks = 0;
+      scrollChatGptThreadToEnd();
       const now = Date.now();
       if (now - lastStopEmit > 1500) {
         lastStopEmit = now;
-        emitProgress("Stop answering visible — GPT still writing…");
+        emitProgress("Stop answering visible — GPT still writing (scrolled to end)…");
       }
       await sleep(150);
       continue;
     }
     goneTicks += 1;
+    scrollChatGptThreadToEnd();
     if (goneTicks >= 4) break;
     await sleep(150);
   }
@@ -2589,10 +2703,12 @@ async function submitPromptAndGetCode(
     throw new Error("Timed out waiting for the new ChatGPT reply to finish.");
   }
 
+  scrollChatGptThreadToEnd();
   emitProgress("Stop answering gone — waiting for editor to finish hydrating…");
   // Large resume JSON often lands in a virtualized code viewer after Stop disappears.
   const hydrateMs = 1200;
   await sleep(hydrateMs);
+  scrollChatGptThreadToEnd();
 
   const expectQa = looksLikeGptPrompt(prompt);
   let raw = "";
@@ -2607,10 +2723,14 @@ async function submitPromptAndGetCode(
     if (hasVisibleStopButton()) {
       emitProgress("Stop answering came back — still writing…");
       await waitUntilForOperation(
-        () => !hasVisibleStopButton(),
+        () => {
+          scrollChatGptThreadToEnd();
+          return !hasVisibleStopButton();
+        },
         operationEpoch,
         { timeoutMs, intervalMs: 150 }
       );
+      scrollChatGptThreadToEnd();
       await sleep(600);
     }
     raw = await captureAssistantJsonFromEditor(emitProgress, expectQa);
@@ -2639,7 +2759,7 @@ async function submitPromptAndGetCode(
       break;
     }
     emitProgress(
-      `Editor JSON incomplete (${raw.length}${expected ? `/${expected}` : ""} chars) — reading full document…`
+      `Answer JSON incomplete (${raw.length}${expected ? `/${expected}` : ""} chars) — retrying Copy / editor…`
     );
     await sleep(400);
   }
@@ -2660,7 +2780,7 @@ async function submitPromptAndGetCode(
     throw new Error(
       `ChatGPT reply finished, but a complete resume JSON object was not available yet` +
         ` (got ${raw.length}${expected ? `/${expected}` : ""} chars). ` +
-        `Keep Session A focused and retry — large code blocks are virtualized and need a full editor read.`
+        `Keep Session A focused and retry — the extension clicks ChatGPT's Copy icon to capture the answer.`
     );
   }
   if (

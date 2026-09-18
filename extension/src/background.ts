@@ -502,6 +502,47 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.action === "copyPageWorldAssistantJson") {
+    const tabId = sender.tab?.id;
+    const frameId = sender.frameId;
+    if (tabId == null) {
+      sendResponse({ ok: false, text: "" });
+      return false;
+    }
+    const target: chrome.scripting.InjectionTarget = {
+      tabId,
+      ...(typeof frameId === "number" ? { frameIds: [frameId] } : {}),
+    };
+    void (async () => {
+      try {
+        await chrome.scripting.executeScript({
+          target,
+          world: "MAIN",
+          files: ["chatgpt-cm-reader.js"],
+        });
+        const results = await chrome.scripting.executeScript({
+          target,
+          world: "MAIN",
+          func: async () => {
+            const w = window as Window & {
+              __herexCopyAssistantJson?: () => Promise<string> | string;
+            };
+            if (typeof w.__herexCopyAssistantJson !== "function") return "";
+            return String((await w.__herexCopyAssistantJson()) || "");
+          },
+        });
+        sendResponse({ ok: true, text: String(results?.[0]?.result || "") });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          text: "",
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    })();
+    return true;
+  }
+
   if (msg.action === "startSingleBidJob") {
     if (isBidBatchRunning()) {
       sendResponse({ ok: false, error: "Bid job already running" });
