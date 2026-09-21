@@ -21,6 +21,6 @@ GOOGLE_APPLICATION_CREDENTIALS=./keys/service-account-key.json
 
 GMAIL_OAUTH_CLIENT_ID=542323712209-g6feho854vlhk7d7ofgh7qase9kfad2s.apps.googleusercontent.com
 GMAIL_OAUTH_CLIENT_SECRET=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
-# Local JobRight multi-account runner (jobright-runner/). Same value in jobright-runner/.env
+# Local JobRight multi-account runner (must match jobright-runner/.env)
 JOBRIGHT_RUNNER_SECRET=change-me-to-a-long-random-string
 

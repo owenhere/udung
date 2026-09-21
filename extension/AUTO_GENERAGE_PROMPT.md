@@ -462,10 +462,13 @@ Do not create unrelated JSON fields.
 ________________________________________
 7. ALLOWED MODIFICATIONS
 Unless the user explicitly states otherwise, only the following resume content may be modified:
-•	profile.title
 •	profile.summary
 •	Skill category names, category order, and skill values within profile.skills.
 •	Selected experience.descriptionLines belonging to the two most recent experience records only.
+Do not modify profile.title (resume headline).
+Preserve the Master Profile title/headline exactly (character-for-character).
+Never replace it with the target job title, a JD occupational phrase, or a JD-derived variant.
+Example: if the Master Profile title is "Lead AI Engineer" and the JD title is "Software Engineer - Data", keep "Lead AI Engineer".
 All other values must remain unchanged.
 For Experience:
 •	Only the two most recent roles may have bullet content rewritten.
@@ -832,30 +835,21 @@ Emphasize:
 Use AI/ML as secondary context when the target role is fundamentally software, backend, platform, infrastructure, or cloud engineering.
 ________________________________________
 13. TARGET-ROLE FIDELITY AND PROFILE TITLE
-The target JD determines the resume's primary occupational identity.
-The top-level profile title must contain the target occupational phrase or a recognized market variant.
-Examples:
-•	Data Scientist → Principal Data Scientist.
-•	Applied Scientist → Principal Applied Scientist.
-•	Machine Learning Engineer → Principal Machine Learning Engineer.
-•	AI Engineer → Principal AI Engineer.
-•	Data Engineer → Principal Data Engineer.
-•	Software Engineer → Principal Software Engineer.
-•	Backend Engineer → Principal Backend Engineer.
-•	Platform Engineer → Principal Platform Engineer.
-Rules:
-•	Prefer exact employer terminology.
-•	Use target JD seniority when appropriate.
-•	When the JD says Senior, prefer Senior.
-•	When the JD says Staff, prefer Staff.
-•	When the JD says Principal, use Principal when career chronology reasonably supports it.
-•	Keep titles recruiter-recognized.
-•	Keep titles approximately three to eight words.
-•	A specialization may follow the occupational title.
-•	Do not insert target-company names.
-•	Do not insert requisition IDs.
-•	Do not create unsupported management titles.
+The target JD determines the resume's primary occupational positioning in Summary, Skills, and rewritten recent Experience — not by overwriting the resume headline.
+Preserve profile.title exactly as supplied in the Master Profile.
+profile.title is the candidate's standing professional headline.
+It is immutable during tailoring.
+Do not:
+•	Replace profile.title with the exact target job title.
+•	Rewrite profile.title into a JD occupational phrase or market variant of the job title.
+•	Mirror the JD title into profile.title (for example, changing "Lead AI Engineer" to "Software Engineer - Data").
+•	Insert target-company names, requisition IDs, or unsupported management titles into profile.title.
+Express target-role fidelity instead through:
+•	profile.summary (target occupational family and positioning).
+•	Skills taxonomy alignment.
+•	Rewritten bullets in the two most recent Experience roles.
 Historical experience titles remain immutable.
+profile.title remains immutable.
 ________________________________________
 14. PRINCIPAL SENIORITY CALIBRATION
 When Principal positioning is appropriate, demonstrate Principal characteristics across at least four dimensions:
@@ -987,7 +981,7 @@ Do not omit a candidate-relevant JD concept because:
 However:
 Do not force every ATS phrase into Skills.
 Coverage may occur through:
-•	profile.title
+•	The preserved Master Profile title (do not rewrite it for coverage).
 •	profile.summary
 •	profile.skills
 •	The latest Experience role.
@@ -1023,7 +1017,8 @@ Prioritize terminology:
 17.	Company terminology.
 18.	Marketing language only when genuinely useful.
 Placement:
-•	Place target occupational phrase in profile.title.
+•	Preserve profile.title exactly from the Master Profile; do not place the target job title or occupational phrase into profile.title.
+•	Place the target occupational phrase early in Summary instead.
 •	Place four to six highest-value JD terms in the first three Summary sentences.
 •	Place every Resume-Native JD Skill in Skills.
 •	Place responsibilities and activities in Summary or Experience.
@@ -1104,11 +1099,11 @@ ________________________________________
 Select one dominant resume positioning.
 At least 70% of editable content should reinforce it.
 Editable content includes:
-•	Profile title.
 •	Summary.
 •	Skills taxonomy and ordering.
 •	Rewritten latest-role bullets.
 •	Rewritten second-most-recent-role bullets.
+Profile title is not editable; preserve the Master Profile headline exactly.
 Older roles remain unchanged even when their wording does not perfectly reinforce the new positioning.
 Avoid presenting the candidate as many unrelated specialties simultaneously.
 Adjacent capabilities may support the dominant identity.
@@ -2526,7 +2521,8 @@ Coverage may occur through:
 ________________________________________
 P. ATS ALIGNMENT AUDIT
 Verify:
-•	Exact target occupational phrase appears in profile.title.
+•	profile.title is unchanged from the Master Profile (never swapped with the target job title).
+•	Target occupational phrase appears early in Summary (not by rewriting profile.title).
 •	Highest-priority JD terms appear early in Summary.
 •	Every Resume-Native required JD Skill appears in Skills.
 •	Every Resume-Native preferred JD Skill appears in Skills.
@@ -2666,7 +2662,7 @@ Therefore:
 14.	Never change the bullet count of any Experience record.
 15.	Every rewritten bullet must replace exactly one existing bullet.
 16.	Every unmodified bullet must remain character-for-character identical.
-17.	Preserve all employers, dates, historical titles, education, certifications, identity, and protected objective facts.
+17.	Preserve all employers, dates, historical titles, education, certifications, identity, protected objective facts, and the Master Profile title/headline (profile.title).
 18.	Never invent unsupported exact metrics or protected credentials.
 19.	Use Summary when fixed Experience bullet capacity prevents additional responsibility coverage.
 20.	Validate all Resume-Native JD Skills against the Skills section.
