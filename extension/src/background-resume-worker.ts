@@ -259,11 +259,18 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
         const jsonText = JSON.stringify(next.data);
 
         const isStickyChatError = (message: string) =>
-          /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response/i.test(
+          /CHATGPT_STUCK|still generating|Prompt input not found|Unable to set prompt|Could not insert|Send button not|did not start generating|message channel closed|timed out|frame response|Scraped ChatGPT prompt|job input JSON instead of update/i.test(
             message
           );
 
         const submitPrompt = async () => {
+          // Display sleep / unfocused window throttles the chatgpt.com iframe so Copy
+          // often grabs the user prompt instead of the assistant JSON.
+          try {
+            await activateChatGptFramesTab(tabId);
+          } catch {
+            // ignore
+          }
           emit({
             status: `ChatGPT: insert + wait for reply (${jsonText.length} chars)…`,
           });

@@ -2,6 +2,7 @@ import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import puppeteer, { type Browser, type BrowserContext } from "puppeteer";
+import { withChromeExecutable } from "./chrome.js";
 import { assertConfig, config } from "./config.js";
 import {
   clearHerexSessionCookie,
@@ -87,11 +88,13 @@ async function abortActiveRun(reason = "Stopped") {
 
 async function getSharedBrowser(): Promise<Browser> {
   if (sharedBrowser && sharedBrowser.connected) return sharedBrowser;
-  sharedBrowser = await puppeteer.launch({
-    headless: config.workerHeadless,
-    defaultViewport: { width: 1280, height: 900 },
-    args: ["--disable-blink-features=AutomationControlled"],
-  });
+  sharedBrowser = await puppeteer.launch(
+    withChromeExecutable({
+      headless: config.workerHeadless,
+      defaultViewport: { width: 1280, height: 900 },
+      args: ["--disable-blink-features=AutomationControlled"],
+    })
+  );
   sharedBrowser.on("disconnected", () => {
     sharedBrowser = null;
   });

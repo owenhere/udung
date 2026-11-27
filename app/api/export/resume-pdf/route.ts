@@ -70,11 +70,8 @@ export async function POST(request: Request) {
     const htmlContent = compileResumeTemplate(templateString, data);
     const fullHtml = wrapInDocument(htmlContent);
 
-    const puppeteer = await import("puppeteer");
-    const browser = await puppeteer.default.launch({
-      headless: true,
-      args: ["--no-sandbox", "--disable-setuid-sandbox"],
-    });
+    const { launchPuppeteerBrowser } = await import("@/lib/puppeteer-launch");
+    const browser = await launchPuppeteerBrowser();
     try {
       const page = await browser.newPage();
       await page.setContent(fullHtml, { waitUntil: "load" });

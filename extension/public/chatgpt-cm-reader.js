@@ -18,14 +18,38 @@
     return Boolean(value) && !/request-WEB/i.test(value);
   }
 
+  function isAssistantMessageNode(el) {
+    if (!el || typeof el.closest !== "function") return false;
+    if (isAssistantTurnIdContainer(el)) return true;
+    try {
+      return Boolean(
+        el.closest('[data-chatgpt-search-unit-key$=":assistant"]') ||
+          el.closest('[data-content-search-unit-key$=":assistant"]') ||
+          el.closest("[data-response-body]") ||
+          el.closest("[data-dil-response]") ||
+          el.closest('[data-markdown-text-style="assistant-message"]') ||
+          el.closest('[data-conversation-role="assistant"]') ||
+          el.closest('[data-message-author-role="assistant"]')
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
   function isUserOrComposerNode(el) {
     if (!el || typeof el.closest !== "function") return false;
-    if (isAssistantTurnIdContainer(el)) return false;
+    if (isAssistantMessageNode(el)) return false;
     if (isUserTurnIdContainer(el)) return true;
     try {
       return Boolean(
         el.closest('form[data-type="unified-composer"]') ||
           el.closest("#prompt-textarea") ||
+          el.closest("[data-composer-input]") ||
+          el.closest("[data-composer-footer-responsive]") ||
+          el.closest('[data-user-message-bubble="true"]') ||
+          el.closest('[data-conversation-role="user"]') ||
+          el.closest('[data-chatgpt-search-unit-key$=":user"]') ||
+          el.closest('[data-content-search-unit-key$=":user"]') ||
           el.closest('[data-message-author-role="user"]') ||
           el.closest('section[data-turn="user"]') ||
           el.closest('[data-testid^="conversation-turn-"][data-turn="user"]')
@@ -76,12 +100,25 @@
   }
 
   function lastAssistantRoot() {
+    // Prefer the newest assistant search-unit / Dil response (ChatGPT 2026).
+    const modern = document.querySelectorAll(
+      '[data-chatgpt-search-unit-key$=":assistant"], [data-content-search-unit-key$=":assistant"], [data-response-body], [data-dil-response], [data-markdown-text-style="assistant-message"]'
+    );
+    if (modern.length) {
+      for (let i = modern.length - 1; i >= 0; i--) {
+        const el = modern[i];
+        if (isUserOrComposerNode(el)) continue;
+        return el;
+      }
+    }
+
     const selectors = [
       '[data-turn-id-container*="request-WEB"]',
       'section[data-turn="assistant"]',
       'article[data-turn="assistant"]',
       '[data-testid^="conversation-turn-"][data-turn="assistant"]',
       '[data-message-author-role="assistant"]',
+      '[data-conversation-role="assistant"]',
     ];
     const seen = new Set();
     const turns = [];
@@ -98,8 +135,16 @@
       for (let i = 0; i < nodes.length; i++) {
         const el = nodes[i];
         if (seen.has(el) || isUserOrComposerNode(el)) continue;
-        seen.add(el);
-        turns.push(el);
+        // Role heading alone — climb to the response body when possible.
+        const host =
+          el.getAttribute("data-conversation-role") === "assistant"
+            ? el.closest("[data-content-search-unit-key], [data-response-body]") ||
+              el.parentElement ||
+              el
+            : el;
+        if (seen.has(host) || isUserOrComposerNode(host)) continue;
+        seen.add(host);
+        turns.push(host);
       }
     }
     if (!turns.length) {
@@ -111,12 +156,20 @@
         if (isUserOrComposerNode(el) || isUserTurnIdContainer(el)) continue;
         const head = String(el.textContent || "").slice(0, 240);
         if (/You are helping complete a job application/i.test(head)) continue;
-        if (el.querySelector(".markdown, .cm-editor, pre, code")) turns.push(el);
+        if (el.querySelector(".markdown, .cm-editor, pre, code, [data-dil-response]")) {
+          turns.push(el);
+        }
       }
     }
     if (!turns.length) return null;
     for (let i = turns.length - 1; i >= 0; i--) {
-      if (turns[i].querySelector(".cm-editor, .cm-content, pre[data-end], pre, code")) return turns[i];
+      if (
+        turns[i].querySelector(
+          ".cm-editor, .cm-content, pre[data-end], pre, code, [data-dil-response], [data-d-component='text']"
+        )
+      ) {
+        return turns[i];
+      }
     }
     return turns[turns.length - 1];
   }
@@ -563,37 +616,115 @@
 
   function isCopyActionButton(btn) {
     if (!btn || btn.disabled) return false;
+    // Never use user-bubble / composer copy controls.
+    if (isUserOrComposerNode(btn)) return false;
     const label = copyButtonLabel(btn);
     if (!/\bcopy\b/.test(label)) return false;
-    if (/copied|copy link|copy conversation|share|bookmark/.test(label)) return false;
+    // "Copy message" is the user-bubble control; also skip share/read-aloud adjacent junk.
+    if (
+      /copied|copy link|copy conversation|copy message|copy prompt|share|bookmark|read aloud|edit message/.test(
+        label
+      )
+    ) {
+      return false;
+    }
     return true;
+  }
+
+  function isCodeBlockCopyButton(btn) {
+    if (!btn) return false;
+    if (/copy code/i.test(copyButtonLabel(btn))) return true;
+    if (
+      btn.closest(
+        "pre, .cm-editor, #code-block-viewer, [class*='code-block'], [class*='CodeBlock'], [class*='codeblock']"
+      )
+    ) {
+      return true;
+    }
+    // ChatGPT puts Copy in a sticky header above the fenced code / CM viewer.
+    let node = btn.parentElement;
+    for (let d = 0; d < 6 && node; d++) {
+      if (
+        node.querySelector(
+          "pre, .cm-editor, #code-block-viewer, pre.cm-content, [data-end]"
+        )
+      ) {
+        // Exclude the whole transcript shell — only tight code-block chrome.
+        if (
+          node.matches?.(
+            "[data-rail-chat-transcript], [data-thread-find-target], main, body"
+          )
+        ) {
+          break;
+        }
+        const textLen = String(node.textContent || "").length;
+        if (textLen > 0 && textLen < 500000) return true;
+      }
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function isMessageFooterCopyButton(btn) {
+    if (!btn) return false;
+    if (isCodeBlockCopyButton(btn)) return false;
+    return Boolean(
+      btn.closest(
+        ".actionRow-nqqZbm, .turn-action-controls, [class*='actionRow'], [class*='turn-action'], [class*='ActionRow']"
+      )
+    );
   }
 
   function findAssistantCopyButtons(root) {
     if (!root) return [];
-    const buttons = Array.from(root.querySelectorAll("button"));
+    // Scope to the assistant message only — never walk the whole page.
+    const scope =
+      root.querySelector(
+        '[data-chatgpt-search-unit-key$=":assistant"], [data-content-search-unit-key$=":assistant"], [data-response-body], [data-dil-response]'
+      ) || root;
+    // Include the action row immediately after the assistant body (sibling footer).
+    const searchRoots = [scope];
+    const actionRow =
+      scope.closest("[data-talvt-turn-state], [data-virtualized-turn], [data-turn-key]") ||
+      scope.parentElement;
+    if (actionRow && actionRow !== scope) searchRoots.push(actionRow);
+
+    const seenBtn = new Set();
     const scored = [];
-    for (let i = 0; i < buttons.length; i++) {
-      const btn = buttons[i];
-      if (!isCopyActionButton(btn)) continue;
-      const label = copyButtonLabel(btn);
-      let score = 10;
-      // Prefer code-block Copy (clean JSON) over message-footer Copy.
-      if (btn.closest("pre, .cm-editor, #code-block-viewer, [class*='code-block']")) score += 100;
-      if (/copy code/.test(label)) score += 40;
-      if (/^copy$/.test((btn.getAttribute("aria-label") || "").trim().toLowerCase())) score += 20;
-      // Message-end Copy (user-facing icon after the answer) still useful.
-      if (btn.closest('[class*="action"], [class*="toolbar"], nav, footer')) score += 15;
-      // Prefer later buttons in the turn (footer actions).
-      score += i * 0.01;
-      scored.push({ btn: btn, score: score });
+    for (let r = 0; r < searchRoots.length; r++) {
+      const buttons = Array.from(searchRoots[r].querySelectorAll("button"));
+      for (let i = 0; i < buttons.length; i++) {
+        const btn = buttons[i];
+        if (seenBtn.has(btn)) continue;
+        seenBtn.add(btn);
+        if (!isCopyActionButton(btn)) continue;
+        // Skip copy buttons that belong to a user bubble inside a shared turn shell.
+        if (
+          btn.closest(
+            '[data-user-message-bubble="true"], [data-conversation-role="user"], [data-chatgpt-search-unit-key$=":user"], [data-content-search-unit-key$=":user"]'
+          )
+        ) {
+          continue;
+        }
+        const label = copyButtonLabel(btn);
+        const codeBlock = isCodeBlockCopyButton(btn);
+        const footer = isMessageFooterCopyButton(btn);
+        let score = 10;
+        // Code-block Copy must win over message-footer Copy.
+        if (codeBlock) score += 200;
+        if (/copy code/.test(label)) score += 40;
+        if (footer) score -= 50;
+        if (/^copy$/.test((btn.getAttribute("aria-label") || "").trim().toLowerCase())) {
+          score += codeBlock ? 30 : 5;
+        }
+        score += i * 0.01;
+        scored.push({ btn: btn, score: score, codeBlock: codeBlock, footer: footer });
+      }
     }
     scored.sort(function (a, b) {
       return b.score - a.score;
     });
-    return scored.map(function (row) {
-      return row.btn;
-    });
+    return scored;
   }
 
   function sleepMs(ms) {
@@ -606,38 +737,66 @@
    * Click ChatGPT's Copy control and capture what the page writes to the clipboard.
    * More reliable than reading clipboard from the extension isolated world.
    */
+  async function clickCopyAndRead(btn, before) {
+    try {
+      window.__herexLastClipboardWrite = "";
+      btn.focus();
+      btn.click();
+    } catch (_) {
+      return "";
+    }
+    for (let i = 0; i < 30; i++) {
+      await sleepMs(100);
+      let text = String(window.__herexLastClipboardWrite || "").trim();
+      if (!text || text === before) {
+        try {
+          text = String((await navigator.clipboard.readText()) || "").trim();
+        } catch (_) {
+          text = "";
+        }
+      }
+      if (!text || text === before) continue;
+      if (looksLikePrompt(text)) continue;
+      if (looksLikeJobInputOnly(text)) continue;
+      if (text.includes("{") || text.includes("[")) return text;
+      // Non-JSON clipboard (e.g. prose from footer Copy) — stop waiting on this button.
+      return "";
+    }
+    return "";
+  }
+
   async function copyAssistantJsonViaClipboard() {
     ensureClipboardWriteHook();
-    const root = lastAssistantRoot() || document.body;
-    const buttons = findAssistantCopyButtons(root);
-    if (!buttons.length) return "";
+    const root = lastAssistantRoot();
+    if (!root) return "";
+    const ranked = findAssistantCopyButtons(root);
+    if (!ranked.length) return "";
 
     const before = String(window.__herexLastClipboardWrite || "");
-    for (let b = 0; b < buttons.length; b++) {
-      const btn = buttons[b];
-      try {
-        window.__herexLastClipboardWrite = "";
-        btn.focus();
-        btn.click();
-      } catch (_) {
-        continue;
-      }
-      for (let i = 0; i < 30; i++) {
-        await sleepMs(100);
-        let text = String(window.__herexLastClipboardWrite || "").trim();
-        // After Click, MAIN-world clipboard read often works (user-gesture).
-        if (!text || text === before) {
-          try {
-            text = String((await navigator.clipboard.readText()) || "").trim();
-          } catch (_) {
-            text = "";
-          }
-        }
-        if (!text || text === before) continue;
-        if (looksLikePrompt(text)) continue;
-        if (looksLikeJobInputOnly(text)) continue;
-        if (text.includes("{") || text.includes("[")) return text;
-      }
+    const codeBtns = ranked.filter(function (row) {
+      return row.codeBlock;
+    });
+    const footerBtns = ranked.filter(function (row) {
+      return row.footer && !row.codeBlock;
+    });
+    const otherBtns = ranked.filter(function (row) {
+      return !row.codeBlock && !row.footer;
+    });
+
+    // 1) Click ONLY the best code-block Copy (never both icons in one pass).
+    if (codeBtns.length) {
+      const text = await clickCopyAndRead(codeBtns[0].btn, before);
+      if (text) return text;
+    }
+    // 2) Fallback: one message-footer Copy if code-block Copy failed.
+    if (footerBtns.length) {
+      const text = await clickCopyAndRead(footerBtns[0].btn, before);
+      if (text) return text;
+    }
+    // 3) Last resort: one other ranked Copy (still a single click).
+    if (otherBtns.length) {
+      const text = await clickCopyAndRead(otherBtns[0].btn, before);
+      if (text) return text;
     }
     return "";
   }
@@ -649,8 +808,15 @@
     return Promise.resolve(readFullAssistantJson());
   };
 
-  // V4: clipboard.write + copy-event capture (ChatGPT no longer only uses writeText).
-  if (!window.__herexCmReaderV4) {
+  // Always refresh function pointers so re-inject after extension reload picks up fixes.
+  window.__herexReadCodeMirror = readFullAssistantJson;
+  window.__herexScrollAndReadCodeMirror = scrollAndReadCodeMirror;
+  window.__herexCopyAssistantJson = copyAssistantJsonViaClipboard;
+
+  // V6: click code-block Copy only (footer Copy is fallback, never both at once).
+  if (!window.__herexCmReaderV6) {
+    window.__herexCmReaderV6 = true;
+    window.__herexCmReaderV5 = true;
     window.__herexCmReaderV4 = true;
     window.__herexCmReaderV3 = true;
     window.__herexCmReaderV2 = true;

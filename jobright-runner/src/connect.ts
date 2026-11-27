@@ -1,4 +1,5 @@
 import puppeteer, { type Browser, type Page } from "puppeteer";
+import { withChromeExecutable } from "./chrome.js";
 import { normalizeProfileId, saveSession, type StoredCookie } from "./sessions.js";
 
 const activeConnects = new Map<
@@ -124,11 +125,13 @@ export async function startJobRightConnect(params: {
   }
 
   try {
-    const browser = await puppeteer.launch({
-      headless: false,
-      defaultViewport: { width: 1280, height: 900 },
-      args: ["--disable-blink-features=AutomationControlled"],
-    });
+    const browser = await puppeteer.launch(
+      withChromeExecutable({
+        headless: false,
+        defaultViewport: { width: 1280, height: 900 },
+        args: ["--disable-blink-features=AutomationControlled"],
+      })
+    );
     activeConnects.set(profileId, {
       browser,
       profileId,

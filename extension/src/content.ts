@@ -298,6 +298,10 @@ const SELECTORS = {
     'form[data-type="unified-composer"] div#prompt-textarea.ProseMirror[contenteditable="true"]',
     'form[data-type="unified-composer"] div#prompt-textarea[contenteditable="true"]',
     'form[data-type="unified-composer"] div.ProseMirror[contenteditable="true"]',
+    // 2026 ChatGPT composer (no #prompt-textarea / unified-composer required)
+    'div.ProseMirror[contenteditable="true"][aria-label="Ask ChatGPT"]',
+    'div.ProseMirror[contenteditable="true"][data-composer-markdown]',
+    '[data-composer-input] div.ProseMirror[contenteditable="true"]',
     'div#prompt-textarea.ProseMirror[contenteditable="true"]',
     'div#prompt-textarea[contenteditable="true"]',
     'div.ProseMirror[contenteditable="true"][role="textbox"]',
@@ -307,15 +311,22 @@ const SELECTORS = {
     "textarea[data-id='root']",
   ],
   sendBtn: [
+    // Current ChatGPT: <button type="submit" aria-label="Send">
+    'button[type="submit"][aria-label="Send"]',
+    'button[aria-label="Send"]',
     "button[data-testid='send-button']",
     "#composer-submit-button",
     "button[aria-label='Send prompt']",
     "button[aria-label='Send message']",
+    'button[type="submit"].bg-composer-primary',
+    'button[type="submit"].size-token-button-composer',
     'form[data-type="unified-composer"] button[data-testid="send-button"]',
     'form[data-type="unified-composer"] button#composer-submit-button',
     'form[data-type="unified-composer"] button.composer-submit-button-color[aria-label="Send prompt"]',
     'form[data-type="unified-composer"] button.composer-submit-button-color[aria-label="Send message"]',
     'form[data-type="unified-composer"] button[aria-label*="Send"]',
+    '[data-composer-trailing-controls] button[type="submit"]',
+    '[data-composer-trailing-controls] button[aria-label*="Send" i]',
   ],
   newChatBtn: [
     '[data-testid="create-new-chat-button"]',
@@ -324,16 +335,28 @@ const SELECTORS = {
   ],
   stopBtn: [
     "button[data-testid='stop-button']",
+    "button[data-testid='composer-stop-button']",
+    "button[aria-label='Stop']",
     "button[aria-label='Stop answering']",
     "button[aria-label='Stop streaming']",
     "button[aria-label='Stop generating']",
+    'button[aria-label="Stop" i]',
     'button[aria-label*="Stop answering" i]',
     'button[aria-label*="Stop generating" i]',
     'button[aria-label*="Stop streaming" i]',
+    '[data-composer-trailing-controls] button[aria-label*="Stop" i]',
     'form[data-type="unified-composer"] button[data-testid="stop-button"]',
     'form[data-type="unified-composer"] button[aria-label*="Stop" i]',
   ],
   assistantMsg: [
+    // ChatGPT 2026 transcript (DilRenderer / search units)
+    '[data-chatgpt-search-unit-key$=":assistant"]',
+    '[data-content-search-unit-key$=":assistant"]',
+    "[data-response-body]",
+    "[data-dil-response]",
+    '[data-markdown-text-style="assistant-message"]',
+    '[data-conversation-role="assistant"]',
+    // Legacy
     '[data-turn-id-container*="request-WEB"]',
     'section[data-turn="assistant"]',
     'article[data-turn="assistant"]',
@@ -435,11 +458,14 @@ function isVisibleElement(el: Element): boolean {
 
 /** Prefer the visible ChatGPT composer (ProseMirror div), not the hidden fallback textarea. */
 function getPromptInput(): HTMLElement | null {
-  const composer = document.querySelector('form[data-type="unified-composer"]');
+  const composer =
+    document.querySelector('form[data-type="unified-composer"]') ||
+    document.querySelector("[data-composer-input]")?.closest("form") ||
+    document.querySelector("[data-composer-footer-responsive]")?.closest("form");
   if (composer) {
     const inComposer =
       composer.querySelector<HTMLElement>(
-        'div#prompt-textarea[contenteditable="true"], div.ProseMirror[contenteditable="true"]'
+        'div#prompt-textarea[contenteditable="true"], div.ProseMirror[contenteditable="true"][aria-label="Ask ChatGPT"], div.ProseMirror[contenteditable="true"][data-composer-markdown], div.ProseMirror[contenteditable="true"]'
       ) ?? null;
     if (inComposer && isVisibleElement(inComposer)) return inComposer;
   }
@@ -463,8 +489,9 @@ function getPromptInput(): HTMLElement | null {
 }
 
 function isVoiceOrDictationButton(btn: HTMLButtonElement): boolean {
+  if (btn.getAttribute("data-dictation-button") != null) return true;
   const label = (btn.getAttribute("aria-label") ?? "").toLowerCase();
-  return /^(start )?voice|start dictation|dictation|microphone|speak/.test(label);
+  return /^(start )?voice|start dictation|dictat|microphone|speak/.test(label);
 }
 
 function isComposerControlDisabled(el: HTMLElement): boolean {
@@ -474,38 +501,50 @@ function isComposerControlDisabled(el: HTMLElement): boolean {
   return false;
 }
 
+function isSendControlButton(btn: HTMLButtonElement, hasText: boolean): boolean {
+  if (isComposerControlDisabled(btn) || isVoiceOrDictationButton(btn)) return false;
+  if (!isVisibleElement(btn)) return false;
+  const label = (btn.getAttribute("aria-label") ?? "").toLowerCase().trim();
+  if (label === "send" || label.includes("send prompt") || label.includes("send message")) {
+    return true;
+  }
+  if (label.includes("submit") && !label.includes("subscription")) return true;
+  // New ChatGPT trailing submit (type=submit + composer primary styles).
+  if (
+    hasText &&
+    btn.type === "submit" &&
+    (btn.classList.contains("bg-composer-primary") ||
+      btn.classList.contains("size-token-button-composer") ||
+      btn.closest("[data-composer-trailing-controls]") != null)
+  ) {
+    return true;
+  }
+  if (hasText && btn.classList.contains("composer-submit-button-color")) return true;
+  if (hasText && btn.getAttribute("data-testid") === "send-button") return true;
+  return false;
+}
+
 function getSendButton(): HTMLButtonElement | null {
   const hasText =
-    getComposerPromptText().length > 0 || composerAttachmentState() === "ready";
+    getComposerPromptTextFast().length > 0 ||
+    getComposerPromptText().length > 0 ||
+    composerAttachmentState() === "ready";
 
   for (const selector of SELECTORS.sendBtn) {
-    const btn = document.querySelector(selector);
-    if (!(btn instanceof HTMLButtonElement)) continue;
-    if (isComposerControlDisabled(btn)) continue;
-    if (isVoiceOrDictationButton(btn)) continue;
-    if (!isVisibleElement(btn)) continue;
-    return btn;
+    const matches = document.querySelectorAll(selector);
+    for (const el of matches) {
+      if (!(el instanceof HTMLButtonElement)) continue;
+      if (!isSendControlButton(el, hasText)) continue;
+      return el;
+    }
   }
 
-  const composer = document.querySelector('form[data-type="unified-composer"]');
-  if (composer) {
-    const buttons = composer.querySelectorAll<HTMLButtonElement>(
-      'button.composer-submit-button-color, button[data-testid="send-button"], button#composer-submit-button, [grid-area="trailing"] button, button[type="submit"]'
-    );
-    for (const btn of buttons) {
-      if (
-        isComposerControlDisabled(btn) ||
-        isVoiceOrDictationButton(btn) ||
-        !isVisibleElement(btn)
-      ) {
-        continue;
-      }
-      const label = (btn.getAttribute("aria-label") ?? "").toLowerCase();
-      if (label.includes("send") || label.includes("submit")) return btn;
-      // After text is entered, ChatGPT replaces Voice with an unlabeled/icon send control.
-      if (hasText && btn.classList.contains("composer-submit-button-color")) return btn;
-      if (hasText && btn.getAttribute("data-testid") === "send-button") return btn;
-    }
+  const root = getComposerRoot() || document;
+  const buttons = root.querySelectorAll<HTMLButtonElement>(
+    'button[type="submit"], button[aria-label="Send"], button[aria-label*="Send" i], button.composer-submit-button-color, button[data-testid="send-button"], button#composer-submit-button, button.bg-composer-primary, [data-composer-trailing-controls] button'
+  );
+  for (const btn of buttons) {
+    if (isSendControlButton(btn, hasText)) return btn;
   }
   return null;
 }
@@ -811,39 +850,85 @@ function normalizeComposerText(text: string): string {
 }
 
 /**
+ * Fast composer read for large-paste verification.
+ * Avoids cloneNode(true) on 50k–100k char ProseMirror trees (that freeze the
+ * iframe and made status stick on "Pasting…" while text was already visible).
+ */
+function getComposerPromptTextFast(): string {
+  const inputEl = getPromptInput();
+  if (!inputEl) return "";
+  if (inputEl instanceof HTMLTextAreaElement) return inputEl.value.trim();
+  const raw = (inputEl.innerText ?? inputEl.textContent ?? "").trim();
+  if (!raw) return "";
+  if (/^(ask anything|message chatgpt|what should we work on\??)$/i.test(raw)) {
+    return "";
+  }
+  return raw;
+}
+
+/**
  * Length alone is unsafe: stale composer text can satisfy an 80-character check.
  * Verify both ends plus most of the expected length before allowing Send.
  * Huge prompts (Session B batches) often fail a strict endsWith check because
  * ProseMirror lags or slightly rewrites trailing whitespace — use head + length.
  */
-function composerMatchesPrompt(prompt: string): boolean {
-  const expected = normalizeComposerText(prompt);
-  const actual = normalizeComposerText(getComposerPromptText());
+function composerMatchesNormalized(expected: string, actual: string): boolean {
   if (!expected || !actual) return false;
   if (actual === expected) return true;
 
   const edge = Math.min(120, Math.max(24, Math.floor(expected.length * 0.05)));
   const large = expected.length > 12000;
-  const minRatio = large ? 0.85 : 0.92;
+  // ChatGPT often truncates or lightly rewrites very large pastes in the composer.
+  const minRatio = large ? 0.7 : 0.92;
   const lengthOk = actual.length >= Math.floor(expected.length * minRatio);
-  if (!lengthOk || !actual.startsWith(expected.slice(0, edge))) return false;
+  if (!lengthOk) return false;
+  // Prefer startsWith; fall back to includes for large pastes (BOM / leading ZW chars).
+  const head = expected.slice(0, edge);
+  if (!(actual.startsWith(head) || (large && actual.includes(head)))) return false;
   if (large) return true;
   return actual.endsWith(expected.slice(-edge));
+}
+
+function composerMatchesPrompt(prompt: string): boolean {
+  const expected = normalizeComposerText(prompt);
+  // Use fast read for huge prompts — cloneNode of 90k+ ProseMirror is pathological.
+  const raw =
+    expected.length > 8000 ? getComposerPromptTextFast() : getComposerPromptText();
+  return composerMatchesNormalized(expected, normalizeComposerText(raw));
 }
 
 const COMPOSER_ATTACHMENT_SELECTOR = [
   '[data-testid="composer-file-bar"]',
   '[data-testid*="file-thumbnail"]',
   '[data-testid*="attachment"]',
+  '[class*="composer-attachment"]',
+  '[class*="file-thumbnail"]',
   'button[aria-label^="Remove file"]',
   'button[aria-label*="Remove attachment"]',
+  'button[aria-label*="Remove file"]',
 ].join(",");
 
 function getComposerRoot(): HTMLElement | null {
+  const legacy = document.querySelector<HTMLElement>(
+    'form[data-type="unified-composer"]'
+  );
+  if (legacy) return legacy;
+
+  const input = getPromptInput();
+  if (input) {
+    const form = input.closest<HTMLElement>("form");
+    if (form) return form;
+    const footer = input.closest<HTMLElement>("[data-composer-footer-responsive]");
+    if (footer?.parentElement) return footer.parentElement;
+    const layout = input.closest<HTMLElement>(
+      '[class*="ComposerLayout"], [data-composer-input]'
+    );
+    if (layout) return layout.closest<HTMLElement>("form") || layout.parentElement || layout;
+  }
+
   return (
-    document.querySelector<HTMLElement>('form[data-type="unified-composer"]') ||
-    getPromptInput()?.closest<HTMLElement>("form") ||
-    null
+    document.querySelector<HTMLElement>("[data-composer-footer-responsive]")
+      ?.parentElement || null
   );
 }
 
@@ -905,11 +990,40 @@ async function copyTextToClipboard(text: string): Promise<void> {
  */
 async function pasteInitialPromptAtOnce(
   prompt: string,
-  operationEpoch: number
+  operationEpoch: number,
+  onProgress?: (status: string) => void
 ): Promise<"text" | "attachment" | null> {
   const input = getPromptInput();
   if (!input) return null;
   const attachmentsBeforePaste = composerAttachmentCount();
+  const expectedNorm = normalizeComposerText(prompt);
+  const large = expectedNorm.length > 8000;
+
+  /** Resolve whether the paste is usable (strict match, soft large-paste, or attachment). */
+  const resolvePasteKind = (): "text" | "attachment" | null => {
+    const actualNorm = normalizeComposerText(getComposerPromptTextFast());
+    if (composerMatchesNormalized(expectedNorm, actualNorm)) return "text";
+
+    const state = composerAttachmentState();
+    if (state === "failed") {
+      throw new Error("ChatGPT failed to upload the pasted initial prompt.");
+    }
+    if (composerAttachmentCount() > attachmentsBeforePaste && state === "ready") {
+      return "attachment";
+    }
+
+    // Large master prompts often sit fully visible with Send enabled while a
+    // strict length check still fails (truncation / ZW chars / slow ProseMirror).
+    // If Send is ready and the distinctive head is present with enough body, proceed.
+    if (large && actualNorm.length > 0 && isSendButtonAvailable()) {
+      const head = expectedNorm.slice(0, Math.min(64, expectedNorm.length));
+      const minLen = Math.min(1500, Math.floor(expectedNorm.length * 0.35));
+      if (head && actualNorm.includes(head) && actualNorm.length >= minLen) {
+        return "text";
+      }
+    }
+    return null;
+  };
 
   if (input instanceof HTMLTextAreaElement) {
     input.focus();
@@ -918,12 +1032,14 @@ async function pasteInitialPromptAtOnce(
     clearProseMirror(input);
   }
 
+  onProgress?.(`Copying prompt to clipboard (${prompt.length} chars)…`);
   await copyTextToClipboard(prompt);
   throwIfChatGptOperationCancelled(operationEpoch);
   input.focus();
 
   // Use the browser paste command first. When ChatGPT handles large clipboard
   // text, it may turn it into a "pasted text" attachment.
+  onProgress?.(`Pasting into composer (${prompt.length} chars)…`);
   const nativePasteDispatched = document.execCommand("paste");
   if (!nativePasteDispatched) {
     // Chrome may block execCommand("paste") inside a cross-origin iframe.
@@ -941,8 +1057,9 @@ async function pasteInitialPromptAtOnce(
 
   const pasteAppeared = await waitUntilForOperation(
     () =>
-      composerMatchesPrompt(prompt) ||
-      composerAttachmentCount() > attachmentsBeforePaste,
+      getComposerPromptTextFast().length > 80 ||
+      composerAttachmentCount() > attachmentsBeforePaste ||
+      Boolean(resolvePasteKind()),
     operationEpoch,
     { timeoutMs: 3000, intervalMs: 100 }
   );
@@ -970,22 +1087,33 @@ async function pasteInitialPromptAtOnce(
     })
   );
 
+  const verifyStarted = Date.now();
+  let lastProgressAt = 0;
   const accepted = await waitUntilForOperation(
     () => {
-      if (composerMatchesPrompt(prompt)) return true;
-      const state = composerAttachmentState();
-      if (state === "failed") {
-        throw new Error("ChatGPT failed to upload the pasted initial prompt.");
+      const kind = resolvePasteKind();
+      if (kind) return true;
+      const now = Date.now();
+      if (onProgress && now - lastProgressAt >= 1200) {
+        lastProgressAt = now;
+        const seen = getComposerPromptTextFast().length;
+        const att = composerAttachmentCount();
+        const secs = Math.round((now - verifyStarted) / 1000);
+        if (att > attachmentsBeforePaste) {
+          onProgress(`Waiting for pasted document (${secs}s)…`);
+        } else {
+          onProgress(
+            `Verifying paste (composer ${seen}/${prompt.length} chars, ${secs}s)…`
+          );
+        }
       }
-      return (
-        composerAttachmentCount() > attachmentsBeforePaste && state === "ready"
-      );
+      return false;
     },
     operationEpoch,
     { timeoutMs: 120000, intervalMs: 250 }
   );
   if (!accepted) return null;
-  return composerMatchesPrompt(prompt) ? "text" : "attachment";
+  return resolvePasteKind() ?? "text";
 }
 
 function clearProseMirror(el: HTMLElement): void {
@@ -1133,14 +1261,18 @@ function clickSendButtonElement(btn: HTMLButtonElement): void {
   btn.click();
 }
 
-function trySubmitComposerForm(): boolean {
-  const form = document.querySelector(
-    'form[data-type="unified-composer"]'
-  ) as HTMLFormElement | null;
+function trySubmitComposerForm(submitBtn?: HTMLButtonElement | null): boolean {
+  const btn = submitBtn ?? getSendButton();
+  const form =
+    (btn?.form as HTMLFormElement | null) ||
+    (document.querySelector('form[data-type="unified-composer"]') as HTMLFormElement | null) ||
+    (getPromptInput()?.closest("form") as HTMLFormElement | null) ||
+    (getComposerRoot() instanceof HTMLFormElement
+      ? (getComposerRoot() as HTMLFormElement)
+      : null);
   if (!form) return false;
   try {
     if (typeof form.requestSubmit === "function") {
-      const btn = getSendButton();
       if (btn) form.requestSubmit(btn);
       else form.requestSubmit();
       return true;
@@ -1153,17 +1285,22 @@ function trySubmitComposerForm(): boolean {
 }
 
 /**
- * Prefer a real Send click. Enter/form submit are fallbacks only.
+ * Prefer form.requestSubmit (most reliable with React) then a real Send click.
  * Returns false if nothing actionable was found (do not treat as sent).
  */
 function clickSendPrompt(): boolean {
+  const inputEl = getPromptInput();
+  if (inputEl) {
+    inputEl.focus();
+  }
   const btn = getSendButton();
+  // requestSubmit goes through the form's React submit handler — synthetic
+  // pointer events alone often no-op on the new ChatGPT composer.
+  if (trySubmitComposerForm(btn)) return true;
   if (btn) {
     clickSendButtonElement(btn);
     return true;
   }
-  if (trySubmitComposerForm()) return true;
-  const inputEl = getPromptInput();
   if (inputEl && composerLooksReadyToSend()) {
     submitPromptViaEnter(inputEl);
     return true;
@@ -1271,28 +1408,99 @@ async function ensureComposerIdleAndEmpty(
   }
 }
 
-/** Click Send (with retries) until Stop answering / a new assistant turn appears. */
+function countUserTurns(): number {
+  // ChatGPT 2026: unique "...:user" search-unit keys (preferred).
+  const keys = new Set<string>();
+  document
+    .querySelectorAll<HTMLElement>(
+      "[data-chatgpt-search-unit-key], [data-content-search-unit-key]"
+    )
+    .forEach((el) => {
+      const key =
+        el.getAttribute("data-chatgpt-search-unit-key") ||
+        el.getAttribute("data-content-search-unit-key") ||
+        "";
+      if (/:user$/i.test(key)) keys.add(key);
+    });
+  if (keys.size > 0) return keys.size;
+
+  const bubbles = document.querySelectorAll(
+    '[data-user-message-bubble="true"], [data-conversation-role="user"]'
+  ).length;
+  if (bubbles > 0) return bubbles;
+
+  let userViaAttr = 0;
+  document.querySelectorAll("[data-turn-id-container]").forEach((el) => {
+    if (isUserTurnIdContainer(el)) userViaAttr += 1;
+  });
+  if (userViaAttr > 0) return userViaAttr;
+
+  const byRole = document.querySelectorAll(
+    '[data-message-author-role="user"], section[data-turn="user"], article[data-turn="user"], [data-testid^="conversation-turn-"][data-turn="user"]'
+  ).length;
+  if (byRole > 0) return byRole;
+  const byTurnId = document.querySelectorAll("[data-turn-id-container]").length;
+  return Math.max(0, byTurnId - countAssistantTurns());
+}
+
+/** True once Send has clearly taken effect (even before tokens stream). */
+function replyStartDetected(
+  assistantTurnsBeforeSend: number,
+  userTurnsBeforeSend: number,
+  composerCharsBeforeSend: number
+): boolean {
+  if (hasVisibleStopButton()) return true;
+  if (countAssistantTurns() > assistantTurnsBeforeSend) return true;
+  // Message left the composer as a user bubble — reply may still be warming up.
+  if (countUserTurns() > userTurnsBeforeSend) {
+    const remaining = getComposerPromptTextFast().length;
+    if (remaining < Math.max(40, Math.floor(composerCharsBeforeSend * 0.15))) {
+      return true;
+    }
+  }
+  // Composer emptied after a non-empty send (attachment or text).
+  if (
+    composerCharsBeforeSend > 80 &&
+    getComposerPromptTextFast().length < 20 &&
+    composerAttachmentState() === "none"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** Click Send (with retries) until Stop / new turn / composer-cleared signals appear. */
 async function sendPromptUntilReplyStarts(
   assistantTurnsBeforeSend: number,
   operationEpoch: number,
   emitProgress?: (status: string) => void
 ): Promise<void> {
-  const deadline = Date.now() + 20000;
+  const deadline = Date.now() + 45000;
   let attempt = 0;
+  const userTurnsBeforeSend = countUserTurns();
+  let composerCharsBeforeSend = Math.max(
+    getComposerPromptTextFast().length,
+    getComposerPromptText().length
+  );
+
   while (Date.now() < deadline) {
     throwIfChatGptOperationCancelled(operationEpoch);
     if (
-      hasVisibleStopButton() ||
-      countAssistantTurns() > assistantTurnsBeforeSend
+      replyStartDetected(
+        assistantTurnsBeforeSend,
+        userTurnsBeforeSend,
+        composerCharsBeforeSend
+      )
     ) {
       return;
     }
 
     attempt += 1;
+    const remaining = getComposerPromptTextFast().length;
     emitProgress?.(
       attempt === 1
         ? "Sending prompt to ChatGPT…"
-        : `Retrying Send (${attempt}) — prompt is in composer but reply has not started…`
+        : `Retrying Send (${attempt}) — waiting for reply start (composer ${remaining} chars)…`
     );
 
     // If text is present but Send is still missing, React may not have accepted the inject.
@@ -1305,7 +1513,19 @@ async function sendPromptUntilReplyStarts(
       await sleep(200);
     }
 
+    // Snapshot composer size right before this click so clear/user-turn checks are accurate.
+    composerCharsBeforeSend = Math.max(
+      composerCharsBeforeSend,
+      getComposerPromptTextFast().length,
+      getComposerPromptText().length
+    );
+
     const clicked = clickSendPrompt();
+    // Alternate Enter on later attempts — some builds ignore synthetic button clicks.
+    if (attempt > 1 && attempt % 2 === 0) {
+      const input = getPromptInput();
+      if (input) submitPromptViaEnter(input);
+    }
     if (!clicked && !getSendButton()) {
       await sleep(250);
       continue;
@@ -1313,10 +1533,14 @@ async function sendPromptUntilReplyStarts(
 
     const started = await waitUntilForOperation(
       () =>
-        hasVisibleStopButton() ||
-        countAssistantTurns() > assistantTurnsBeforeSend,
+        replyStartDetected(
+          assistantTurnsBeforeSend,
+          userTurnsBeforeSend,
+          composerCharsBeforeSend
+        ),
       operationEpoch,
-      { timeoutMs: 2500, intervalMs: 100 }
+      // Large master prompts can sit several seconds before Stop / assistant DOM appears.
+      { timeoutMs: attempt === 1 ? 6000 : 3500, intervalMs: 100 }
     );
     if (started) return;
   }
@@ -1360,6 +1584,29 @@ function isUserTurnIdContainer(el: Element | null): boolean {
 }
 
 function getAssistantTurnSections(): HTMLElement[] {
+  // ChatGPT 2026: assistant messages are search units / Dil response bodies,
+  // often nested in the same virtualized turn as the user bubble.
+  const bySearchUnit = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[data-chatgpt-search-unit-key$=":assistant"], [data-content-search-unit-key$=":assistant"]'
+    )
+  );
+  if (bySearchUnit.length > 0) return bySearchUnit;
+
+  const byDil = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      "[data-response-body], [data-dil-response], [data-markdown-text-style='assistant-message']"
+    )
+  );
+  if (byDil.length > 0) return byDil;
+
+  const byRoleHeading = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-conversation-role="assistant"]')
+  )
+    .map((el) => el.closest<HTMLElement>("[data-content-search-unit-key], [data-response-body], .block-BQZwFn") || el.parentElement)
+    .filter((el): el is HTMLElement => Boolean(el));
+  if (byRoleHeading.length > 0) return byRoleHeading;
+
   const byTurnId = Array.from(
     document.querySelectorAll<HTMLElement>("[data-turn-id-container]")
   ).filter((el) => /request-WEB/i.test(el.getAttribute("data-turn-id-container") || ""));
@@ -1415,13 +1662,34 @@ async function waitForSendButton({
   });
 }
 
+function isAssistantMessageElement(el: Element | null): boolean {
+  if (!el || typeof el.closest !== "function") return false;
+  if (isAssistantTurnIdContainer(el)) return true;
+  return Boolean(
+    el.closest('[data-chatgpt-search-unit-key$=":assistant"]') ||
+      el.closest('[data-content-search-unit-key$=":assistant"]') ||
+      el.closest("[data-response-body]") ||
+      el.closest("[data-dil-response]") ||
+      el.closest('[data-markdown-text-style="assistant-message"]') ||
+      el.closest('[data-conversation-role="assistant"]') ||
+      el.closest('[data-message-author-role="assistant"]')
+  );
+}
+
 function isUserOrComposerElement(el: Element | null): boolean {
   if (!el || typeof el.closest !== "function") return false;
-  if (isAssistantTurnIdContainer(el)) return false;
+  if (isAssistantMessageElement(el)) return false;
   if (isUserTurnIdContainer(el)) return true;
   return Boolean(
     el.closest('form[data-type="unified-composer"]') ||
       el.closest("#prompt-textarea") ||
+      el.closest("[data-composer-input]") ||
+      el.closest("[data-composer-footer-responsive]") ||
+      el.closest('div.ProseMirror[aria-label="Ask ChatGPT"]') ||
+      el.closest('[data-user-message-bubble="true"]') ||
+      el.closest('[data-conversation-role="user"]') ||
+      el.closest('[data-chatgpt-search-unit-key$=":user"]') ||
+      el.closest('[data-content-search-unit-key$=":user"]') ||
       el.closest('[data-message-author-role="user"]') ||
       el.closest('section[data-turn="user"]') ||
       el.closest('[data-testid^="conversation-turn-"][data-turn="user"]')
@@ -1446,29 +1714,53 @@ function isStopAnsweringButton(btn: HTMLButtonElement): boolean {
   ]
     .join(" ")
     .replace(/\s+/g, " ")
-    .trim();
-  return /stop answering|stop generating|stop streaming|stop output/i.test(label);
+    .trim()
+    .toLowerCase();
+  // Current ChatGPT often uses a plain "Stop" label on the trailing control.
+  if (label === "stop") return true;
+  return /stop answering|stop generating|stop streaming|stop output|^stop$/i.test(
+    label
+  );
 }
 
 function hasVisibleStopButton(): boolean {
-  const composer = document.querySelector('form[data-type="unified-composer"]');
+  // Only inspect the composer trailing slot — scanning `document` caused false
+  // "Stop" hits that stuck resume on "waiting for initial reply to settle".
   const roots: ParentNode[] = [];
-  if (composer) roots.push(composer);
-  roots.push(document);
+  const trailing = document.querySelector("[data-composer-trailing-controls]");
+  if (trailing) roots.push(trailing);
+  const legacy = document.querySelector('form[data-type="unified-composer"]');
+  if (legacy) roots.push(legacy);
+  const composerRoot = getComposerRoot();
+  if (composerRoot && composerRoot !== legacy) roots.push(composerRoot);
 
+  if (roots.length === 0) {
+    // Last resort: exact Stop testids only (no broad document aria-label sweep).
+    for (const sel of [
+      "button[data-testid='stop-button']",
+      "button[data-testid='composer-stop-button']",
+    ]) {
+      const btn = document.querySelector(sel);
+      if (btn instanceof HTMLButtonElement && isStopAnsweringButton(btn)) return true;
+    }
+    return false;
+  }
+
+  const seen = new Set<ParentNode>();
   for (const root of roots) {
+    if (seen.has(root)) continue;
+    seen.add(root);
     for (const selector of SELECTORS.stopBtn) {
       const matches = root.querySelectorAll<HTMLButtonElement>(selector);
       for (const btn of matches) {
         if (isStopAnsweringButton(btn)) return true;
       }
     }
-    // Composer send slot becomes Stop answering while GPT is writing.
-    if (root !== document) {
-      const composerBtns = root.querySelectorAll<HTMLButtonElement>("button");
-      for (const btn of composerBtns) {
-        if (isStopAnsweringButton(btn)) return true;
-      }
+    const composerBtns = root.querySelectorAll<HTMLButtonElement>(
+      "button[aria-label], button[data-testid]"
+    );
+    for (const btn of composerBtns) {
+      if (isStopAnsweringButton(btn)) return true;
     }
   }
   return false;
@@ -1512,10 +1804,14 @@ function getAssistantMessageElements(): HTMLElement[] {
 
 function findMarkdownContent(root: ParentNode): HTMLElement | null {
   return (
+    root.querySelector<HTMLElement>("[data-dil-response]") ||
+    root.querySelector<HTMLElement>('[data-markdown-text-style="assistant-message"]') ||
     root.querySelector<HTMLElement>(".markdown.prose") ||
     root.querySelector<HTMLElement>(".markdown-new-styling") ||
     root.querySelector<HTMLElement>(".markdown") ||
-    root.querySelector<HTMLElement>('[class*="markdown"]')
+    root.querySelector<HTMLElement>('[class*="markdown"]') ||
+    root.querySelector<HTMLElement>('[data-d-component="text"]')?.parentElement ||
+    null
   );
 }
 
@@ -1668,7 +1964,7 @@ function pickBestJsonCandidate(candidates: string[], expectQa = false): string {
   return bestRoot || (expectQa ? "" : bestRaw);
 }
 
-/** True when the parsed object is the resume patch/profile, not a nested `{ original, updated }` slice. */
+/** True when the parsed object is a resume patch/profile (generate or update). */
 function isRootResumeJson(text: string): boolean {
   if (looksLikeGptPrompt(text) || looksLikeJobInputPayload(text)) return false;
   const parsed = completeJsonFromText(text) || extractValidJsonString(text);
@@ -1676,6 +1972,8 @@ function isRootResumeJson(text: string): boolean {
   try {
     const obj = JSON.parse(parsed) as Record<string, unknown>;
     if (Array.isArray(obj)) return false;
+    // Update-mode patches: `{ original, updated }` (and optional exp_add / skills_add).
+    if (obj.original != null && obj.updated != null) return true;
     if (Array.isArray(obj.exp) || Array.isArray(obj.experience)) return true;
     if (obj.exp_add != null || obj.skills_add != null) return true;
     if (typeof obj.info === "object" && obj.info) return true;
@@ -1831,10 +2129,53 @@ async function copyLastAssistantCodeBlockToText(): Promise<string> {
   if (!turn) return "";
 
   const before = await readClipboardTextSafe();
-  const buttons = Array.from(turn.querySelectorAll<HTMLButtonElement>("button"));
+  // Include sibling action row (ChatGPT puts Copy just after the assistant body).
+  const searchRoot =
+    turn.closest("[data-talvt-turn-state], [data-virtualized-turn], [data-turn-key]") || turn;
+  const buttons = Array.from(searchRoot.querySelectorAll<HTMLButtonElement>("button"));
+
+  const isCodeBlockCopy = (btn: HTMLButtonElement) => {
+    const label = (btn.getAttribute("aria-label") || "").toLowerCase();
+    if (/copy code/.test(label)) return true;
+    if (
+      btn.closest(
+        "pre, .cm-editor, #code-block-viewer, [class*='code-block'], [class*='CodeBlock'], [class*='codeblock']"
+      )
+    ) {
+      return true;
+    }
+    let node: HTMLElement | null = btn.parentElement;
+    for (let d = 0; d < 6 && node; d++) {
+      if (
+        node.querySelector("pre, .cm-editor, #code-block-viewer, pre.cm-content") &&
+        !node.matches("main, body, [data-rail-chat-transcript]")
+      ) {
+        return true;
+      }
+      node = node.parentElement;
+    }
+    return false;
+  };
+
+  const isFooterCopy = (btn: HTMLButtonElement) =>
+    !isCodeBlockCopy(btn) &&
+    Boolean(
+      btn.closest(
+        ".actionRow-nqqZbm, .turn-action-controls, [class*='actionRow'], [class*='turn-action']"
+      )
+    );
+
   const ranked = buttons
     .map((btn, index) => {
       if (!isVisibleElement(btn)) return null;
+      if (isUserOrComposerElement(btn)) return null;
+      if (
+        btn.closest(
+          '[data-user-message-bubble="true"], [data-conversation-role="user"], [data-chatgpt-search-unit-key$=":user"], [data-content-search-unit-key$=":user"]'
+        )
+      ) {
+        return null;
+      }
       const label = [
         btn.getAttribute("aria-label") || "",
         btn.getAttribute("title") || "",
@@ -1844,22 +2185,42 @@ async function copyLastAssistantCodeBlockToText(): Promise<string> {
         .join(" ")
         .toLowerCase();
       if (!/\bcopy\b/.test(label)) return null;
-      if (/copied|copy link|copy conversation|share/.test(label)) return null;
+      if (
+        /copied|copy link|copy conversation|copy message|copy prompt|share|bookmark|read aloud|edit message/.test(
+          label
+        )
+      ) {
+        return null;
+      }
+      const codeBlock = isCodeBlockCopy(btn);
+      const footer = isFooterCopy(btn);
       let score = 10 + index * 0.01;
-      if (btn.closest("pre, .cm-editor, #code-block-viewer, [class*='code']")) score += 100;
+      if (codeBlock) score += 200;
+      if (footer) score -= 50;
       if (/copy code/.test(label)) score += 40;
-      if (/^copy$/.test((btn.getAttribute("aria-label") || "").trim().toLowerCase())) score += 25;
-      return { btn, score };
+      if (/^copy$/.test((btn.getAttribute("aria-label") || "").trim().toLowerCase())) {
+        score += codeBlock ? 30 : 5;
+      }
+      return { btn, score, codeBlock, footer };
     })
-    .filter((row): row is { btn: HTMLButtonElement; score: number } => Boolean(row))
+    .filter(
+      (
+        row
+      ): row is {
+        btn: HTMLButtonElement;
+        score: number;
+        codeBlock: boolean;
+        footer: boolean;
+      } => Boolean(row)
+    )
     .sort((a, b) => b.score - a.score);
 
-  for (const { btn } of ranked) {
+  const tryClick = async (btn: HTMLButtonElement): Promise<string> => {
     try {
       btn.focus();
       btn.click();
     } catch {
-      continue;
+      return "";
     }
     for (let i = 0; i < 12; i++) {
       await sleep(120);
@@ -1867,7 +2228,26 @@ async function copyLastAssistantCodeBlockToText(): Promise<string> {
       if (!clip || clip === before) continue;
       if (looksLikeGptPrompt(clip) || looksLikeJobInputPayload(clip)) continue;
       if (clip.includes("{") || clip.includes("[")) return clip.trim();
+      return "";
     }
+    return "";
+  };
+
+  // Click ONLY code-block Copy first; footer Copy is a single fallback — never both at once.
+  const codeBtn = ranked.find((r) => r.codeBlock)?.btn;
+  if (codeBtn) {
+    const clip = await tryClick(codeBtn);
+    if (clip) return clip;
+  }
+  const footerBtn = ranked.find((r) => r.footer)?.btn;
+  if (footerBtn) {
+    const clip = await tryClick(footerBtn);
+    if (clip) return clip;
+  }
+  const otherBtn = ranked.find((r) => !r.codeBlock && !r.footer)?.btn;
+  if (otherBtn) {
+    const clip = await tryClick(otherBtn);
+    if (clip) return clip;
   }
   return "";
 }
@@ -1961,6 +2341,11 @@ function looksLikeGptPrompt(text: string): boolean {
   // GPT answers often acknowledge the instructions ("I'll respond with only valid JSON").
   // Never treat a payload with real answer values as the sent prompt.
   if (hasRealAnswerKeyValues(t)) return false;
+  if (t.includes('"original"') && t.includes('"updated"')) return false;
+  // Resume master / initial prompt (not the assistant JSON answer).
+  if (/PRINCIPAL ENGINEERING RESUME TAILORING/i.test(t)) return true;
+  if (/STANDING USER JD EXPERIENCE AUTHORIZATION/i.test(t)) return true;
+  if (/CORE PRINCIPLE/i.test(t) && /Master Profile/i.test(t) && t.length > 4000) return true;
   let hits = 0;
   if (/You are helping complete a job application/i.test(t)) hits += 1;
   if (/You must answer ALL \d+ questions/i.test(t)) hits += 1;
@@ -1984,11 +2369,47 @@ function isEchoOfSentPrompt(captured: string, sent: string): boolean {
   const b = (sent || "").trim();
   if (!a || !b) return false;
   if (hasRealAnswerKeyValues(a)) return false;
+  if (a.includes('"original"') && a.includes('"updated"')) return false;
   if (a === b) return true;
   if (looksLikeGptPrompt(a)) return true;
+  // Resume update: we paste job JSON; copying the user bubble echoes that payload.
+  if (looksLikeJobInputPayload(a) && !isRootResumeJson(a)) return true;
   const head = b.slice(0, 180).replace(/\s+/g, " ").trim();
   if (head.length > 60 && a.replace(/\s+/g, " ").includes(head.slice(0, 120))) return true;
   return false;
+}
+
+/** Ask the dashboard host to focus Session A/B — display sleep / background tabs throttle ChatGPT. */
+function requestChatGptFrameFocus(): void {
+  const slot = getHerexSlot();
+  try {
+    window.parent?.postMessage({ type: "HEREX_FOCUS_CHATGPT_FRAME", slot }, "*");
+  } catch {
+    // ignore
+  }
+  try {
+    window.top?.postMessage({ type: "HEREX_FOCUS_CHATGPT_FRAME", slot }, "*");
+  } catch {
+    // ignore
+  }
+}
+
+async function ensureChatGptSurfaceVisible(
+  operationEpoch: number,
+  emitProgress?: (status: string) => void
+): Promise<void> {
+  if (!document.hidden && document.visibilityState === "visible") return;
+  emitProgress?.(
+    "Screen/tab hidden — wake the display and keep the HereX dashboard focused…"
+  );
+  requestChatGptFrameFocus();
+  await waitUntilForOperation(
+    () => !document.hidden && document.visibilityState === "visible",
+    operationEpoch,
+    { timeoutMs: 90000, intervalMs: 500 }
+  );
+  await sleep(300);
+  scrollChatGptThreadToEnd();
 }
 
 function expectedQuestionCount(prompt: string): number | null {
@@ -2171,26 +2592,67 @@ function isUsableAssistantPlainText(text: string): boolean {
 /** Short master-prompt acknowledgements ("Understood… send JSON…"). */
 function looksLikeInitialPromptAck(text: string): boolean {
   const t = (text || "").trim();
-  if (t.length < 8 || t.length > 4000) return false;
-  if (looksLikeJobInputPayload(t)) return false;
-  if (looksLikeGptPrompt(t)) return false;
+  if (t.length < 8) return false;
+  // Match on the head so a longer ack that quotes rules still counts.
+  const head = t.slice(0, 2000);
+  if (looksLikeJobInputPayload(head)) return false;
+  // Full pasted master prompt is not an acknowledgement.
+  if (looksLikeGptPrompt(t) && t.length > 6000) return false;
+  if (looksLikeGptPrompt(head) && t.length > 3000) return false;
   return (
-    /^(understood|ready|got it|ok\b|okay|sure|acknowledged)/i.test(t) ||
-    /\b(please send|send (me )?(one |the )?(complete )?(single[- ])?job|awaiting|ready for|when you('re| are) ready)\b/i.test(
-      t
+    /^(understood|ready|got it|ok\b|okay|sure|acknowledged|please send|please provide)/i.test(
+      head
     ) ||
-    /\b(json payload|fenced json|valid json)\b/i.test(t)
+    /\b(please (provide|send)|send (me )?(one |the )?(complete )?(single[- ])?job|awaiting|ready for|when you('re| are) ready)\b/i.test(
+      head
+    ) ||
+    /\b(json payload|fenced json|valid json|I('ll| will) return|governing resume-tailoring)\b/i.test(
+      head
+    )
   );
 }
 
 function extractTextFromAssistantNode(node: HTMLElement): string {
-  const searchRoot = isAssistantTurnIdContainer(node)
-    ? node
-    : node.matches('[data-message-author-role="assistant"]')
+  const searchRoot =
+    (node.matches(
+      '[data-chatgpt-search-unit-key$=":assistant"], [data-content-search-unit-key$=":assistant"], [data-response-body], [data-dil-response], [data-markdown-text-style="assistant-message"]'
+    )
       ? node
-      : node.querySelector<HTMLElement>(
-          '[data-turn-id-container*="request-WEB"], [data-message-author-role="assistant"]'
-        ) ?? node;
+      : null) ||
+    node.querySelector<HTMLElement>(
+      '[data-chatgpt-search-unit-key$=":assistant"], [data-content-search-unit-key$=":assistant"], [data-response-body], [data-dil-response], [data-markdown-text-style="assistant-message"]'
+    ) ||
+    (isAssistantTurnIdContainer(node)
+      ? node
+      : node.matches('[data-message-author-role="assistant"]')
+        ? node
+        : node.querySelector<HTMLElement>(
+            '[data-turn-id-container*="request-WEB"], [data-message-author-role="assistant"]'
+          ) ?? node);
+
+  // DilRenderer paragraphs (current ChatGPT assistant body).
+  const dilTexts = Array.from(
+    searchRoot.querySelectorAll<HTMLElement>(
+      '[data-dil-response] [data-d-component="text"], [data-markdown-text-style="assistant-message"] [data-d-component="text"], [data-d-component="text"]'
+    )
+  )
+    .map((el) => (el.textContent ?? "").trim())
+    .filter(Boolean);
+  if (dilTexts.length > 0) {
+    const joined = dilTexts.join("\n\n").trim();
+    if (isUsableAssistantPlainText(joined)) return joined;
+  }
+
+  const dilRoot =
+    searchRoot.matches("[data-dil-response], [data-markdown-text-style='assistant-message']")
+      ? searchRoot
+      : searchRoot.querySelector<HTMLElement>(
+          "[data-dil-response], [data-markdown-text-style='assistant-message']"
+        );
+  if (dilRoot) {
+    const dilText = (dilRoot.textContent ?? "").trim();
+    if (isUsableAssistantPlainText(dilText)) return dilText;
+  }
 
   const markdown = findMarkdownContent(searchRoot) ?? findMarkdownContent(node);
   const codeRoot = markdown ?? searchRoot;
@@ -2215,7 +2677,7 @@ function extractTextFromAssistantNode(node: HTMLElement): string {
   // deepest usable markdown bubble so short "Understood…" replies are not discarded.
   const nestedMarkdown = Array.from(
     searchRoot.querySelectorAll<HTMLElement>(
-      ".markdown.prose, .markdown-new-styling, .markdown, [class*='markdown']"
+      "[data-dil-response], [data-markdown-text-style='assistant-message'], .markdown.prose, .markdown-new-styling, .markdown, [class*='markdown']"
     )
   )
     .map((el) => (el.textContent ?? "").trim())
@@ -2358,13 +2820,22 @@ function composerLooksIdleForNextPrompt(): boolean {
 }
 
 function hasCompletedInitialPromptReply(assistantTurnsBeforeSend: number): boolean {
+  const text = getLastAssistantRawText().trim();
+  const ack = looksLikeInitialPromptAck(text);
+  const sendReady = isSendButtonAvailable();
+  const generating = isGenerating();
+
+  // Ack + composer ready for the next paste — do not require turn-count or perfect Stop state.
+  if (text.length >= 8 && ack && (sendReady || !generating || composerLooksIdleForNextPrompt())) {
+    return true;
+  }
+
   const turns = countAssistantTurns();
   if (turns <= assistantTurnsBeforeSend) return false;
-  const text = getLastAssistantRawText().trim();
   if (text.length < 8) return false;
 
   // Prefer idle composer; also accept clear acknowledgements even if Stop flickers.
-  if (!isGenerating() || looksLikeInitialPromptAck(text) || composerLooksIdleForNextPrompt()) {
+  if (!generating || ack || composerLooksIdleForNextPrompt() || sendReady) {
     return true;
   }
   return false;
@@ -2378,7 +2849,10 @@ async function waitForInitialPromptReply(
 ): Promise<void> {
   emitProgress?.("Waiting for ChatGPT to start answering the initial prompt…");
   const started = await waitUntilForOperation(
-    () => isGenerating() || countAssistantTurns() > assistantTurnsBeforeSend,
+    () =>
+      isGenerating() ||
+      countAssistantTurns() > assistantTurnsBeforeSend ||
+      looksLikeInitialPromptAck(getLastAssistantRawText()),
     operationEpoch,
     { timeoutMs: Math.min(timeoutMs, 60000), intervalMs: 300 }
   );
@@ -2396,12 +2870,15 @@ async function waitForInitialPromptReply(
   let lastText = "";
   let stableSince = 0;
   let lastProgressAt = 0;
+  let ackReadyTicks = 0;
   while (Date.now() < deadline) {
     throwIfChatGptOperationCancelled(operationEpoch);
     const text = getLastAssistantRawText().trim();
     const generating = isGenerating();
+    const ack = looksLikeInitialPromptAck(text);
+    const sendReady = isSendButtonAvailable();
     const now = Date.now();
-    if (now - lastProgressAt >= 2500) {
+    if (now - lastProgressAt >= 2000) {
       lastProgressAt = now;
       const preview = text
         ? text.length > 80
@@ -2410,17 +2887,32 @@ async function waitForInitialPromptReply(
         : generating
           ? "(still generating…)"
           : "(no assistant text yet)";
-      emitProgress?.(`Waiting for initial reply to settle… ${preview}`);
+      emitProgress?.(
+        `Waiting for initial reply to settle… ${preview}` +
+          (ack ? " [ack]" : "") +
+          (generating ? " [stop?]" : "") +
+          (sendReady ? " [send]" : "")
+      );
+    }
+
+    // Fast path: ack visible + Send ready + no real Stop → proceed (job JSON is ready to paste).
+    if (ack && sendReady && !generating) {
+      ackReadyTicks += 1;
+      if (ackReadyTicks >= 2) {
+        emitProgress?.("Initial prompt acknowledged — ready for job JSON.");
+        return;
+      }
+    } else {
+      ackReadyTicks = 0;
     }
 
     if (hasCompletedInitialPromptReply(assistantTurnsBeforeSend)) {
-      const settleMs = looksLikeInitialPromptAck(text) || text.length < 600 ? 800 : 1600;
+      const settleMs = ack || text.length < 600 ? 500 : 1200;
       if (text !== lastText) {
         lastText = text;
         stableSince = now;
       } else if (stableSince > 0 && now - stableSince >= settleMs) {
-        // Extra: composer idle confirms the turn is really finished.
-        if (!generating || composerLooksIdleForNextPrompt() || looksLikeInitialPromptAck(text)) {
+        if (!generating || composerLooksIdleForNextPrompt() || ack || sendReady) {
           emitProgress?.("Initial prompt acknowledged — ready for job JSON.");
           return;
         }
@@ -2429,7 +2921,16 @@ async function waitForInitialPromptReply(
       stableSince = 0;
       lastText = text;
     }
-    await sleep(250);
+    await sleep(200);
+  }
+
+  // Soft success: ack text is on screen and composer can accept the next paste.
+  if (
+    looksLikeInitialPromptAck(getLastAssistantRawText()) &&
+    (isSendButtonAvailable() || composerLooksIdleForNextPrompt())
+  ) {
+    emitProgress?.("Initial prompt acknowledged — ready for job JSON.");
+    return;
   }
 
   throw new Error(
@@ -2501,7 +3002,11 @@ async function createNewChat(
     }
 
     emitProgress(`Pasting initial prompt (${prompt.length} chars)…`);
-    const pasteResult = await pasteInitialPromptAtOnce(prompt, operationEpoch);
+    const pasteResult = await pasteInitialPromptAtOnce(
+      prompt,
+      operationEpoch,
+      emitProgress
+    );
     if (!pasteResult) {
       throw new Error(
         "ChatGPT did not accept the initial prompt as text or as an uploaded document."
@@ -2590,7 +3095,11 @@ async function submitPromptAndGetCode(
           emitProgress(`Paste verify failed — retry ${attempt + 1}/3…`);
           await clearComposerContents();
         }
-        pasteResult = await pasteInitialPromptAtOnce(prompt, operationEpoch);
+        pasteResult = await pasteInitialPromptAtOnce(
+          prompt,
+          operationEpoch,
+          emitProgress
+        );
         if (!pasteResult) {
           await sleep(300);
           continue;
@@ -2709,20 +3218,43 @@ async function submitPromptAndGetCode(
 
   emitProgress("ChatGPT reply started — waiting until it finishes…");
   let lastStopEmit = 0;
+  let lastWaitEmit = 0;
   const stopDeadline = Date.now() + timeoutMs;
   let goneTicks = 0;
+
+  /** Reply finished even when virtualized turn-count never increments past before-send. */
+  const replyLooksFinished = (): boolean => {
+    if (hasVisibleStopButton()) return false;
+    // Newest turn marked complete in ChatGPT 2026 transcript.
+    const completeTurns = document.querySelectorAll(
+      '[data-talvt-turn-state="complete"]'
+    );
+    if (completeTurns.length > 0 && isSendButtonAvailable()) return true;
+    // Complete JSON already painted in the last assistant body.
+    const preview = getLastAssistantRawText().trim();
+    const parsed =
+      completeJsonFromText(preview) || extractValidJsonString(preview) || preview;
+    if (isCompleteReplyJson(parsed) && parsed.length >= 200) return true;
+    // Code fence / cm viewer present + Send back = generation done.
+    const last = getLastAssistantTurnEl();
+    if (
+      last &&
+      isSendButtonAvailable() &&
+      last.querySelector(
+        "pre, .cm-editor, #code-block-viewer, [data-dil-response], code"
+      )
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   while (Date.now() < stopDeadline) {
     throwIfChatGptOperationCancelled(operationEpoch);
-    // A new assistant turn must exist before completion can be accepted.
-    if (countAssistantTurns() <= assistantTurnsBeforeSend) {
-      goneTicks = 0;
-      scrollChatGptThreadToEnd();
-      await sleep(150);
-      continue;
-    }
+    scrollChatGptThreadToEnd();
+
     if (hasVisibleStopButton()) {
       goneTicks = 0;
-      scrollChatGptThreadToEnd();
       const now = Date.now();
       if (now - lastStopEmit > 1500) {
         lastStopEmit = now;
@@ -2731,21 +3263,34 @@ async function submitPromptAndGetCode(
       await sleep(150);
       continue;
     }
-    goneTicks += 1;
-    scrollChatGptThreadToEnd();
-    if (goneTicks >= 4) break;
+
+    const turnAdvanced = countAssistantTurns() > assistantTurnsBeforeSend;
+    const finishedSoft = replyLooksFinished();
+
+    // Do NOT hard-block on turn count — ChatGPT's virtualized transcript often
+    // keeps the same assistant-unit count after Stop disappears while JSON is done.
+    if (turnAdvanced || finishedSoft || composerLooksIdleForNextPrompt()) {
+      goneTicks += 1;
+      if (goneTicks >= 3) break;
+    } else {
+      goneTicks = 0;
+      const now = Date.now();
+      if (now - lastWaitEmit > 2000) {
+        lastWaitEmit = now;
+        emitProgress(
+          `Waiting for reply to finish… (assistant turns=${countAssistantTurns()}, before=${assistantTurnsBeforeSend})`
+        );
+      }
+    }
     await sleep(150);
   }
-  if (
-    hasVisibleStopButton() ||
-    goneTicks < 4 ||
-    countAssistantTurns() <= assistantTurnsBeforeSend
-  ) {
+  if (hasVisibleStopButton() || (goneTicks < 3 && !replyLooksFinished())) {
     throw new Error("Timed out waiting for the new ChatGPT reply to finish.");
   }
 
   scrollChatGptThreadToEnd();
   emitProgress("Stop answering gone — waiting for editor to finish hydrating…");
+  await ensureChatGptSurfaceVisible(operationEpoch, emitProgress);
   // Large resume JSON often lands in a virtualized code viewer after Stop disappears.
   const hydrateMs = 1200;
   await sleep(hydrateMs);
@@ -2753,6 +3298,7 @@ async function submitPromptAndGetCode(
 
   const expectQa = looksLikeGptPrompt(prompt);
   let raw = "";
+  let promptEchoStreak = 0;
   const expectedHint = expectedCodeBlockLength(getLastAssistantTurnEl() ?? document.body);
   const captureWindowMs = Math.min(
     timeoutMs,
@@ -2761,6 +3307,7 @@ async function submitPromptAndGetCode(
   const captureDeadline = Date.now() + captureWindowMs;
   while (Date.now() < captureDeadline) {
     throwIfChatGptOperationCancelled(operationEpoch);
+    await ensureChatGptSurfaceVisible(operationEpoch, emitProgress);
     if (hasVisibleStopButton()) {
       emitProgress("Stop answering came back — still writing…");
       await waitUntilForOperation(
@@ -2777,11 +3324,26 @@ async function submitPromptAndGetCode(
     raw = await captureAssistantJsonFromEditor(emitProgress, expectQa);
     const qaSlice = expectQa ? bestQaJsonFromText(raw) : null;
     if (qaSlice) raw = qaSlice;
-    if (!qaSlice && (isEchoOfSentPrompt(raw, prompt) || looksLikeGptPrompt(raw) || looksLikeJobInputPayload(raw))) {
-      emitProgress("Ignored ChatGPT prompt — waiting for assistant JSON…");
-      await sleep(300);
+    if (
+      !qaSlice &&
+      (isEchoOfSentPrompt(raw, prompt) ||
+        looksLikeGptPrompt(raw) ||
+        (looksLikeJobInputPayload(raw) && !isCompleteReplyJson(raw)))
+    ) {
+      promptEchoStreak += 1;
+      emitProgress(
+        promptEchoStreak > 3
+          ? "Still seeing prompt/job JSON (not the answer) — keep display awake + dashboard focused…"
+          : "Ignored ChatGPT prompt — waiting for assistant JSON…"
+      );
+      if (promptEchoStreak % 4 === 0) {
+        requestChatGptFrameFocus();
+        scrollChatGptThreadToEnd();
+      }
+      await sleep(400);
       continue;
     }
+    promptEchoStreak = 0;
     const expected = expectedCodeBlockLength(getLastAssistantTurnEl() ?? document.body);
     const parsed = completeJsonFromText(raw) || extractValidJsonString(raw) || raw;
     const structurallyComplete = expectQa
@@ -2810,8 +3372,17 @@ async function submitPromptAndGetCode(
   if (!hasMeaningfulAssistantResponse(raw)) {
     throw new Error("ChatGPT returned an empty answer");
   }
-  if (looksLikeGptPrompt(raw) || isEchoOfSentPrompt(raw, prompt)) {
-    throw new Error("Scraped ChatGPT prompt instead of assistant JSON");
+  if (
+    looksLikeGptPrompt(raw) ||
+    isEchoOfSentPrompt(raw, prompt) ||
+    (looksLikeJobInputPayload(raw) && !isCompleteReplyJson(raw))
+  ) {
+    throw new Error(
+      "Scraped ChatGPT prompt instead of assistant JSON. " +
+        "Usually the display went to sleep or the dashboard tab was backgrounded — " +
+        "ChatGPT's answer unmounts and Copy grabs the sent prompt. " +
+        "Keep the screen on and the HereX Resume tab focused, then retry."
+    );
   }
   if (expectQa && !qaReplyCoversPrompt(raw, prompt)) {
     throw new Error("Could not read ChatGPT JSON answers from the assistant message");
