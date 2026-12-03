@@ -2134,7 +2134,16 @@ async function copyLastAssistantCodeBlockToText(): Promise<string> {
     turn.closest("[data-talvt-turn-state], [data-virtualized-turn], [data-turn-key]") || turn;
   const buttons = Array.from(searchRoot.querySelectorAll<HTMLButtonElement>("button"));
 
+  const isFooterCopy = (btn: HTMLButtonElement) =>
+    Boolean(
+      btn.closest(
+        ".actionRow-nqqZbm, .turn-action-controls, [class*='actionRow'], [class*='turn-action'], [class*='ActionRow']"
+      )
+    );
+
   const isCodeBlockCopy = (btn: HTMLButtonElement) => {
+    // Never treat the message toolbar Copy (below the reply) as JSON copy.
+    if (isFooterCopy(btn)) return false;
     const label = (btn.getAttribute("aria-label") || "").toLowerCase();
     if (/copy code/.test(label)) return true;
     if (
@@ -2148,7 +2157,9 @@ async function copyLastAssistantCodeBlockToText(): Promise<string> {
     for (let d = 0; d < 6 && node; d++) {
       if (
         node.querySelector("pre, .cm-editor, #code-block-viewer, pre.cm-content") &&
-        !node.matches("main, body, [data-rail-chat-transcript]")
+        !node.matches(
+          "main, body, [data-rail-chat-transcript], [data-talvt-turn-state], [data-virtualized-turn]"
+        )
       ) {
         return true;
       }
@@ -2156,14 +2167,6 @@ async function copyLastAssistantCodeBlockToText(): Promise<string> {
     }
     return false;
   };
-
-  const isFooterCopy = (btn: HTMLButtonElement) =>
-    !isCodeBlockCopy(btn) &&
-    Boolean(
-      btn.closest(
-        ".actionRow-nqqZbm, .turn-action-controls, [class*='actionRow'], [class*='turn-action']"
-      )
-    );
 
   const ranked = buttons
     .map((btn, index) => {
@@ -2233,23 +2236,10 @@ async function copyLastAssistantCodeBlockToText(): Promise<string> {
     return "";
   };
 
-  // Click ONLY code-block Copy first; footer Copy is a single fallback — never both at once.
-  const codeBtn = ranked.find((r) => r.codeBlock)?.btn;
-  if (codeBtn) {
-    const clip = await tryClick(codeBtn);
-    if (clip) return clip;
-  }
-  const footerBtn = ranked.find((r) => r.footer)?.btn;
-  if (footerBtn) {
-    const clip = await tryClick(footerBtn);
-    if (clip) return clip;
-  }
-  const otherBtn = ranked.find((r) => !r.codeBlock && !r.footer)?.btn;
-  if (otherBtn) {
-    const clip = await tryClick(otherBtn);
-    if (clip) return clip;
-  }
-  return "";
+  // Click ONLY the JSON/code-block Copy icon — never message-footer / whole-reply Copy.
+  const codeBtn = ranked.find((r) => r.codeBlock && !r.footer)?.btn;
+  if (!codeBtn) return "";
+  return tryClick(codeBtn);
 }
 
 async function readClipboardTextSafe(): Promise<string> {

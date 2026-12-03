@@ -46,24 +46,12 @@ export function mount(root) {
         </div>
 
         <div class="field-block routing-box" style="padding:10px;border:1px solid #d4d4d8;border-radius:8px;background:#f4f4f5;color:#18181b">
-          <label class="field routing-label" style="display:flex;align-items:center;gap:8px;cursor:pointer;color:#18181b;font-weight:600">
-            <input type="checkbox" id="routeToAuto" checked />
-            Move matching platforms to <strong style="color:#09090b">Auto</strong> folder
-          </label>
-          <p class="hint routing-hint" style="margin-top:6px;color:#3f3f46">
-            Off = all jobs go to <code style="color:#18181b">data/manually/{profile}/</code>.
-            On = checked platforms go to <code style="color:#18181b">data/auto/</code>; unchecked → manually.
+          <p class="hint routing-hint" style="margin:0;color:#3f3f46">
+            All resume PDFs go to <code style="color:#18181b">data/manually/{profile}/</code>
+            (auto/manually split disabled).
           </p>
-          <div id="autoPlatformChecks" style="margin-top:8px;display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;font-size:13px;color:#18181b;font-weight:500">
-            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="lever" /> lever</label>
-            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="greenhouse" checked /> greenhouse</label>
-            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="ashby" checked /> ashby</label>
-            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="rippling" checked /> rippling</label>
-            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="workable" checked /> workable</label>
-            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="jobdiva" checked /> jobdiva</label>
-            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="applytojob" checked /> applytojob</label>
-            <label style="color:#18181b;display:flex;align-items:center;gap:6px"><input type="checkbox" data-platform="gem" checked /> gem</label>
-          </div>
+          <input type="checkbox" id="routeToAuto" style="display:none" />
+          <div id="autoPlatformChecks" style="display:none"></div>
         </div>
 
         <div class="field-block">
@@ -333,14 +321,10 @@ export function mount(root) {
   ];
 
   function readRoutingSettings() {
-    const routeToAuto = root.querySelector("#routeToAuto")?.checked !== false;
-    const autoPlatforms = [];
-    root.querySelectorAll("#autoPlatformChecks input[data-platform]").forEach((el) => {
-      if (el.checked) autoPlatforms.push(el.getAttribute("data-platform"));
-    });
+    // Server always imports to manually; keep false for worker payload compatibility.
     return {
-      routeToAuto,
-      autoPlatforms: autoPlatforms.length ? autoPlatforms : [...DEFAULT_AUTO_PLATFORMS],
+      routeToAuto: false,
+      autoPlatforms: [],
     };
   }
 
@@ -420,12 +404,7 @@ export function mount(root) {
         routeToAuto: routing.routeToAuto,
         autoPlatforms: routing.autoPlatforms,
       });
-      showFlash(
-        "ok",
-        routing.routeToAuto
-          ? `Resume worker started (Auto: ${routing.autoPlatforms.join(", ")}).`
-          : "Resume worker started (all → Manually)."
-      );
+      showFlash("ok", "Resume worker started (all PDFs → Manually).");
       resumePoll.refresh();
     } catch (e) {
       showFlash("err", e.message);

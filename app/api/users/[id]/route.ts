@@ -203,3 +203,46 @@ export async function PATCH(
     return NextResponse.json({ error: "Failed to update password" }, { status: 500 });
   }
 }
+
+export async function DELETE(
+  _request: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const session = await getServerSession(authOptions);
+    const ctx = await requireAdmin();
+    if (!("db" in ctx) || !ctx.db) return ctx.error;
+    const { id } = await params;
+    if (!ObjectId.isValid(id)) {
+      return NextResponse.json({ error: "Invalid ID" }, { status: 400 });
+    }
+
+    const existing = await ctx.db.collection(collections.users).findOne({
+      _id: new ObjectId(id),
+    });
+    if (!existing) {
+      return NextResponse.json({ error: "User not found" }, { status: 404 });
+    }
+
+    const myEmail = session?.user?.email?.toLowerCase() ?? "";
+    const targetEmail =
+      typeof existing.email === "string" ? existing.email.toLowerCase() : "";
+    if (myEmail && targetEmail && myEmail === targetEmail) {
+      return NextResponse.json(
+        { error: "You cannot delete your own account" },
+        { status: 400 }
+      );
+    }
+
+    const result = await ctx.db.collection(collections.users).deleteOne({
+      _id: new ObjectId(id),
+    });
+    if (result.deletedCount === 0) {
+      return NextResponse.json({ error: "User not found" }, { status: 404 });
+    }
+    return NextResponse.json({ ok: true, deletedId: id });
+  } catch (e) {
+    console.error(e);
+    return NextResponse.json({ error: "Failed to delete user" }, { status: 500 });
+  }
+}

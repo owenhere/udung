@@ -12,11 +12,7 @@ import {
   type DuplicateMatchInfo,
 } from "@/lib/job-duplicate";
 import { getExtensionStorageDir } from "@/lib/extension-job-json";
-import {
-  detectJobRoles,
-  profilesMatchingJobRoles,
-  type DetectedJobRole,
-} from "@/lib/job-role";
+import { detectJobRoles, isProfileUsedForJobSave, type DetectedJobRole } from "@/lib/job-role";
 import { authorizeExtensionOrRunner } from "@/lib/extension-auth";
 
 const GOOGLE_SHEET_ID = process.env.GOOGLE_SHEET_ID;
@@ -259,7 +255,7 @@ export async function POST(request: Request) {
     const isAdmin = auth.isAdmin;
     const userEmail = auth.email;
 
-    // ── Selected-profile role match (JobRight bulk with profile picker) ────
+    // ── Selected-profile save (JobRight bulk with profile picker) ──────────
     if (matchProfiles && profileId) {
       if (!ObjectId.isValid(profileId)) {
         return NextResponse.json(
@@ -269,17 +265,6 @@ export async function POST(request: Request) {
       }
 
       const detectedRoles = detectJobRoles({ title, jd });
-      if (detectedRoles.length === 0) {
-        return NextResponse.json(
-          {
-            skipped: true,
-            reason: "unclassified_role",
-            detectedRoles: [],
-            error: "Could not detect a job role from title/JD; skipped.",
-          },
-          { status: 422 }
-        );
-      }
 
       const db = await getDb();
       const profileDoc = await db
@@ -301,20 +286,6 @@ export async function POST(request: Request) {
         useForJobSave: (profileDoc as { useForJobSave?: unknown }).useForJobSave,
         profile: (profileDoc as { profile?: unknown }).profile,
       };
-
-      const matched = profilesMatchingJobRoles([profileForMatch], detectedRoles);
-      if (matched.length === 0) {
-        return NextResponse.json(
-          {
-            skipped: true,
-            reason: "no_matching_profiles",
-            detectedRoles,
-            profileId,
-            error: `Job role(s) [${detectedRoles.join(", ")}] do not match the selected profile.`,
-          },
-          { status: 422 }
-        );
-      }
 
       const profileJson = profileForMatch.profile;
       if (!profileJson) {
@@ -401,39 +372,27 @@ export async function POST(request: Request) {
       });
     }
 
-    // ── Multi-profile match mode (no profileId) ───────────────────────────
+    // ── Multi-profile save (no profileId) ─────────────────────────────────
     if (matchProfiles || !profileId) {
       const detectedRoles = detectJobRoles({ title, jd });
-      if (detectedRoles.length === 0) {
-        return NextResponse.json(
-          {
-            skipped: true,
-            reason: "unclassified_role",
-            detectedRoles: [],
-            error: "Could not detect a job role from title/JD; skipped.",
-          },
-          { status: 422 }
-        );
-      }
 
       const allProfiles = await loadAccessibleProfiles(userEmail, isAdmin);
-      const matched = profilesMatchingJobRoles(
-        allProfiles.map((p) => ({
+      const matched = allProfiles
+        .map((p) => ({
           _id: p._id as ObjectId,
           roles: (p as { roles?: unknown }).roles,
           useForJobSave: (p as { useForJobSave?: unknown }).useForJobSave,
           profile: (p as { profile?: unknown }).profile,
-        })),
-        detectedRoles
-      );
+        }))
+        .filter((p) => isProfileUsedForJobSave(p));
 
       if (matched.length === 0) {
         return NextResponse.json(
           {
             skipped: true,
-            reason: "no_matching_profiles",
+            reason: "no_savable_profiles",
             detectedRoles,
-            error: `No profiles tagged for role(s): ${detectedRoles.join(", ")}.`,
+            error: "No profiles enabled for JobRight save.",
           },
           { status: 422 }
         );

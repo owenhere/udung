@@ -631,9 +631,22 @@
     return true;
   }
 
+  function isMessageFooterCopyButton(btn) {
+    if (!btn) return false;
+    return Boolean(
+      btn.closest(
+        ".actionRow-nqqZbm, .turn-action-controls, [class*='actionRow'], [class*='turn-action'], [class*='ActionRow']"
+      )
+    );
+  }
+
   function isCodeBlockCopyButton(btn) {
     if (!btn) return false;
-    if (/copy code/i.test(copyButtonLabel(btn))) return true;
+    // Never treat the message toolbar Copy (below the reply) as a code-block control.
+    if (isMessageFooterCopyButton(btn)) return false;
+    const label = copyButtonLabel(btn);
+    // ChatGPT code fence header: "Copy code" / "Copy".
+    if (/copy code/i.test(label)) return true;
     if (
       btn.closest(
         "pre, .cm-editor, #code-block-viewer, [class*='code-block'], [class*='CodeBlock'], [class*='codeblock']"
@@ -641,7 +654,7 @@
     ) {
       return true;
     }
-    // ChatGPT puts Copy in a sticky header above the fenced code / CM viewer.
+    // Sticky header directly above the fenced JSON / CodeMirror viewer.
     let node = btn.parentElement;
     for (let d = 0; d < 6 && node; d++) {
       if (
@@ -649,30 +662,20 @@
           "pre, .cm-editor, #code-block-viewer, pre.cm-content, [data-end]"
         )
       ) {
-        // Exclude the whole transcript shell — only tight code-block chrome.
         if (
           node.matches?.(
-            "[data-rail-chat-transcript], [data-thread-find-target], main, body"
+            "[data-rail-chat-transcript], [data-thread-find-target], main, body, [data-talvt-turn-state], [data-virtualized-turn]"
           )
         ) {
           break;
         }
+        // Tight code-chrome only — avoid classifying the whole assistant turn.
         const textLen = String(node.textContent || "").length;
-        if (textLen > 0 && textLen < 500000) return true;
+        if (textLen > 0 && textLen < 200000) return true;
       }
       node = node.parentElement;
     }
     return false;
-  }
-
-  function isMessageFooterCopyButton(btn) {
-    if (!btn) return false;
-    if (isCodeBlockCopyButton(btn)) return false;
-    return Boolean(
-      btn.closest(
-        ".actionRow-nqqZbm, .turn-action-controls, [class*='actionRow'], [class*='turn-action'], [class*='ActionRow']"
-      )
-    );
   }
 
   function findAssistantCopyButtons(root) {
@@ -773,32 +776,14 @@
     if (!ranked.length) return "";
 
     const before = String(window.__herexLastClipboardWrite || "");
+    // ONLY the JSON/code-block Copy icon — never message-footer / whole-reply Copy.
     const codeBtns = ranked.filter(function (row) {
-      return row.codeBlock;
+      return row.codeBlock && !row.footer;
     });
-    const footerBtns = ranked.filter(function (row) {
-      return row.footer && !row.codeBlock;
-    });
-    const otherBtns = ranked.filter(function (row) {
-      return !row.codeBlock && !row.footer;
-    });
+    if (!codeBtns.length) return "";
 
-    // 1) Click ONLY the best code-block Copy (never both icons in one pass).
-    if (codeBtns.length) {
-      const text = await clickCopyAndRead(codeBtns[0].btn, before);
-      if (text) return text;
-    }
-    // 2) Fallback: one message-footer Copy if code-block Copy failed.
-    if (footerBtns.length) {
-      const text = await clickCopyAndRead(footerBtns[0].btn, before);
-      if (text) return text;
-    }
-    // 3) Last resort: one other ranked Copy (still a single click).
-    if (otherBtns.length) {
-      const text = await clickCopyAndRead(otherBtns[0].btn, before);
-      if (text) return text;
-    }
-    return "";
+    const text = await clickCopyAndRead(codeBtns[0].btn, before);
+    return text || "";
   }
 
   window.__herexReadCodeMirror = readFullAssistantJson;
@@ -813,8 +798,9 @@
   window.__herexScrollAndReadCodeMirror = scrollAndReadCodeMirror;
   window.__herexCopyAssistantJson = copyAssistantJsonViaClipboard;
 
-  // V6: click code-block Copy only (footer Copy is fallback, never both at once).
-  if (!window.__herexCmReaderV6) {
+  // V7: click JSON/code-block Copy only — never message-footer Copy.
+  if (!window.__herexCmReaderV7) {
+    window.__herexCmReaderV7 = true;
     window.__herexCmReaderV6 = true;
     window.__herexCmReaderV5 = true;
     window.__herexCmReaderV4 = true;

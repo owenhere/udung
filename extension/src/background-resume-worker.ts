@@ -363,8 +363,8 @@ export async function runResumeWorker(options: ResumeOptions): Promise<void> {
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 ...(filePath ? { filePath } : { filename }),
-                routeToAuto: options.routeToAuto !== false,
-                autoPlatforms: options.autoPlatforms,
+                routeToAuto: false,
+                autoPlatforms: [],
               }),
             })
           );

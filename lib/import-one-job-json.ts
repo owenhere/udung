@@ -1,6 +1,6 @@
 /**
  * Import a single job JSON file into applications + PDF, then move it out of job-json.
- * Auto pipeline uses flat queue folders (data/auto/job|pdf/queue).
+ * All PDF/JSON output goes under data/manually/{profileSlug}/...
  */
 import { promises as fs } from "fs";
 import path from "path";
@@ -8,14 +8,10 @@ import { ObjectId } from "mongodb";
 import { normalizeProfileExperienceFields } from "@/lib/extension-job-json";
 import { normalizeEmail, normalizeLinkedInUrl } from "@/lib/linkedin-url";
 import {
-  classifyJobBucket,
   detectBidPlatform,
-  getBucketLinksPath,
-  getJobBucketRoot,
   getManualProfileJobRoot,
   getManualProfileListPath,
   getManualProfilePdfRoot,
-  getPdfBucketRoot,
   profileFolderSlug,
   type BidPlatform,
   type JobBucket,
@@ -215,70 +211,13 @@ async function writeManualListFromJobs(profileSlug: string, folderName: string):
   await fs.writeFile(listPath, JSON.stringify(linksData, null, 2), "utf8");
 }
 
-/**
- * Insert link into auto links.json at timestamp order (completion order must not scramble list).
- */
-async function writeAutoLinkSorted(
-  linksPath: string,
-  folderName: string,
-  profileName: string,
-  link: string,
-  jobTimestamp: string,
-  jobDir: string
-): Promise<void> {
-  if (!link) return;
-  let linksData: LinksData = {};
-  try {
-    const raw = await fs.readFile(linksPath, "utf8");
-    linksData = JSON.parse(raw) as LinksData;
-    if (typeof linksData !== "object" || linksData === null) linksData = {};
-  } catch {
-    // missing
-  }
-  if (!linksData[folderName]) linksData[folderName] = {};
-  if (!linksData[folderName][profileName]) linksData[folderName][profileName] = [];
-
-  const existing = linksData[folderName][profileName];
-  if (existing.includes(link)) {
-    await fs.mkdir(path.dirname(linksPath), { recursive: true });
-    await fs.writeFile(linksPath, JSON.stringify(linksData, null, 2), "utf8");
-    return;
-  }
-
-  // Map existing links → timestamps from job files in this run folder.
-  const tsByLink = new Map<string, number>();
-  const jobFiles = await listJsonFilesRecursive(jobDir);
-  for (const filePath of jobFiles) {
-    try {
-      const parsed = JSON.parse(await fs.readFile(filePath, "utf8")) as { link?: string };
-      const l = typeof parsed.link === "string" ? parsed.link.trim() : "";
-      if (l) tsByLink.set(l, jobFileTimestamp(path.basename(filePath)));
-    } catch {
-      // skip
-    }
-  }
-  const newTs = /^\d+$/.test(jobTimestamp) ? Number(jobTimestamp) : jobFileTimestamp(`${jobTimestamp}`);
-  tsByLink.set(link, newTs);
-
-  const merged = [...existing.filter((l) => l !== link), link];
-  merged.sort((a, b) => {
-    const ka = tsByLink.get(a) ?? Number.MAX_SAFE_INTEGER;
-    const kb = tsByLink.get(b) ?? Number.MAX_SAFE_INTEGER;
-    if (ka !== kb) return ka - kb;
-    return a.localeCompare(b);
-  });
-  linksData[folderName][profileName] = merged;
-  await fs.mkdir(path.dirname(linksPath), { recursive: true });
-  await fs.writeFile(linksPath, JSON.stringify(linksData, null, 2), "utf8");
-}
-
 export async function importOneJobJson(
   filePath: string,
   options?: {
     useQueueFolder?: boolean;
-    /** Force auto or manually (Lever still cannot be forced to auto). */
+    /** Ignored — PDF import always uses manually. Kept for API compatibility. */
     forceBucket?: JobBucket | null;
-    /** Which platforms go to auto when forceBucket is unset. */
+    /** Ignored — PDF import always uses manually. Kept for API compatibility. */
     autoPlatforms?: string[] | null;
   }
 ): Promise<ImportOneResult> {
@@ -369,35 +308,14 @@ export async function importOneJobJson(
       ? timestampFromFile
       : now.getTime().toString();
   const jobLink = typeof job.link === "string" ? job.link.trim() : "";
-  const jobJd =
-    typeof job.jd === "string"
-      ? job.jd
-      : typeof job.description === "string"
-        ? job.description
-        : "";
-  // Resume update → PDF/JSON: folder from extension autoPlatforms / routeToAuto.
-  const bucket = classifyJobBucket(jobLink, {
-    jd: jobJd,
-    forceBucket: options?.forceBucket ?? null,
-    autoPlatforms: options?.autoPlatforms ?? null,
-  });
+  // Resume update → PDF/JSON: always route to manually (no auto/manually split).
+  const bucket: JobBucket = "manually";
   const platform = detectBidPlatform(jobLink);
   const folderName = useQueue ? AUTO_QUEUE_FOLDER : `${now.toISOString().slice(0, 16).replace(/[:T]/g, "-")}`;
 
-  let pdfRunDir: string;
-  let processedJobDir: string;
-  let linksPath: string;
-
-  if (bucket === "auto") {
-    pdfRunDir = path.join(getPdfBucketRoot("auto"), folderName);
-    processedJobDir = path.join(getJobBucketRoot("auto"), folderName);
-    linksPath = getBucketLinksPath("auto");
-  } else {
-    // manually — including all Lever jobs
-    pdfRunDir = path.join(getManualProfilePdfRoot(profileSlug), folderName);
-    processedJobDir = path.join(getManualProfileJobRoot(profileSlug), folderName);
-    linksPath = getManualProfileListPath(profileSlug);
-  }
+  const pdfRunDir = path.join(getManualProfilePdfRoot(profileSlug), folderName);
+  const processedJobDir = path.join(getManualProfileJobRoot(profileSlug), folderName);
+  const linksPath = getManualProfileListPath(profileSlug);
   await fs.mkdir(pdfRunDir, { recursive: true });
   await fs.mkdir(processedJobDir, { recursive: true });
 
@@ -424,18 +342,7 @@ export async function importOneJobJson(
   await withExclusiveFileLock(`${linksPath}.lock`, async () => {
     await fs.writeFile(pdfPath, pdfBuffer);
     await fs.rename(absPath, destJsonPath);
-    if (bucket === "manually") {
-      await writeManualListFromJobs(profileSlug, folderName);
-    } else {
-      await writeAutoLinkSorted(
-        linksPath,
-        folderName,
-        profileName,
-        jobLink,
-        timestamp,
-        processedJobDir
-      );
-    }
+    await writeManualListFromJobs(profileSlug, folderName);
   });
 
   return {

@@ -908,8 +908,8 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...(filePath ? { filePath } : { filename }),
-          routeToAuto: routeJobsToAuto,
-          autoPlatforms: autoBidPlatforms,
+          routeToAuto: false,
+          autoPlatforms: [],
         }),
       });
       const importBody = (await importRes.json()) as {
@@ -923,7 +923,7 @@ export default function App() {
       }
       return importBody.bucket;
     },
-    [routeJobsToAuto, autoBidPlatforms]
+    []
   );
 
   const runAutomation = useCallback(async () => {
@@ -1798,7 +1798,7 @@ export default function App() {
           <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#71717a" }}>
             Uses the profile selected above. Detects each job&apos;s role; saves JSON only when
             it matches that profile. Keeps searching until the target number of jobs are
-            actually saved. Skips LinkedIn / mismatches / duplicates. Marks &quot;Already
+            actually saved. Skips LinkedIn / duplicates. Marks &quot;Already
             Applied&quot; after each visit.
           </p>
           <div style={{ marginBottom: "6px" }}>
@@ -2213,46 +2213,19 @@ export default function App() {
       </details>
       <details style={{ marginTop: "8px", borderTop: "1px solid #e4e4e7", paddingTop: "8px" }}>
         <summary style={{ margin: "0 0 6px", fontSize: "12px", fontWeight: 600, cursor: "pointer", color: "#18181b" }}>
-          PDF folder routing (Auto vs Manually)
+          PDF folder routing
         </summary>
-        <label style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "6px", fontSize: "12px", color: "#18181b", fontWeight: 600 }}>
-          <input
-            type="checkbox"
-            checked={routeJobsToAuto}
-            onChange={(e) => setRouteJobsToAuto(e.target.checked)}
-          />
-          Move matching platforms to Auto folder
-        </label>
         <p style={{ margin: "0 0 8px", fontSize: "11px", color: "#3f3f46", lineHeight: 1.45 }}>
-          Off = all jobs → <code style={{ color: "#18181b" }}>data/manually/</code>. On = checked platforms →{" "}
-          <code style={{ color: "#18181b" }}>data/auto/</code>; unchecked → manually.
+          All resume PDFs go to <code style={{ color: "#18181b" }}>data/manually/{"{profile}"}/</code>
+          {" "}(auto/manually split disabled).
         </p>
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "1fr 1fr",
-            gap: "4px 8px",
-            fontSize: "12px",
-            color: "#18181b",
-            fontWeight: 500,
-            opacity: routeJobsToAuto ? 1 : 0.7,
-            marginBottom: "8px",
-          }}
-        >
+        <div style={{ display: "none" }}>
           {SELECTABLE_AUTO_BID_PLATFORMS.map((platform) => (
-            <label key={platform} style={{ display: "flex", alignItems: "center", gap: "4px", color: "#18181b" }}>
+            <label key={platform}>
               <input
                 type="checkbox"
-                disabled={!routeJobsToAuto}
                 checked={autoBidPlatforms.includes(platform)}
-                onChange={(e) => {
-                  setAutoBidPlatforms((prev) => {
-                    if (e.target.checked) {
-                      return prev.includes(platform) ? prev : [...prev, platform];
-                    }
-                    return prev.filter((p) => p !== platform);
-                  });
-                }}
+                onChange={() => undefined}
               />
               {platform}
             </label>

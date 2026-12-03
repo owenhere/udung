@@ -375,10 +375,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       newChatEvery: Math.max(1, Number(msg.newChatEvery) || 10),
       delayMsBeforePoll: Math.max(0, Number(msg.delayMsBeforePoll) || 2000),
       delayMsBetweenJobs: Math.max(0, Number(msg.delayMsBetweenJobs) || 1200),
-      routeToAuto: msg.routeToAuto !== false,
-      autoPlatforms: Array.isArray(msg.autoPlatforms)
-        ? msg.autoPlatforms.map((p: unknown) => String(p)).filter(Boolean)
-        : undefined,
+      routeToAuto: false,
+      autoPlatforms: [],
     }).catch(() => {});
     sendResponse({ ok: true, started: true });
     return false;
@@ -913,9 +911,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                   response.status === 409 || responseData.duplicate === true;
                 const isNoMatch =
                   responseData.skipped === true &&
-                  (responseData.reason === "no_matching_profiles" ||
-                    responseData.reason === "unclassified_role" ||
-                    responseData.reason === "no_savable_profiles");
+                  responseData.reason === "no_savable_profiles";
 
                 if (isDuplicate) {
                   skippedDuplicates++;
@@ -949,7 +945,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             processed++;
             sendProgress(
               "extracting",
-              `Saved ${successCount}/${targetSaves} · processed ${processed} · ${skippedDuplicates} duplicates · ${skippedNoMatch} no-match · ${skippedLinkedIn} LinkedIn · ${skippedPersonio} Personio`
+              `Saved ${successCount}/${targetSaves} · processed ${processed} · ${skippedDuplicates} duplicates · ${skippedLinkedIn} LinkedIn · ${skippedPersonio} Personio`
             );
             await new Promise((resolve) => setTimeout(resolve, betweenJobsMs));
           }
@@ -967,9 +963,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         const completeStatus =
           stopReason === "target_reached"
-            ? `Complete! Saved ${successCount}/${targetSaves} after processing ${processed} jobs (${skippedDuplicates} duplicates, ${skippedNoMatch} no-match, ${skippedLinkedIn} LinkedIn, ${skippedPersonio} Personio skipped).`
+            ? `Complete! Saved ${successCount}/${targetSaves} after processing ${processed} jobs (${skippedDuplicates} duplicates, ${skippedLinkedIn} LinkedIn, ${skippedPersonio} Personio skipped).`
             : stopReason === "no_more_jobs"
-            ? `No more new jobs found. Saved ${successCount}/${targetSaves} after processing ${processed} jobs (${skippedDuplicates} duplicates, ${skippedNoMatch} no-match, ${skippedLinkedIn} LinkedIn, ${skippedPersonio} Personio skipped).`
+            ? `No more new jobs found. Saved ${successCount}/${targetSaves} after processing ${processed} jobs (${skippedDuplicates} duplicates, ${skippedLinkedIn} LinkedIn, ${skippedPersonio} Personio skipped).`
             : stopReason === "attempt_limit"
             ? `Stopped at safety limit (${MAX_PROCESSED_ATTEMPTS} processed). Saved ${successCount}/${targetSaves}.`
             : `Stopped. Saved ${successCount}/${targetSaves} after processing ${processed} jobs.`;

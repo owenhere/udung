@@ -244,15 +244,10 @@ export async function runProfileWorker(
             emit({
               status: `Duplicate skip · saved ${progress.saved}/${options.targetSaves}`,
             });
-          } else if (
-            result.skipped &&
-            (result.reason === "no_matching_profiles" ||
-              result.reason === "unclassified_role" ||
-              result.reason === "no_savable_profiles")
-          ) {
+          } else if (result.skipped && result.reason === "no_savable_profiles") {
             progress.skippedNoMatch++;
             emit({
-              status: `Role mismatch skip · saved ${progress.saved}/${options.targetSaves}`,
+              status: `No savable profile · saved ${progress.saved}/${options.targetSaves}`,
             });
           } else {
             emit({ status: result.error || `Store failed (${result.status})` });
