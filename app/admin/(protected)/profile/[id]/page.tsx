@@ -167,7 +167,7 @@ export default function EditProfilePage() {
     }
     if (!identityComplete(parsedBody.profile.info)) {
       setError(
-        "Identity incomplete: fill DOB, phone, email, address, SSN last 4, and zipcode before saving."
+        "Identity incomplete: fill DOB, email, address, SSN last 4, and zipcode before saving. Phone is optional."
       );
       setActiveTab("identity");
       return;

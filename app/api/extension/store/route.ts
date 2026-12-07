@@ -239,7 +239,9 @@ export async function POST(request: Request) {
     if (!company) {
       return NextResponse.json({ error: "Company is required" }, { status: 400 });
     }
-    if (isLinkedInJobLink(link)) {
+    // LinkedIn is blocked for JobRight auto-save. Side-panel Manual save may pass allowLinkedIn.
+    const allowLinkedIn = payload.allowLinkedIn === true;
+    if (isLinkedInJobLink(link) && !allowLinkedIn) {
       return NextResponse.json(
         { error: "LinkedIn jobs are not saved.", linkedin: true },
         { status: 422 }

@@ -66,7 +66,7 @@ export function normalizeJobLink(url: string): string {
   }
 }
 
-/** LinkedIn application links are skipped — not stored in job JSON or DB. */
+/** LinkedIn application links are skipped by JobRight auto-save (side-panel Manual save may allow). */
 export function isLinkedInJobLink(url: string): boolean {
   return /linkedin\.com/i.test((url || "").trim());
 }

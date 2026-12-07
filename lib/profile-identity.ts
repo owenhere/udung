@@ -1,6 +1,6 @@
 import type { ProfileData, ProfileInfo, ResumeData } from "@/types";
 
-/** Fields callers need on a profile when scheduling interviews. */
+/** Identity fields shown on the profile form (phone is optional). */
 export const PROFILE_IDENTITY_KEYS = [
   "dob",
   "phone",
@@ -10,7 +10,17 @@ export const PROFILE_IDENTITY_KEYS = [
   "zipcode",
 ] as const;
 
+/** Required for profile save / interview scheduling — phone is optional. */
+export const PROFILE_IDENTITY_REQUIRED_KEYS = [
+  "dob",
+  "email",
+  "address",
+  "ssnLast4",
+  "zipcode",
+] as const;
+
 export type ProfileIdentityKey = (typeof PROFILE_IDENTITY_KEYS)[number];
+export type ProfileIdentityRequiredKey = (typeof PROFILE_IDENTITY_REQUIRED_KEYS)[number];
 
 export const PROFILE_IDENTITY_LABELS: Record<ProfileIdentityKey, string> = {
   dob: "Date of birth",
@@ -32,8 +42,8 @@ export function readIdentityValue(
 
 export function missingIdentityFields(
   info: Partial<ProfileInfo> | null | undefined
-): ProfileIdentityKey[] {
-  return PROFILE_IDENTITY_KEYS.filter((k) => !readIdentityValue(info, k));
+): ProfileIdentityRequiredKey[] {
+  return PROFILE_IDENTITY_REQUIRED_KEYS.filter((k) => !readIdentityValue(info, k));
 }
 
 export function identityComplete(info: Partial<ProfileInfo> | null | undefined): boolean {

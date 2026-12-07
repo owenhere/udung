@@ -34,8 +34,8 @@ export function ProfileIdentityForm({ info, onChange, disabled }: Props) {
             Identity (required for interviews)
           </h3>
           <p className="text-xs text-zinc-500">
-            DOB, phone, email, address, SSN last 4, and zipcode must be filled for interview
-            scheduling.
+            DOB, email, address, SSN last 4, and zipcode must be filled for interview
+            scheduling. Phone is optional.
           </p>
         </div>
         <span
@@ -54,7 +54,7 @@ export function ProfileIdentityForm({ info, onChange, disabled }: Props) {
           <div key={key} className={key === "address" ? "sm:col-span-2" : ""}>
             <label className="mb-1 block text-sm font-medium text-zinc-700 dark:text-zinc-300">
               {PROFILE_IDENTITY_LABELS[key]}
-              <span className="text-red-500"> *</span>
+              {key !== "phone" && <span className="text-red-500"> *</span>}
             </label>
             {key === "address" ? (
               <textarea

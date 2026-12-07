@@ -1,6 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { getBaseUrl, setBaseUrl, fetchWithAuth, checkAuth, getExtensionRole, setExtensionRole, type ExtensionRole } from "../api";
-import { isLinkedInJobLink } from "../job-utils";
 import {
   buildApplicationQuestionPrompt,
   createQaJob,
@@ -109,7 +108,6 @@ export default function App() {
   const [profileUsedForCompany, setProfileUsedForCompany] = useState(false);
   const [profileUsedForCompanyInStore, setProfileUsedForCompanyInStore] = useState(false);
   const [isDuplicateJob, setIsDuplicateJob] = useState(false);
-  const isLinkedInLink = isLinkedInJobLink(link);
   // const [chatQuestions, setChatQuestions] = useState("");
   // const [chatQAList, setChatQAList] = useState<{ q: string; a: string }[]>([]);
   // const [chatLoading, setChatLoading] = useState(false);
@@ -797,10 +795,6 @@ export default function App() {
       setError("This company is already saved for this email (in DB or job JSON).");
       return;
     }
-    if (isLinkedInJobLink(link.trim())) {
-      setError("LinkedIn jobs cannot be stored.");
-      return;
-    }
     setStoreLoading(true);
     try {
       const res = await fetchWithAuth("/api/extension/store", {
@@ -815,6 +809,8 @@ export default function App() {
           profileId,
           templateId: templateId || undefined,
           skipGoogleSheet: true,
+          // Side-panel Manual save may store LinkedIn; JobRight auto paths never send this.
+          allowLinkedIn: true,
         }),
       });
       const data = await res.json();
@@ -1774,8 +1770,8 @@ export default function App() {
             required
             placeholder="Job link"
             style={{
-              borderColor: linkExists || isLinkedInLink ? "#dc2626" : undefined,
-              borderWidth: linkExists || isLinkedInLink ? 2 : undefined,
+              borderColor: linkExists ? "#dc2626" : undefined,
+              borderWidth: linkExists ? 2 : undefined,
             }}
           />
         </div>
@@ -1890,15 +1886,12 @@ export default function App() {
             !title.trim() ||
             !jd.trim() ||
             !link.trim() ||
-            isDuplicateJob ||
-            isLinkedInLink
+            isDuplicateJob
           }
           onClick={handleStore}
         >
           {storeLoading
             ? "Saving…"
-            : isLinkedInLink
-            ? "LinkedIn — not saved"
             : isDuplicateJob
             ? "Already saved"
             : "Manual save"}
