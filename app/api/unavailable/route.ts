@@ -5,6 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { getDb, collections } from "@/lib/db";
 import { normalizeUserRole, roleToIsAdmin } from "@/lib/roles";
 import { isValidTimezone } from "@/lib/timezones";
+import type { UnavailableBlockDoc } from "@/types";
 
 async function requireSessionUser() {
   const session = await getServerSession(authOptions);
@@ -73,13 +74,18 @@ export async function GET(request: Request) {
     if (overlap.length) filter.$and = overlap;
 
     const docs = await ctx.db
-      .collection(collections.unavailableBlocks)
+      .collection<UnavailableBlockDoc>(collections.unavailableBlocks)
       .find(filter)
       .sort({ startsAt: 1 })
       .toArray();
 
     const userIds = [
-      ...new Set(docs.map((d) => String((d as { userId: ObjectId }).userId))),
+      ...new Set(
+        docs
+          .map((d) => d.userId)
+          .filter((id): id is ObjectId => id instanceof ObjectId)
+          .map((id) => id.toString())
+      ),
     ].filter((id) => ObjectId.isValid(id));
 
     const nameById = new Map<string, string>();
@@ -102,15 +108,15 @@ export async function GET(request: Request) {
     return NextResponse.json(
       docs.map((d) =>
         serialize(
-          d as {
-            _id: ObjectId;
-            userId: ObjectId;
-            startsAt: Date;
-            endsAt: Date;
-            timezone?: string;
-            absoluteTimes?: boolean;
+          {
+            _id: d._id as ObjectId,
+            userId: d.userId,
+            startsAt: d.startsAt,
+            endsAt: d.endsAt,
+            timezone: d.timezone,
+            absoluteTimes: d.absoluteTimes,
           },
-          nameById.get(String((d as { userId: ObjectId }).userId)) ?? null
+          nameById.get(d.userId.toString()) ?? null
         )
       )
     );
