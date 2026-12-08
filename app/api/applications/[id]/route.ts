@@ -70,7 +70,14 @@ export async function PATCH(
     const body = await request.json();
     const status = body.status as ApplicationStatus | undefined;
     const validStatuses: ApplicationStatus[] = [
-      "applied", "not_applied", "scheduled_interview", "intro_interview", "tech_interview", "background_check", "offer",
+      "applied",
+      "not_applied",
+      "coming",
+      "scheduled_interview",
+      "intro_interview",
+      "tech_interview",
+      "background_check",
+      "offer",
     ];
 
     const description =

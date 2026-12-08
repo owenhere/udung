@@ -14,6 +14,7 @@ type InterviewRow = {
   company?: string;
   status: string;
   assigneeUserId: string;
+  feedback?: string;
 };
 
 type CompanyGroup = {
@@ -275,6 +276,14 @@ export default function AdminInterviewsPage() {
                             >
                               {iv.title || "Interview"}
                             </Link>
+                            {(iv.feedback || "").trim() ? (
+                              <span
+                                className="ml-2 text-[11px] font-medium text-emerald-700 dark:text-emerald-400"
+                                title={iv.feedback}
+                              >
+                                · feedback
+                              </span>
+                            ) : null}
                           </td>
                           <td className="px-4 py-2 text-xs capitalize text-zinc-600 dark:text-zinc-400">
                             {normalizeInterviewStatus(iv.status)}

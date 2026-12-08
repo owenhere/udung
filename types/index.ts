@@ -163,7 +163,10 @@ export type InterviewStatus = (typeof INTERVIEW_STATUSES)[number];
 export interface InterviewDoc {
   _id?: ObjectId;
   title: string;
+  /** Meeting notes: join link, meeting ID, passcode, etc. */
   details?: string;
+  /** Caller debrief: short note on how the interview went. */
+  feedback?: string;
   startsAt: Date;
   endsAt?: Date;
   timezone: string;
@@ -183,10 +186,24 @@ export interface InterviewDoc {
   updatedAt: Date;
 }
 
+/** Caller busy block on the calendar (no reason text). */
+export interface UnavailableBlockDoc {
+  _id?: ObjectId;
+  userId: ObjectId;
+  startsAt: Date;
+  endsAt: Date;
+  timezone: string;
+  absoluteTimes?: boolean;
+  createdBy: ObjectId;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 // Application status
 export type ApplicationStatus =
   | "applied"
   | "not_applied"
+  | "coming"
   | "scheduled_interview"
   | "intro_interview"
   | "tech_interview"

@@ -70,20 +70,37 @@ export type CalendarInterview = {
   roundCount?: number;
 };
 
+export type CalendarUnavailable = {
+  _id: string;
+  startsAt: string;
+  endsAt: string;
+  timezone: string;
+  absoluteTimes?: boolean;
+  userId: string;
+  userName?: string | null;
+};
+
 export type CreateRange = { startsAt: Date; endsAt: Date };
+export type CalendarCreateMode = "interview" | "unavailable";
 
 type Props = {
   interviews: CalendarInterview[];
+  unavailable?: CalendarUnavailable[];
   detailHref: (id: string) => string;
   canCreate?: boolean;
+  canCreateUnavailable?: boolean;
+  createMode?: CalendarCreateMode;
+  onCreateModeChange?: (mode: CalendarCreateMode) => void;
   /** Prefer range create (drag or slot). */
   onCreateRange?: (range: CreateRange) => void;
+  onCreateUnavailableRange?: (range: CreateRange) => void;
   /** @deprecated use onCreateRange */
   onCreateAt?: (startsAt: Date) => void;
   /** Lift cursor so parent can refetch a matching range. */
   cursor?: Date;
   onCursorChange?: (d: Date) => void;
   onDeleteInterview?: (id: string) => void;
+  onDeleteUnavailable?: (id: string) => void;
 };
 
 type ViewMode = "day" | "week" | "month" | "agenda";
@@ -144,12 +161,14 @@ function statusChip(status: string) {
   return "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200";
 }
 
-function eventStart(ev: CalendarInterview): Date {
+function eventStart(ev: CalendarInterview | CalendarUnavailable): Date {
   return interviewInstant(ev.startsAt, ev.timezone, ev.absoluteTimes);
 }
 
-function eventEnd(ev: CalendarInterview): Date {
-  if (ev.endsAt) return interviewInstant(ev.endsAt, ev.timezone, ev.absoluteTimes);
+function eventEnd(ev: CalendarInterview | CalendarUnavailable): Date {
+  if ("endsAt" in ev && ev.endsAt) {
+    return interviewInstant(ev.endsAt, ev.timezone, ev.absoluteTimes);
+  }
   return new Date(eventStart(ev).getTime() + 60 * 60 * 1000);
 }
 
@@ -157,23 +176,23 @@ function minutesSinceDayStart(d: Date, dayStartHour: number, timeZone: string) {
   return minutesFromMidnightInTimezone(d, timeZone) - dayStartHour * 60;
 }
 
-type TimedEventLayout = {
-  ev: CalendarInterview;
+type TimedEventLayout<T extends CalendarInterview | CalendarUnavailable> = {
+  ev: T;
   top: number;
   height: number;
 };
 
-function layoutTimedEvents(
-  events: CalendarInterview[],
+function layoutTimedEvents<T extends CalendarInterview | CalendarUnavailable>(
+  events: T[],
   dayStartHour: number,
   displayTimezone: string,
   pxPerMin: number,
   gridHeight: number
-): TimedEventLayout[] {
+): TimedEventLayout<T>[] {
   const sorted = [...events].sort(
     (a, b) => +eventStart(a) - +eventStart(b) || +eventEnd(a) - +eventEnd(b)
   );
-  const out: TimedEventLayout[] = [];
+  const out: TimedEventLayout<T>[] = [];
 
   for (const ev of sorted) {
     const start = eventStart(ev);
@@ -466,13 +485,19 @@ function EventHoverCard({
 
 export function InterviewCalendar({
   interviews,
+  unavailable = [],
   detailHref,
   canCreate = false,
+  canCreateUnavailable = false,
+  createMode = "interview",
+  onCreateModeChange,
   onCreateRange,
+  onCreateUnavailableRange,
   onCreateAt,
   cursor: controlledCursor,
   onCursorChange,
   onDeleteInterview,
+  onDeleteUnavailable,
 }: Props) {
   const router = useRouter();
   const [view, setView] = useState<ViewMode>("week");
@@ -622,6 +647,24 @@ export function InterviewCalendar({
     return map;
   }, [filtered, displayTimezone]);
 
+  const unavailableByDay = useMemo(() => {
+    const map = new Map<string, CalendarUnavailable[]>();
+    for (const block of unavailable) {
+      const key = dateKeyInTimezone(eventStart(block), displayTimezone);
+      const list = map.get(key) ?? [];
+      list.push(block);
+      map.set(key, list);
+    }
+    for (const [, list] of map) {
+      list.sort((a, b) => +eventStart(a) - +eventStart(b));
+    }
+    return map;
+  }, [unavailable, displayTimezone]);
+
+  const dragCreates =
+    (createMode === "unavailable" && canCreateUnavailable) ||
+    (createMode === "interview" && canCreate);
+
   const weekStart = startOfWeek(cursor);
   const weekDays = eachDayOfInterval({ start: weekStart, end: endOfWeek(cursor) });
   const monthStart = startOfMonth(cursor);
@@ -650,7 +693,12 @@ export function InterviewCalendar({
       endsAt && endsAt > startsAt
         ? endsAt
         : new Date(startsAt.getTime() + 60 * 60 * 1000);
-    if (onCreateRange) onCreateRange({ startsAt, endsAt: end });
+    const range = { startsAt, endsAt: end };
+    if (createMode === "unavailable" && canCreateUnavailable) {
+      onCreateUnavailableRange?.(range);
+      return;
+    }
+    if (onCreateRange) onCreateRange(range);
     else if (onCreateAt) onCreateAt(startsAt);
   };
 
@@ -681,7 +729,7 @@ export function InterviewCalendar({
   };
 
   const onGridPointerDown = (day: Date, e: React.PointerEvent<HTMLDivElement>) => {
-    if (!canCreate) return;
+    if (!dragCreates) return;
     if ((e.target as HTMLElement).closest("[data-event]")) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const startMin = minFromClientY(e.currentTarget, e.clientY);
@@ -706,7 +754,7 @@ export function InterviewCalendar({
     const drag = dragRef.current;
     dragRef.current = null;
     setDragPreview(null);
-    if (!drag || !canCreate) return;
+    if (!drag || !dragCreates) return;
     const a = Math.min(drag.startMin, drag.endMin);
     const b = Math.max(drag.startMin, drag.endMin);
     const startsAt = dateFromDayAndMin(day, a);
@@ -729,14 +777,16 @@ export function InterviewCalendar({
   const renderTimedColumn = (day: Date) => {
     const key = format(day, "yyyy-MM-dd");
     const events = byDay.get(key) ?? [];
+    const busy = unavailableByDay.get(key) ?? [];
     const preview =
       dragPreview && dragPreview.dayKey === key ? dragPreview : null;
+    const previewIsUnavailable = createMode === "unavailable";
 
     return (
       <div
         key={key}
         className={`relative border-r border-zinc-100 dark:border-zinc-800 ${
-          canCreate ? "cursor-crosshair" : ""
+          dragCreates ? "cursor-crosshair" : ""
         }`}
         style={{ height: gridHeight }}
         onPointerDown={(e) => onGridPointerDown(day, e)}
@@ -771,6 +821,37 @@ export function InterviewCalendar({
         ) : null}
 
         {layoutTimedEvents(
+          busy,
+          dayStartHour,
+          displayTimezone,
+          pxPerMin,
+          gridHeight
+        ).map(({ ev, top, height }) => (
+          <button
+            key={`u-${ev._id}`}
+            type="button"
+            data-event
+            title="Unavailable — click to delete"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDeleteUnavailable?.(ev._id);
+            }}
+            className="absolute right-1.5 left-1.5 z-[9] overflow-hidden rounded-md border border-zinc-400/50 px-1.5 py-0.5 text-left text-[11px] font-medium text-zinc-700 shadow-sm dark:border-zinc-500/40 dark:text-zinc-200"
+            style={{
+              top,
+              height,
+              background:
+                "repeating-linear-gradient(-45deg, rgba(113,113,122,0.35), rgba(113,113,122,0.35) 6px, rgba(82,82,91,0.45) 6px, rgba(82,82,91,0.45) 12px)",
+            }}
+          >
+            <div className="truncate leading-tight">Unavailable</div>
+            <div className="truncate text-[10px] opacity-90">
+              {ev.userName || "Caller"}
+            </div>
+          </button>
+        ))}
+
+        {layoutTimedEvents(
           events,
           dayStartHour,
           displayTimezone,
@@ -803,7 +884,11 @@ export function InterviewCalendar({
 
         {preview && (
           <div
-            className="pointer-events-none absolute right-1 left-1 z-20 rounded-md border-2 border-dashed border-blue-400 bg-blue-400/20"
+            className={`pointer-events-none absolute right-1 left-1 z-20 rounded-md border-2 border-dashed ${
+              previewIsUnavailable
+                ? "border-zinc-500 bg-zinc-500/20"
+                : "border-blue-400 bg-blue-400/20"
+            }`}
             style={{
               top: Math.min(preview.startMin, preview.endMin) * pxPerMin,
               height:
@@ -859,7 +944,33 @@ export function InterviewCalendar({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {canCreate && (
+            {canCreate && canCreateUnavailable && onCreateModeChange ? (
+              <div className="flex rounded-md border border-zinc-300 dark:border-zinc-600">
+                <button
+                  type="button"
+                  onClick={() => onCreateModeChange("interview")}
+                  className={`px-2.5 py-1.5 text-xs sm:text-sm ${
+                    createMode === "interview"
+                      ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                      : "text-zinc-600 hover:bg-zinc-50 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                  }`}
+                >
+                  Interview
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onCreateModeChange("unavailable")}
+                  className={`px-2.5 py-1.5 text-xs sm:text-sm ${
+                    createMode === "unavailable"
+                      ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                      : "text-zinc-600 hover:bg-zinc-50 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                  }`}
+                >
+                  Unavailable
+                </button>
+              </div>
+            ) : null}
+            {dragCreates && (
               <button
                 type="button"
                 onClick={() => {
@@ -870,7 +981,7 @@ export function InterviewCalendar({
                 }}
                 className="rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900"
               >
-                + Create
+                {createMode === "unavailable" ? "+ Unavailable" : "+ Create"}
               </button>
             )}
             <div className="flex rounded-md border border-zinc-300 dark:border-zinc-600">
@@ -999,10 +1110,11 @@ export function InterviewCalendar({
             </>
           )}
         </div>
-        {canCreate && (view === "day" || view === "week") && (
+        {dragCreates && (view === "day" || view === "week") && (
           <p className="text-[11px] text-zinc-500">
-            Drag on the grid to create a timed interview (15‑min snap). Hover an event for
-            meeting info · click to open.
+            {createMode === "unavailable"
+              ? "Drag on the grid to mark unavailable time (15‑min snap). Click a striped block to remove it."
+              : "Drag on the grid to create a timed interview (15‑min snap). Hover an event for meeting info · click to open."}
           </p>
         )}
       </div>
@@ -1021,6 +1133,7 @@ export function InterviewCalendar({
           {monthDays.map((day) => {
             const key = format(day, "yyyy-MM-dd");
             const events = byDay.get(key) ?? [];
+            const busy = unavailableByDay.get(key) ?? [];
             const inMonth = isSameMonth(day, cursor);
             const today = isSameDay(day, new Date());
             return (
@@ -1028,9 +1141,9 @@ export function InterviewCalendar({
                 key={key}
                 className={`group min-h-[100px] border-b border-r border-zinc-100 p-1.5 dark:border-zinc-800 ${
                   inMonth ? "bg-white dark:bg-zinc-900" : "bg-zinc-50 dark:bg-zinc-950/50"
-                } ${canCreate ? "cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800/40" : ""}`}
+                } ${dragCreates ? "cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800/40" : ""}`}
                 onClick={(e) => {
-                  if (!canCreate) return;
+                  if (!dragCreates) return;
                   if ((e.target as HTMLElement).closest("[data-event]")) return;
                   const s = startOfDay(day);
                   s.setHours(10, 0, 0, 0);
@@ -1062,7 +1175,22 @@ export function InterviewCalendar({
                   </button>
                 </div>
                 <div className="flex flex-col gap-1">
-                  {events.slice(0, 4).map((ev) => (
+                  {busy.slice(0, 2).map((block) => (
+                    <button
+                      key={`u-${block._id}`}
+                      type="button"
+                      data-event
+                      title="Unavailable — click to delete"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteUnavailable?.(block._id);
+                      }}
+                      className="truncate rounded border border-zinc-400/40 bg-zinc-200/80 px-1 py-0.5 text-left text-[11px] font-medium text-zinc-700 dark:bg-zinc-700/60 dark:text-zinc-200"
+                    >
+                      Busy · {block.userName || "Caller"}
+                    </button>
+                  ))}
+                  {events.slice(0, Math.max(1, 4 - Math.min(2, busy.length))).map((ev) => (
                     <button
                       key={ev._id}
                       type="button"
@@ -1082,9 +1210,9 @@ export function InterviewCalendar({
                       {` · ${callerProfileLine(ev)}`}
                     </button>
                   ))}
-                  {events.length > 4 && (
+                  {events.length + busy.length > 4 && (
                     <span className="px-1 text-[10px] text-zinc-500">
-                      +{events.length - 4} more
+                      +{events.length + busy.length - 4} more
                     </span>
                   )}
                 </div>

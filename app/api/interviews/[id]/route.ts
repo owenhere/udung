@@ -157,12 +157,15 @@ export async function PATCH(
 
     if (!ctx.isAdmin) {
       if (isValidInterviewStatus(body.status)) update.status = body.status;
+      // Assignees can save post-interview feedback (separate from meeting notes).
+      if (typeof body.feedback === "string") update.feedback = body.feedback;
       if (Object.keys(update).length <= 1) {
         return NextResponse.json({ error: "Nothing to update" }, { status: 400 });
       }
     } else {
       if (typeof body.title === "string") update.title = body.title.trim();
       if (typeof body.details === "string") update.details = body.details;
+      if (typeof body.feedback === "string") update.feedback = body.feedback;
       if (typeof body.timezone === "string") update.timezone = body.timezone.trim();
       if (body.startsAt) {
         const startsAt = new Date(body.startsAt);

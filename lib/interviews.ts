@@ -5,6 +5,7 @@ import { normalizeInterviewStatus } from "@/lib/interview-status";
 export type InterviewCreateInput = {
   title: string;
   details?: string;
+  feedback?: string;
   startsAt: Date;
   endsAt?: Date | null;
   timezone: string;
@@ -27,6 +28,7 @@ export function serializeInterview(doc: InterviewDoc & { _id: ObjectId }) {
     _id: doc._id.toString(),
     title: doc.title,
     details: doc.details ?? "",
+    feedback: doc.feedback ?? "",
     startsAt: doc.startsAt,
     endsAt: doc.endsAt ?? null,
     timezone: doc.timezone,
@@ -51,6 +53,7 @@ export function buildInterviewDoc(input: InterviewCreateInput): InterviewDoc {
   return {
     title: input.title.trim(),
     details: input.details?.trim() || undefined,
+    feedback: input.feedback?.trim() || undefined,
     startsAt: input.startsAt,
     endsAt: input.endsAt ?? undefined,
     timezone: input.timezone.trim() || "UTC",

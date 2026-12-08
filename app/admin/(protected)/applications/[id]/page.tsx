@@ -20,6 +20,7 @@ import { ScheduleInterviewForm } from "@/components/ScheduleInterviewForm";
 const STATUS_OPTIONS: ApplicationStatus[] = [
   "applied",
   "not_applied",
+  "coming",
   "scheduled_interview",
   "intro_interview",
   "tech_interview",
