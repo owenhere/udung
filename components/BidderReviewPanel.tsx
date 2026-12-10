@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 type ReviewJob = {
+  id?: string;
   profileId: string;
   profileName: string;
   relativePath: string;
@@ -146,7 +147,7 @@ export function BidderReviewPanel() {
     });
   }, [filtered]);
 
-  const jobKey = (job: ReviewJob) => `${job.profileId}:${job.relativePath}`;
+  const jobKey = (job: ReviewJob) => job.id || `${job.profileId}:${job.relativePath}`;
 
   const shotUrl = (job: ReviewJob) => {
     if (job.screenshotUrl) return job.screenshotUrl;
@@ -170,7 +171,11 @@ export function BidderReviewPanel() {
         const res = await fetch("/api/admin/bidder-jobs", {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ profileId: job.profileId, relativePath: job.relativePath }),
+          body: JSON.stringify({
+            applicationId: job.id || "",
+            profileId: job.profileId,
+            relativePath: job.relativePath,
+          }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || "Failed to delete bid review");

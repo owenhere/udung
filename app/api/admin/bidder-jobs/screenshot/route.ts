@@ -24,10 +24,11 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const profileId = searchParams.get("profileId")?.trim() ?? "";
     const relativePath = searchParams.get("relativePath")?.trim() ?? "";
-    if (!profileId || !relativePath) {
-      return NextResponse.json({ error: "profileId and relativePath are required" }, { status: 400 });
+    const applicationId = searchParams.get("applicationId")?.trim() ?? "";
+    if (!applicationId && (!profileId || !relativePath)) {
+      return NextResponse.json({ error: "applicationId or profileId and relativePath are required" }, { status: 400 });
     }
-    const shot = await readBidderJobScreenshot({ profileId, relativePath });
+    const shot = await readBidderJobScreenshot({ profileId, relativePath, applicationId });
     if (!shot) {
       return NextResponse.json({ error: "Screenshot not found" }, { status: 404 });
     }

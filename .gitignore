@@ -29,6 +29,8 @@
 
 # extension store output
 /data/
+/screenshots/*
+!/screenshots/.gitkeep
 # keys for google sheet
 /keys/
 

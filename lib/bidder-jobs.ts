@@ -46,6 +46,7 @@ export type BidderJobCard = {
 };
 
 export type BidderReviewJob = {
+  id: string;
   profileId: string;
   profileName: string;
   relativePath: string;
@@ -145,6 +146,7 @@ async function markTodayApplicationBidderStatus(options: {
   status: string;
   userId: string;
   note?: string;
+  relativePath?: string;
 }) {
   if (!options.link || !ObjectId.isValid(options.profileId)) return;
   const db = await getDb();
@@ -169,6 +171,7 @@ async function markTodayApplicationBidderStatus(options: {
     set.status = "pending";
   }
   if (typeof options.note === "string") set.bidderNote = options.note.trim();
+  if (options.relativePath) set.bidderRelativePath = options.relativePath;
   await db.collection(collections.applications).updateOne({ _id: match._id }, { $set: set });
 }
 
@@ -223,12 +226,63 @@ async function pdfExists(profileSlug: string, relativeJson: string): Promise<boo
   }
 }
 
+const SCREENSHOT_ROOT = path.join(process.cwd(), "screenshots");
+const REVIEW_STATUSES = ["opened", "applied", "expired", "not_exist", "other"];
+
 function screenshotFilePath(profileSlug: string, relativeJson: string) {
   return path.join(
     getManualProfileBase(profileSlug),
     "screenshots",
     relativeJson.replace(/\.json$/i, ".jpg")
   );
+}
+
+function screenshotStorePath(profileId: string, relativeJson: string) {
+  const safe = relativeJson
+    .replace(/\\/g, "/")
+    .replace(/[^a-zA-Z0-9._/-]/g, "_")
+    .replace(/\//g, "__")
+    .replace(/\.json$/i, "");
+  return path.join(SCREENSHOT_ROOT, profileId, `${safe || "job"}.jpg`);
+}
+
+function resolveStoredScreenshot(stored: string) {
+  if (!stored) return "";
+  return path.isAbsolute(stored) ? stored : path.join(process.cwd(), stored);
+}
+
+async function fileExists(filePath: string) {
+  if (!filePath) return false;
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function removeScreenshotFiles(profileId: string, slug: string, rel: string, storedPath?: string) {
+  const paths = new Set<string>([
+    screenshotStorePath(profileId, rel),
+    ...screenshotFileCandidates(slug, rel),
+    ...sharedScreenshotCandidates(rel),
+  ]);
+  if (storedPath) paths.add(resolveStoredScreenshot(storedPath));
+  for (const candidate of paths) {
+    await fs.unlink(candidate).catch(() => undefined);
+  }
+}
+
+async function moveScreenshotToStore(profileId: string, relativePath: string, sourcePath: string) {
+  const dest = screenshotStorePath(profileId, relativePath);
+  await fs.mkdir(path.dirname(dest), { recursive: true });
+  if (path.resolve(sourcePath) !== path.resolve(dest)) {
+    if (!(await fileExists(dest))) await fs.copyFile(sourcePath, dest);
+    if (path.resolve(sourcePath).startsWith(path.resolve(process.cwd(), "data", "manually"))) {
+      await fs.unlink(sourcePath).catch(() => undefined);
+    }
+  }
+  return dest;
 }
 
 function screenshotFileCandidates(profileSlug: string, relativeJson: string) {
@@ -238,24 +292,60 @@ function screenshotFileCandidates(profileSlug: string, relativeJson: string) {
   return nested === flat ? [nested] : [nested, flat];
 }
 
-async function existingScreenshotPath(profileSlug: string, relativeJson: string): Promise<string | null> {
-  for (const candidate of screenshotFileCandidates(profileSlug, relativeJson)) {
-    try {
-      await fs.access(candidate);
-      return candidate;
-    } catch {
-      // Try the next stored screenshot location.
-    }
+function sharedScreenshotCandidates(relativeJson: string) {
+  const nested = path.join(
+    process.cwd(),
+    "data",
+    "manually",
+    "screenshots",
+    relativeJson.replace(/\.json$/i, ".jpg")
+  );
+  const flatName = relativeJson.replace(/\\/g, "/").replace(/\//g, "__").replace(/\.json$/i, ".jpg");
+  const flat = path.join(process.cwd(), "data", "manually", "screenshots", flatName);
+  return nested === flat ? [nested] : [nested, flat];
+}
+
+async function existingScreenshotPath(
+  profileSlug: string,
+  relativeJson: string,
+  storedPath?: string
+): Promise<string | null> {
+  const candidates = [
+    ...screenshotFileCandidates(profileSlug, relativeJson),
+    ...sharedScreenshotCandidates(relativeJson),
+  ];
+  const base = path.basename(relativeJson).replace(/\.json$/i, ".jpg");
+  candidates.push(
+    path.join(process.cwd(), "data", "manually", "screenshots", "queue", base),
+    path.join(process.cwd(), "data", "manually", "screenshots", base)
+  );
+  if (storedPath) {
+    const resolved = resolveStoredScreenshot(storedPath);
+    candidates.push(resolved);
+    const storedBase = path.basename(resolved);
+    candidates.push(
+      path.join(process.cwd(), "data", "manually", "screenshots", "queue", storedBase),
+      path.join(process.cwd(), "data", "manually", "screenshots", storedBase)
+    );
+  }
+  for (const candidate of candidates) {
+    if (candidate && (await fileExists(candidate))) return candidate;
   }
   return null;
 }
 
-async function screenshotExists(profileSlug: string, relativeJson: string): Promise<boolean> {
+async function screenshotExists(
+  profileSlug: string,
+  relativeJson: string,
+  profileId?: string
+): Promise<boolean> {
+  if (profileId && (await fileExists(screenshotStorePath(profileId, relativeJson)))) return true;
   return Boolean(await existingScreenshotPath(profileSlug, relativeJson));
 }
 
-function screenshotPublicUrl(profileId: string, relativePath: string, at?: string) {
+function screenshotPublicUrl(profileId: string, relativePath: string, at?: string, applicationId?: string) {
   const params = new URLSearchParams({ profileId, relativePath });
+  if (applicationId) params.set("applicationId", applicationId);
   if (at) params.set("t", at);
   return `/api/admin/bidder-jobs/screenshot?${params.toString()}`;
 }
@@ -278,21 +368,33 @@ async function latestApplicationForJob(profileId: string, link: string) {
   return today;
 }
 
-async function saveScreenshotUrl(profileId: string, link: string, url: string, filePath: string) {
+async function saveScreenshotUrl(
+  profileId: string,
+  link: string,
+  url: string,
+  filePath: string,
+  relativePath?: string
+) {
   const match = await latestApplicationForJob(profileId, link);
   if (!match) return;
   const db = await getDb();
+  const applicationId = String(match._id);
+  const storedUrl = url.includes("applicationId=")
+    ? url
+    : `${url}${url.includes("?") ? "&" : "?"}applicationId=${encodeURIComponent(applicationId)}`;
   await db.collection(collections.applications).updateOne(
     { _id: match._id },
     {
       $set: {
-        bidderScreenshotUrl: url,
+        bidderScreenshotUrl: storedUrl,
         bidderScreenshotPath: screenshotRelativePath(filePath),
         bidderScreenshotAt: new Date(),
+        ...(relativePath ? { bidderRelativePath: relativePath } : {}),
         updatedAt: new Date(),
       },
     }
   );
+  return storedUrl;
 }
 
 async function clearScreenshotUrl(profileId: string, link: string) {
@@ -469,7 +571,7 @@ async function toCard(
     status: jobStatus(data),
     note: typeof data._bidderNote === "string" ? data._bidderNote : "",
     pdfAvailable: await pdfExists(slug, rel),
-    screenshotAvailable: await screenshotExists(slug, rel),
+    screenshotAvailable: await screenshotExists(slug, rel, doc._id.toString()),
   };
 }
 
@@ -525,9 +627,7 @@ export async function resetOpenedJobsForBidder(options: {
     const owner = typeof data._bidderUserId === "string" ? data._bidderUserId : "";
     if (owner && owner !== options.userId) continue;
 
-    for (const candidate of screenshotFileCandidates(slug, rel)) {
-      await fs.unlink(candidate).catch(() => undefined);
-    }
+    await removeScreenshotFiles(job.profileId, slug, rel);
 
     const link = jobLink(data);
     delete data._bidderStatus;
@@ -634,6 +734,7 @@ export async function openBidderBatch(options: {
       link: jobLink(fresh),
       status: "opened",
       userId: options.userId,
+      relativePath: item.rel,
     });
     cards.push(await toCard(doc, slug, item.rel, fresh));
   }
@@ -675,7 +776,7 @@ export async function setBidderJobStatus(options: {
     }
   }
 
-  if (!options.isAdmin && options.status === "applied" && !(await screenshotExists(slug, rel))) {
+  if (!options.isAdmin && options.status === "applied" && !(await screenshotExists(slug, rel, options.profileId))) {
     throw new Error("Capture the job screen before marking applied");
   }
 
@@ -690,6 +791,7 @@ export async function setBidderJobStatus(options: {
     status: options.status,
     userId: options.userId,
     note: options.note,
+    relativePath: rel,
   });
   return toCard(doc, slug, rel, data);
 }
@@ -744,39 +846,91 @@ export async function saveBidderJobScreenshot(options: {
   const job = await readJob(jobPath);
   if (!job) throw new Error("Job not found");
 
-  const dest = screenshotFilePath(slug, rel);
+  const dest = screenshotStorePath(options.profileId, rel);
   await fs.mkdir(path.dirname(dest), { recursive: true });
   await fs.writeFile(dest, options.image);
   const capturedAt = new Date().toISOString();
   const url = screenshotPublicUrl(options.profileId, rel, capturedAt);
+  const storedUrl = (await saveScreenshotUrl(options.profileId, jobLink(job), url, dest, rel)) || url;
   job._bidderScreenshotAt = capturedAt;
-  job._bidderScreenshotUrl = url;
+  job._bidderScreenshotUrl = storedUrl;
   job._bidderScreenshotPath = screenshotRelativePath(dest);
   await writeJob(jobPath, job);
-  await saveScreenshotUrl(options.profileId, jobLink(job), url, dest);
+  for (const candidate of [...screenshotFileCandidates(slug, rel), ...sharedScreenshotCandidates(rel)]) {
+    await fs.unlink(candidate).catch(() => undefined);
+  }
   return true;
 }
 
+async function readScreenshotFile(filePath: string) {
+  if (!(await fileExists(filePath))) return null;
+  try {
+    const buffer = await fs.readFile(filePath);
+    return { buffer, filename: path.basename(filePath) };
+  } catch {
+    return null;
+  }
+}
+
 export async function readBidderJobScreenshot(options: {
-  profileId: string;
-  relativePath: string;
+  profileId?: string;
+  relativePath?: string;
+  applicationId?: string;
 }): Promise<{ buffer: Buffer; filename: string } | null> {
-  const rel = safeRelative(options.relativePath);
-  if (!rel) return null;
-  if (!ObjectId.isValid(options.profileId)) return null;
-  const docs = await loadProfileDocs([new ObjectId(options.profileId)]);
+  const db = await getDb();
+  if (options.applicationId && ObjectId.isValid(options.applicationId)) {
+    const app = await db.collection(collections.applications).findOne(
+      { _id: new ObjectId(options.applicationId) },
+      { projection: { associatedProfile: 1, bidderScreenshotPath: 1, bidderRelativePath: 1 } }
+    );
+    if (app) {
+      const stored = typeof app.bidderScreenshotPath === "string" ? app.bidderScreenshotPath : "";
+      const fromStored = stored ? await readScreenshotFile(resolveStoredScreenshot(stored)) : null;
+      if (fromStored) return fromStored;
+      const profileId = String(app.associatedProfile ?? "");
+      const relativePath = typeof app.bidderRelativePath === "string" ? app.bidderRelativePath : "";
+      if (profileId && relativePath) {
+        const fromStore = await readScreenshotFile(screenshotStorePath(profileId, relativePath));
+        if (fromStore) return fromStore;
+        const docs = await loadProfileDocs([new ObjectId(profileId)]);
+        const raw = docs[0];
+        const slug = raw
+          ? await resolveProfileSlug(raw as unknown as { _id: ObjectId; profile?: ProfileData })
+          : "";
+        const legacy = await existingScreenshotPath(slug, relativePath, stored);
+        if (legacy) {
+          const moved = await moveScreenshotToStore(profileId, relativePath, legacy);
+          await db.collection(collections.applications).updateOne(
+            { _id: app._id },
+            {
+              $set: {
+                bidderScreenshotPath: screenshotRelativePath(moved),
+                bidderScreenshotUrl: screenshotPublicUrl(profileId, relativePath, "", String(app._id)),
+                updatedAt: new Date(),
+              },
+            }
+          );
+          return readScreenshotFile(moved);
+        }
+      }
+    }
+  }
+
+  const profileId = options.profileId?.trim() ?? "";
+  const rel = safeRelative(options.relativePath ?? "");
+  if (!rel || !ObjectId.isValid(profileId)) return null;
+  const fromStore = await readScreenshotFile(screenshotStorePath(profileId, rel));
+  if (fromStore) return fromStore;
+
+  const docs = await loadProfileDocs([new ObjectId(profileId)]);
   const raw = docs[0];
   if (!raw) return null;
   const doc = raw as unknown as { _id: ObjectId; profile?: ProfileData };
   const slug = await resolveProfileSlug(doc);
   const shotPath = await existingScreenshotPath(slug, rel);
   if (!shotPath) return null;
-  try {
-    const buffer = await fs.readFile(shotPath);
-    return { buffer, filename: path.basename(shotPath) };
-  } catch {
-    return null;
-  }
+  const moved = await moveScreenshotToStore(profileId, rel, shotPath);
+  return readScreenshotFile(moved);
 }
 
 export type BidderWorkRef = {
@@ -820,12 +974,142 @@ export async function bidderWorkByProfileLink(): Promise<Map<string, BidderWorkR
   return map;
 }
 
+function isoTime(value: unknown) {
+  if (!value) return "";
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? "" : value.toISOString();
+  const date = new Date(String(value));
+  return Number.isNaN(date.getTime()) ? String(value) : date.toISOString();
+}
+
+async function backfillBidderReviewFromJobs() {
+  const db = await getDb();
+  const profiles = await db.collection(collections.profiles).find({}).toArray();
+  for (const raw of profiles) {
+    const doc = raw as unknown as { _id: ObjectId; profile?: ProfileData };
+    const profileId = doc._id.toString();
+    const { slug, items } = await jobsForProfile(doc);
+    for (const item of items) {
+      const status = jobStatus(item.data);
+      if (status === "pending") continue;
+      if (item.data._bidderReviewDeleted === true) continue;
+      const link = jobLink(item.data);
+      const match = await latestApplicationForJob(profileId, link);
+      if (!match) continue;
+      const current = await db.collection(collections.applications).findOne(
+        { _id: match._id },
+        { projection: { bidderStatus: 1, bidderUserId: 1, bidderRelativePath: 1, bidderScreenshotPath: 1 } }
+      );
+      const set: Record<string, unknown> = {};
+      const storedStatus = typeof current?.bidderStatus === "string" ? current.bidderStatus.trim() : "";
+      if (!storedStatus) set.bidderStatus = status;
+      if (!current?.bidderUserId && typeof item.data._bidderUserId === "string" && item.data._bidderUserId.trim()) {
+        set.bidderUserId = item.data._bidderUserId.trim();
+      }
+      if (!current?.bidderRelativePath) set.bidderRelativePath = item.rel;
+      if (typeof item.data._bidderNote === "string" && item.data._bidderNote.trim()) {
+        set.bidderNote = item.data._bidderNote.trim();
+      }
+      const updatedAt =
+        (typeof item.data._bidderUpdatedAt === "string" && item.data._bidderUpdatedAt) ||
+        (typeof item.data._bidderOpenedAt === "string" && item.data._bidderOpenedAt) ||
+        "";
+      if (updatedAt) set.bidderUpdatedAt = new Date(updatedAt);
+
+      const storedPath =
+        typeof current?.bidderScreenshotPath === "string" ? current.bidderScreenshotPath : "";
+      const storedResolved = storedPath ? resolveStoredScreenshot(storedPath) : "";
+      const oldPath =
+        (await existingScreenshotPath(slug, item.rel, storedPath)) ||
+        (storedResolved && (await fileExists(storedResolved)) ? storedResolved : null);
+      const storePath = screenshotStorePath(profileId, item.rel);
+      if (oldPath) {
+        const moved = await moveScreenshotToStore(profileId, item.rel, oldPath);
+        set.bidderScreenshotPath = screenshotRelativePath(moved);
+        set.bidderScreenshotUrl = screenshotPublicUrl(
+          profileId,
+          item.rel,
+          typeof item.data._bidderScreenshotAt === "string" ? item.data._bidderScreenshotAt : "",
+          String(match._id)
+        );
+        if (typeof item.data._bidderScreenshotAt === "string") {
+          set.bidderScreenshotAt = new Date(item.data._bidderScreenshotAt);
+        }
+      } else if (await fileExists(storePath)) {
+        set.bidderScreenshotPath = screenshotRelativePath(storePath);
+        set.bidderScreenshotUrl = screenshotPublicUrl(
+          profileId,
+          item.rel,
+          typeof item.data._bidderScreenshotAt === "string" ? item.data._bidderScreenshotAt : "",
+          String(match._id)
+        );
+      }
+
+      if (Object.keys(set).length) {
+        await db.collection(collections.applications).updateOne({ _id: match._id }, { $set: set });
+      }
+    }
+  }
+}
+
+async function migrateReviewScreenshotsFromDb() {
+  const db = await getDb();
+  const apps = await db
+    .collection(collections.applications)
+    .find({
+      bidderStatus: { $in: REVIEW_STATUSES },
+      bidderReviewDeleted: { $ne: true },
+    })
+    .toArray();
+
+  for (const app of apps) {
+    const profileId = String(app.associatedProfile ?? "");
+    const relativePath = typeof app.bidderRelativePath === "string" ? safeRelative(app.bidderRelativePath) : null;
+    if (!profileId || !relativePath || !ObjectId.isValid(profileId)) continue;
+
+    const storePath = screenshotStorePath(profileId, relativePath);
+    const storedPath = typeof app.bidderScreenshotPath === "string" ? app.bidderScreenshotPath : "";
+    let source = "";
+    if (await fileExists(storePath)) {
+      source = storePath;
+    } else {
+      const docs = await loadProfileDocs([new ObjectId(profileId)]);
+      const raw = docs[0];
+      const slug = raw
+        ? await resolveProfileSlug(raw as unknown as { _id: ObjectId; profile?: ProfileData })
+        : "";
+      const legacy = await existingScreenshotPath(slug, relativePath, storedPath);
+      if (legacy) source = await moveScreenshotToStore(profileId, relativePath, legacy);
+    }
+    if (!source) continue;
+
+    const nextPath = screenshotRelativePath(source);
+    const nextUrl = screenshotPublicUrl(
+      profileId,
+      relativePath,
+      isoTime(app.bidderScreenshotAt),
+      String(app._id)
+    );
+    if (storedPath === nextPath && app.bidderScreenshotUrl === nextUrl) continue;
+    await db.collection(collections.applications).updateOne(
+      { _id: app._id },
+      {
+        $set: {
+          bidderScreenshotPath: nextPath,
+          bidderScreenshotUrl: nextUrl,
+          updatedAt: new Date(),
+        },
+      }
+    );
+  }
+}
+
 export async function listBidderReviewJobs(): Promise<{
   jobs: BidderReviewJob[];
   bidders: BidderReviewBidder[];
 }> {
+  await backfillBidderReviewFromJobs();
+  await migrateReviewScreenshotsFromDb();
   const db = await getDb();
-  const profiles = await db.collection(collections.profiles).find({}).toArray();
   const users = await db
     .collection(collections.users)
     .find({}, { projection: { username: 1, email: 1, role: 1 } })
@@ -836,66 +1120,74 @@ export async function listBidderReviewJobs(): Promise<{
       (typeof u.username === "string" && u.username.trim()) || String(u.email || ""),
     ])
   );
+  const profiles = await db
+    .collection(collections.profiles)
+    .find({}, { projection: { "profile.info.name": 1 } })
+    .toArray();
+  const profileNameById = new Map(
+    profiles.map((profile) => [
+      String(profile._id),
+      typeof (profile as { profile?: { info?: { name?: unknown } } }).profile?.info?.name === "string"
+        ? String((profile as { profile?: { info?: { name?: string } } }).profile?.info?.name)
+        : "",
+    ])
+  );
 
-  const out: BidderReviewJob[] = [];
+  const apps = await db
+    .collection(collections.applications)
+    .find({
+      bidderStatus: { $in: REVIEW_STATUSES },
+      bidderReviewDeleted: { $ne: true },
+    })
+    .toArray();
+
   const bidderIds = new Set<string>();
   for (const user of users) {
     if (user.role === "bidder") bidderIds.add(String(user._id));
   }
-  for (const raw of profiles) {
-    const doc = raw as unknown as { _id: ObjectId; profile?: ProfileData };
-    const { slug, items } = await jobsForProfile(doc);
-    for (const item of items) {
-      const status = jobStatus(item.data);
-      if (status === "pending") continue;
-      if (item.data._bidderReviewDeleted === true) continue;
-      const rawBidderId =
-        typeof item.data._bidderUserId === "string" ? item.data._bidderUserId.trim() : "";
-      const bidderId = rawBidderId || "unassigned";
-      if (rawBidderId) bidderIds.add(rawBidderId);
-      const updatedAt =
-        (typeof item.data._bidderUpdatedAt === "string" && item.data._bidderUpdatedAt) ||
-        (typeof item.data._bidderOpenedAt === "string" && item.data._bidderOpenedAt) ||
-        "";
-      const shotPath = await existingScreenshotPath(slug, item.rel);
-      const capturedAt =
-        typeof item.data._bidderScreenshotAt === "string" ? item.data._bidderScreenshotAt : "";
-      const screenshotUrl = shotPath
-        ? screenshotPublicUrl(doc._id.toString(), item.rel, capturedAt)
-        : "";
-      if (shotPath && screenshotUrl) {
-        const link = jobLink(item.data);
-        const match = await latestApplicationForJob(doc._id.toString(), link);
-        const stored =
-          match && typeof (match as { bidderScreenshotUrl?: unknown }).bidderScreenshotUrl === "string"
-            ? String((match as { bidderScreenshotUrl?: string }).bidderScreenshotUrl)
-            : "";
-        if (match && stored !== screenshotUrl) {
-          await saveScreenshotUrl(doc._id.toString(), link, screenshotUrl, shotPath);
-        }
-        if (item.data._bidderScreenshotUrl !== screenshotUrl) {
-          item.data._bidderScreenshotUrl = screenshotUrl;
-          item.data._bidderScreenshotPath = screenshotRelativePath(shotPath);
-          await writeJob(item.full, item.data);
-        }
-      }
-      out.push({
-        profileId: doc._id.toString(),
-        profileName: doc.profile?.info?.name ?? "",
-        relativePath: item.rel,
-        company: typeof item.data.company === "string" ? item.data.company : "",
-        title: typeof item.data.title === "string" ? item.data.title : "",
-        link: typeof item.data.link === "string" ? item.data.link : "",
-        status,
-        note: typeof item.data._bidderNote === "string" ? item.data._bidderNote : "",
-        bidderId,
-        bidderName: bidderId === "unassigned" ? "Unassigned" : nameById.get(bidderId) || bidderId,
-        updatedAt,
-        screenshotAvailable: Boolean(shotPath),
-        screenshotUrl,
-      });
-    }
+
+  const out: BidderReviewJob[] = [];
+  for (const app of apps) {
+    const status = typeof app.bidderStatus === "string" ? app.bidderStatus.trim() : "";
+    if (!REVIEW_STATUSES.includes(status)) continue;
+    const profileId = String(app.associatedProfile ?? "");
+    const relativePath = typeof app.bidderRelativePath === "string" ? app.bidderRelativePath : "";
+    const rawBidderId =
+      typeof app.bidderUserId === "string"
+        ? app.bidderUserId.trim()
+        : app.bidderUserId
+          ? String(app.bidderUserId)
+          : "";
+    const bidderId = rawBidderId || "unassigned";
+    if (rawBidderId) bidderIds.add(rawBidderId);
+    const storedPath = typeof app.bidderScreenshotPath === "string" ? app.bidderScreenshotPath : "";
+    const storePath = profileId && relativePath ? screenshotStorePath(profileId, relativePath) : "";
+    const screenshotAvailable =
+      (storedPath ? await fileExists(resolveStoredScreenshot(storedPath)) : false) ||
+      (storePath ? await fileExists(storePath) : false);
+    const capturedAt = isoTime(app.bidderScreenshotAt);
+    const screenshotUrl = screenshotAvailable
+      ? screenshotPublicUrl(profileId, relativePath || String(app._id), capturedAt, String(app._id))
+      : "";
+    const job = (app.associatedJob ?? {}) as { company?: unknown; title?: unknown; link?: unknown };
+    out.push({
+      id: String(app._id),
+      profileId,
+      profileName: profileNameById.get(profileId) || "",
+      relativePath: relativePath || String(app._id),
+      company: typeof job.company === "string" ? job.company : "",
+      title: typeof job.title === "string" ? job.title : "",
+      link: typeof job.link === "string" ? job.link : "",
+      status,
+      note: typeof app.bidderNote === "string" ? app.bidderNote : "",
+      bidderId,
+      bidderName: bidderId === "unassigned" ? "Unassigned" : nameById.get(bidderId) || bidderId,
+      updatedAt: isoTime(app.bidderUpdatedAt) || isoTime(app.updatedAt),
+      screenshotAvailable,
+      screenshotUrl,
+    });
   }
+
   out.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
   const bidders = Array.from(bidderIds)
     .map((id) => ({ id, name: nameById.get(id) || id }))
@@ -904,48 +1196,72 @@ export async function listBidderReviewJobs(): Promise<{
 }
 
 export async function deleteBidderReviewJob(options: {
-  profileId: string;
-  relativePath: string;
+  profileId?: string;
+  relativePath?: string;
+  applicationId?: string;
 }): Promise<void> {
-  const rel = safeRelative(options.relativePath);
-  if (!rel) throw new Error("Invalid job path");
-  if (!ObjectId.isValid(options.profileId)) throw new Error("Invalid profile");
-  const docs = await loadProfileDocs([new ObjectId(options.profileId)]);
-  const raw = docs[0];
-  if (!raw) throw new Error("Profile not found");
-  const doc = raw as unknown as { _id: ObjectId; profile?: ProfileData };
-  const slug = await resolveProfileSlug(doc);
-  const full = path.join(getManualProfileJobRoot(slug), rel);
-  const data = await readJob(full);
-  if (!data) throw new Error("Job not found");
+  const db = await getDb();
+  let app =
+    options.applicationId && ObjectId.isValid(options.applicationId)
+      ? await db.collection(collections.applications).findOne({ _id: new ObjectId(options.applicationId) })
+      : null;
 
-  for (const candidate of screenshotFileCandidates(slug, rel)) {
-    await fs.unlink(candidate).catch(() => undefined);
+  const profileId = options.profileId?.trim() || (app ? String(app.associatedProfile ?? "") : "");
+  const rel =
+    safeRelative(options.relativePath ?? "") ||
+    (app && typeof app.bidderRelativePath === "string" ? safeRelative(app.bidderRelativePath) : null);
+
+  if (!app && profileId && rel && ObjectId.isValid(profileId)) {
+    const docs = await loadProfileDocs([new ObjectId(profileId)]);
+    const raw = docs[0];
+    if (raw) {
+      const doc = raw as unknown as { _id: ObjectId; profile?: ProfileData };
+      const slug = await resolveProfileSlug(doc);
+      const data = await readJob(path.join(getManualProfileJobRoot(slug), rel));
+      const link = data ? jobLink(data) : "";
+      const match = link ? await latestApplicationForJob(profileId, link) : null;
+      if (match) app = await db.collection(collections.applications).findOne({ _id: match._id });
+    }
   }
 
-  const link = jobLink(data);
-  delete data._bidderStatus;
-  delete data._bidderUserId;
-  delete data._bidderOpenedAt;
-  delete data._bidderUpdatedAt;
-  delete data._bidderNote;
-  delete data._bidderScreenshotAt;
-  delete data._bidderScreenshotUrl;
-  delete data._bidderScreenshotPath;
-  delete data._bidderReviewDeleted;
-  await writeJob(full, data);
+  if (!app && (!profileId || !rel)) throw new Error("Job not found");
 
-  const match = await latestApplicationForJob(options.profileId, link);
-  if (match) {
-    const db = await getDb();
-    const current = await db.collection(collections.applications).findOne(
-      { _id: match._id },
-      { projection: { status: 1 } }
-    );
-    const status = typeof current?.status === "string" ? current.status : "";
+  let slug = "";
+  if (profileId && ObjectId.isValid(profileId)) {
+    const docs = await loadProfileDocs([new ObjectId(profileId)]);
+    const raw = docs[0];
+    if (raw) {
+      const doc = raw as unknown as { _id: ObjectId; profile?: ProfileData };
+      slug = await resolveProfileSlug(doc);
+    }
+  }
+
+  const storedPath = app && typeof app.bidderScreenshotPath === "string" ? app.bidderScreenshotPath : "";
+  if (profileId && rel && slug) {
+    await removeScreenshotFiles(profileId, slug, rel, storedPath);
+    const full = path.join(getManualProfileJobRoot(slug), rel);
+    const data = await readJob(full);
+    if (data) {
+      delete data._bidderStatus;
+      delete data._bidderUserId;
+      delete data._bidderOpenedAt;
+      delete data._bidderUpdatedAt;
+      delete data._bidderNote;
+      delete data._bidderScreenshotAt;
+      delete data._bidderScreenshotUrl;
+      delete data._bidderScreenshotPath;
+      delete data._bidderReviewDeleted;
+      await writeJob(full, data);
+    }
+  } else if (storedPath) {
+    await fs.unlink(resolveStoredScreenshot(storedPath)).catch(() => undefined);
+  }
+
+  if (app) {
+    const status = typeof app.status === "string" ? app.status : "";
     const resetStatus = ["pending", "applied", "expired", "not_exist", "other"].includes(status);
     await db.collection(collections.applications).updateOne(
-      { _id: match._id },
+      { _id: app._id },
       {
         ...(resetStatus ? { $set: { status: "pending", updatedAt: new Date() } } : { $set: { updatedAt: new Date() } }),
         $unset: {
@@ -953,14 +1269,13 @@ export async function deleteBidderReviewJob(options: {
           bidderUserId: "",
           bidderUpdatedAt: "",
           bidderNote: "",
+          bidderRelativePath: "",
           bidderScreenshotUrl: "",
           bidderScreenshotPath: "",
           bidderScreenshotAt: "",
         },
       }
     );
-  } else {
-    await clearScreenshotUrl(options.profileId, link);
   }
 }
 

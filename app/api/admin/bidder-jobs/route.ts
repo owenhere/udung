@@ -37,10 +37,11 @@ export async function DELETE(request: Request) {
     const body = await request.json().catch(() => ({}));
     const profileId = typeof body.profileId === "string" ? body.profileId.trim() : "";
     const relativePath = typeof body.relativePath === "string" ? body.relativePath.trim() : "";
-    if (!profileId || !relativePath) {
-      return NextResponse.json({ error: "profileId and relativePath are required" }, { status: 400 });
+    const applicationId = typeof body.applicationId === "string" ? body.applicationId.trim() : "";
+    if (!applicationId && (!profileId || !relativePath)) {
+      return NextResponse.json({ error: "applicationId or profileId and relativePath are required" }, { status: 400 });
     }
-    await deleteBidderReviewJob({ profileId, relativePath });
+    await deleteBidderReviewJob({ profileId, relativePath, applicationId });
     return NextResponse.json({ ok: true });
   } catch (e) {
     const message = e instanceof Error ? e.message : "Failed to delete bid review";
