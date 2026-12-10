@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { format } from "date-fns";
 import type { ApplicationStatus } from "@/types";
+import { BidderReviewPanel } from "@/components/BidderReviewPanel";
+import { BidAnalysisPanel } from "@/components/BidAnalysisPanel";
 
 const PAGE_SIZES = [10, 25, 50, 100];
 
@@ -39,6 +41,13 @@ export default function ApplicationsPage() {
   const [rangeCount, setRangeCount] = useState<number | null>(null);
   const [rangePreviewLoading, setRangePreviewLoading] = useState(false);
   const [rangeDeleting, setRangeDeleting] = useState(false);
+  const [view, setView] = useState<"applications" | "bids" | "analysis">("applications");
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("view") === "bids") setView("bids");
+    if (params.get("view") === "analysis") setView("analysis");
+  }, []);
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rangePreviewDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
@@ -302,6 +311,43 @@ export default function ApplicationsPage() {
           Applications
         </h1>
         <div className="flex items-center gap-3">
+          <div className="flex rounded-md border border-zinc-300 p-0.5 dark:border-zinc-600">
+            <button
+              type="button"
+              onClick={() => setView("applications")}
+              className={`rounded px-3 py-1.5 text-sm ${
+                view === "applications"
+                  ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                  : "text-zinc-600 dark:text-zinc-300"
+              }`}
+            >
+              Applications
+            </button>
+            <button
+              type="button"
+              onClick={() => setView("bids")}
+              className={`rounded px-3 py-1.5 text-sm ${
+                view === "bids"
+                  ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                  : "text-zinc-600 dark:text-zinc-300"
+              }`}
+            >
+            Bid review
+          </button>
+          <button
+            type="button"
+            onClick={() => setView("analysis")}
+            className={`rounded px-3 py-1.5 text-sm ${
+              view === "analysis"
+                ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                : "text-zinc-600 dark:text-zinc-300"
+            }`}
+          >
+            Bid analysis
+          </button>
+        </div>
+          {view === "applications" ? (
+          <>
           {selectedIds.size > 0 && (
             <button
               type="button"
@@ -325,8 +371,16 @@ export default function ApplicationsPage() {
           >
             Create application manually
           </Link>
+          </>
+          ) : null}
         </div>
       </div>
+
+      {view === "bids" ? <BidderReviewPanel /> : null}
+      {view === "analysis" ? <BidAnalysisPanel /> : null}
+
+      {view === "applications" ? (
+      <>
 
       <div className="mb-4">
         <input
@@ -610,6 +664,8 @@ export default function ApplicationsPage() {
           </div>
         </div>
       )}
+      </>
+      ) : null}
     </div>
   );
 }

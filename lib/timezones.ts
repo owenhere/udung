@@ -12,6 +12,8 @@ export const TIMEZONE_OPTIONS: { value: string; label: string }[] = [
   { value: "Europe/Paris", label: "CET/CEST (Central Europe)" },
   { value: "Asia/Tokyo", label: "JST (Japan)" },
   { value: "Asia/Shanghai", label: "CST (China)" },
+  { value: "Asia/Karachi", label: "PKT (Pakistan)" },
+  { value: "Asia/Tehran", label: "IRST (Iran)" },
   { value: "Australia/Sydney", label: "AEST/AEDT (Sydney)" },
 ];
 

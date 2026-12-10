@@ -32,9 +32,11 @@ export async function GET(request: Request) {
     if (searchParams.get("all") !== "1") {
       filter.banned = { $ne: true };
     }
-    if (roleFilter === "caller" || roleFilter === "admin") {
+    if (roleFilter === "caller" || roleFilter === "admin" || roleFilter === "bidder") {
       if (roleFilter === "admin") {
         filter.$or = [{ role: "admin" }, { role: { $exists: false }, isAdmin: true }];
+      } else if (roleFilter === "bidder") {
+        filter.role = "bidder";
       } else {
         filter.$or = [
           { role: "caller" },

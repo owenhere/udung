@@ -320,7 +320,7 @@ export default function UserManagementPage() {
           onClick={startCreate}
           className="rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900"
         >
-          Add user / caller
+          Add user / caller / bidder
         </button>
       </div>
 
@@ -370,7 +370,7 @@ export default function UserManagementPage() {
         <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
           {!form ? (
             <p className="py-12 text-center text-sm text-zinc-500">
-              Select a user to edit, or add a new caller/admin.
+              Select a user to edit, or add a new caller, bidder, or admin.
             </p>
           ) : (
             <form
@@ -390,7 +390,7 @@ export default function UserManagementPage() {
                   </p>
                 ) : (
                   <p className="text-xs text-zinc-500">
-                    Creates a login for a caller or admin. They can sign in immediately.
+                    Creates a login for a caller, bidder, or admin. Assign profiles so bidders can apply jobs.
                   </p>
                 )}
               </div>
@@ -427,7 +427,7 @@ export default function UserManagementPage() {
                 </div>
                 <p className="mb-3 text-xs text-zinc-500">
                   {creating
-                    ? "Required. The caller or admin will use this to sign in."
+                    ? "Required. The user will use this to sign in."
                     : "Admin can set a new login password for this user. They will use it on the next sign-in."}
                 </p>
                 <div className="grid gap-3 sm:grid-cols-2">

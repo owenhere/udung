@@ -160,11 +160,12 @@ export function ScheduleInterviewForm({
     ])
       .then(([users, profs]) => {
         if (Array.isArray(users)) {
-          setCallers(users);
+          const callersOnly = users.filter((u: { role?: string }) => u.role !== "bidder");
+          setCallers(callersOnly);
           if (initialAssigneeUserId) {
             setAssigneeUserId(initialAssigneeUserId);
-          } else if (!assigneeUserId && users[0]?._id) {
-            setAssigneeUserId(String(users[0]._id));
+          } else if (!assigneeUserId && callersOnly[0]?._id) {
+            setAssigneeUserId(String(callersOnly[0]._id));
           }
         }
         if (Array.isArray(profs)) setProfiles(profs);

@@ -19,6 +19,7 @@ function isNavActive(pathname: string, href: string) {
   if (href === "/calendar") {
     return pathname === "/calendar" || pathname.startsWith("/interviews/");
   }
+  if (href === "/admin/applications" && pathname.startsWith("/admin/bidder-jobs")) return true;
   return pathname === href || pathname.startsWith(href + "/");
 }
 

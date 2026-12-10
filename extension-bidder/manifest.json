@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "HereX Bidder",
+  "version": "1.0.0",
+  "description": "HereX bidder side panel for assigned profiles and manual job apply status",
+  "permissions": [
+    "storage",
+    "cookies",
+    "tabs",
+    "activeTab",
+    "scripting",
+    "sidePanel",
+    "clipboardWrite"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "Open HereX Bidder"
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}

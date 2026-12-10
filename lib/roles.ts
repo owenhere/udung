@@ -18,6 +18,10 @@ export function isAdminRole(role: UserRole | string | null | undefined): boolean
   return role === "admin";
 }
 
+export function isBidderRole(role: UserRole | string | null | undefined): boolean {
+  return role === "bidder";
+}
+
 export function isKnownUserRole(value: unknown): value is UserRole {
   return typeof value === "string" && USER_ROLES.includes(value as UserRole);
 }
@@ -28,5 +32,7 @@ export function roleToIsAdmin(role: UserRole): boolean {
 }
 
 export function homePathForRole(role: UserRole): string {
-  return isAdminRole(role) ? "/admin/dashboard" : "/calendar";
+  if (isAdminRole(role)) return "/admin/dashboard";
+  if (isBidderRole(role)) return "/calendar";
+  return "/calendar";
 }

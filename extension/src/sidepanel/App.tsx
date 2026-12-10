@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from "react";
-import { getBaseUrl, setBaseUrl, fetchWithAuth, checkAuth, getExtensionRole, setExtensionRole, type ExtensionRole } from "../api";
+import { getBaseUrl, setBaseUrl, fetchWithAuth, checkAuth, fetchExtensionMe, loginWithCredentials, logoutExtension, getExtensionRole, setExtensionRole, type ExtensionRole } from "../api";
 import {
   buildApplicationQuestionPrompt,
   createQaJob,
@@ -90,6 +90,11 @@ function sleepMs(ms: number): Promise<void> {
 export default function App() {
   const [baseUrl, setBaseUrlState] = useState("");
   const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
+  const [bidderBlocked, setBidderBlocked] = useState(false);
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginError, setLoginError] = useState("");
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [profileId, setProfileId] = useState("");
@@ -304,7 +309,14 @@ export default function App() {
   }, []);
 
   const verifyAuth = useCallback(async () => {
-    const ok = await checkAuth();
+    const me = await fetchExtensionMe();
+    if (me?.role === "bidder") {
+      setLoggedIn(false);
+      setBidderBlocked(true);
+      return;
+    }
+    setBidderBlocked(false);
+    const ok = !!me || (await checkAuth());
     setLoggedIn(ok);
     if (ok) {
       const [profRes, tplRes] = await Promise.all([
@@ -1616,7 +1628,12 @@ export default function App() {
     return (
       <div>
         <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>HereX</h2>
-        <label>App URL</label>
+        {bidderBlocked ? (
+          <p className="error" style={{ marginBottom: "8px" }}>
+            Bidder accounts use the HereX Bidder extension side panel.
+          </p>
+        ) : null}
+        <label>Server address</label>
         <input
           type="url"
           value={baseUrl}
@@ -1629,8 +1646,56 @@ export default function App() {
         </button>
         {baseUrl && !loggedIn && (
           <>
+            <label>Email or username</label>
+            <input
+              type="text"
+              value={loginEmail}
+              onChange={(e) => setLoginEmail(e.target.value)}
+              placeholder="Email or username"
+              style={{ marginBottom: "8px" }}
+            />
+            <label>Password</label>
+            <input
+              type="password"
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              placeholder="Password"
+              style={{ marginBottom: "8px" }}
+            />
+            {loginError ? <p className="error">{loginError}</p> : null}
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={loginLoading || !loginEmail.trim() || !loginPassword}
+              onClick={async () => {
+                setLoginLoading(true);
+                setLoginError("");
+                try {
+                  const url = baseUrl.trim().replace(/\/$/, "") || "http://localhost:3000";
+                  await setBaseUrl(url);
+                  setBaseUrlState(url);
+                  const user = await loginWithCredentials(loginEmail, loginPassword);
+                  setLoginPassword("");
+                  if (user.role === "bidder") {
+                    await logoutExtension();
+                    setBidderBlocked(true);
+                    setLoggedIn(false);
+                    setLoginError("Bidder accounts use the HereX Bidder extension side panel.");
+                    return;
+                  }
+                  await verifyAuth();
+                } catch (e) {
+                  setLoginError(e instanceof Error ? e.message : "Login failed");
+                } finally {
+                  setLoginLoading(false);
+                }
+              }}
+              style={{ marginBottom: "8px" }}
+            >
+              {loginLoading ? "Logging in…" : "Log in"}
+            </button>
             <p style={{ margin: "8px 0", fontSize: "13px", color: "#71717a" }}>
-              Log in to the app in a tab, then click below.
+              Or log in to the app in a tab, then click below.
             </p>
             <button type="button" className="btn-secondary" onClick={handleOpenLogin}>
               Open login page

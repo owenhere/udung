@@ -18,9 +18,13 @@ import {
 import { ScheduleInterviewForm } from "@/components/ScheduleInterviewForm";
 
 const STATUS_OPTIONS: ApplicationStatus[] = [
+  "pending",
   "applied",
   "not_applied",
   "coming",
+  "expired",
+  "not_exist",
+  "other",
   "scheduled_interview",
   "intro_interview",
   "tech_interview",

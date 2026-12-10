@@ -1,5 +1,5 @@
 import { getServerSession } from "next-auth";
-import { getToken } from "next-auth/jwt";
+import { decode, getToken } from "next-auth/jwt";
 import type { NextRequest } from "next/server";
 import { authOptions } from "@/lib/auth";
 import { getDb, collections } from "@/lib/db";
@@ -10,6 +10,8 @@ export type ExtensionAuthUser = {
   email: string;
   role: UserRole;
   isAdmin: boolean;
+  userId: string;
+  username: string;
 };
 
 async function userFromEmail(email: string): Promise<ExtensionAuthUser | null> {
@@ -23,6 +25,8 @@ async function userFromEmail(email: string): Promise<ExtensionAuthUser | null> {
     email: normalized,
     role,
     isAdmin: roleToIsAdmin(role),
+    userId: String(user._id),
+    username: typeof user.username === "string" ? user.username : "",
   };
 }
 
@@ -36,6 +40,22 @@ export async function authorizeExtensionOrRunner(
   const session = await getServerSession(authOptions);
   if (session?.user?.email) {
     return userFromEmail(session.user.email);
+  }
+
+  const authHeader = request.headers.get("authorization") || "";
+  if (authHeader.toLowerCase().startsWith("bearer ")) {
+    const secret = process.env.NEXTAUTH_SECRET || process.env.AUTH_SECRET;
+    const raw = authHeader.slice(7).trim();
+    if (secret && raw) {
+      try {
+        const token = await decode({ token: raw, secret });
+        if (typeof token?.email === "string" && token.email.trim()) {
+          return userFromEmail(token.email);
+        }
+      } catch (err) {
+        console.warn("[auth] decode Bearer token failed:", err);
+      }
+    }
   }
 
   // Server-to-server calls (jobright-runner) forward the extension's session Cookie.

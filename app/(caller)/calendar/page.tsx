@@ -84,7 +84,7 @@ export default function CalendarPage() {
       .then((r) => r.json())
       .then((users) => {
         if (!Array.isArray(users)) return;
-        const list = users as CallerOption[];
+        const list = (users as CallerOption[]).filter((u) => u.role !== "bidder");
         setCallers(list);
         if (!unavailableForUserId && list[0]?._id) {
           setUnavailableForUserId(list[0]._id);

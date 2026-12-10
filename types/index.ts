@@ -136,7 +136,7 @@ export interface TemplateDoc {
 }
 
 /** Portal roles — extend USER_ROLES to add new ones. */
-export const USER_ROLES = ["admin", "caller"] as const;
+export const USER_ROLES = ["admin", "caller", "bidder"] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 
 // User
@@ -201,9 +201,13 @@ export interface UnavailableBlockDoc {
 
 // Application status
 export type ApplicationStatus =
+  | "pending"
   | "applied"
   | "not_applied"
   | "coming"
+  | "expired"
+  | "not_exist"
+  | "other"
   | "scheduled_interview"
   | "intro_interview"
   | "tech_interview"

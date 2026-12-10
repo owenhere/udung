@@ -295,7 +295,7 @@ export async function importOneJobJson(
     resume,
     coverLetter: "",
     interestStatement: "",
-    status: "applied" as const,
+    status: "pending" as const,
     createdAt: now,
     updatedAt: now,
   });

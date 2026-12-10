@@ -24,17 +24,51 @@ function openSidePanel(windowId: number) {
   chrome.sidePanel.open({ windowId }).catch(() => {});
 }
 
-function openWorkflowDashboard() {
-  const url = chrome.runtime.getURL("dashboard.html");
-  chrome.tabs.query({ url: `${url}*` }, (tabs) => {
-    if (tabs[0]?.id != null) {
-      chrome.tabs.update(tabs[0].id, { active: true });
-      if (tabs[0].windowId != null) {
-        chrome.windows.update(tabs[0].windowId, { focused: true });
-      }
-      return;
+async function currentSessionRole(): Promise<string> {
+  const stored = await chrome.storage.local.get([
+    "resumeAppBaseUrl",
+    "herexExtensionSessionToken",
+  ]);
+  const base = String(stored.resumeAppBaseUrl || "http://localhost:3000").replace(/\/$/, "");
+  try {
+    const origin = new URL(base).origin;
+    const cookies = await chrome.cookies.getAll({ url: origin });
+    const sessionCookie = cookies.find(
+      (c) =>
+        c.name === "next-auth.session-token" ||
+        c.name === "__Secure-next-auth.session-token"
+    );
+    const headers: Record<string, string> = {};
+    if (sessionCookie) headers.Cookie = `${sessionCookie.name}=${sessionCookie.value}`;
+    if (typeof stored.herexExtensionSessionToken === "string" && stored.herexExtensionSessionToken) {
+      headers.Authorization = `Bearer ${stored.herexExtensionSessionToken}`;
     }
-    chrome.tabs.create({ url, active: true });
+    const res = await fetch(`${base}/api/extension/me`, {
+      headers,
+      credentials: "include",
+    });
+    if (!res.ok) return "";
+    const data = (await res.json()) as { role?: string };
+    return typeof data.role === "string" ? data.role : "";
+  } catch {
+    return "";
+  }
+}
+
+function openWorkflowDashboard() {
+  void currentSessionRole().then((role) => {
+    if (role === "bidder") return;
+    const url = chrome.runtime.getURL("dashboard.html");
+    chrome.tabs.query({ url: `${url}*` }, (tabs) => {
+      if (tabs[0]?.id != null) {
+        chrome.tabs.update(tabs[0].id, { active: true });
+        if (tabs[0].windowId != null) {
+          chrome.windows.update(tabs[0].windowId, { focused: true });
+        }
+        return;
+      }
+      chrome.tabs.create({ url, active: true });
+    });
   });
 }
 

@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite build --watch",
-    "build": "tsc && vite build && node scripts/build-extension-scripts.mjs"
+    "build": "tsc && vite build && node scripts/build-extension-scripts.mjs && npm run build:bidder",
+    "build:bidder": "vite build --config vite.bidder.config.ts && node scripts/build-bidder.mjs"
   },
   "dependencies": {
     "docx": "^9.5.1",

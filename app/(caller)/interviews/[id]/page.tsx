@@ -212,7 +212,9 @@ export default function InterviewDetailPage() {
     fetch("/api/users")
       .then((r) => r.json())
       .then((users) => {
-        if (Array.isArray(users)) setCallers(users);
+        if (Array.isArray(users)) {
+          setCallers(users.filter((u: { role?: string }) => u.role !== "bidder"));
+        }
       })
       .catch(() => {});
   }, [isAdmin]);
