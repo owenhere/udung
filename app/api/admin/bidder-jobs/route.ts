@@ -3,7 +3,12 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getDb, collections } from "@/lib/db";
 import { normalizeUserRole, roleToIsAdmin } from "@/lib/roles";
-import { deleteBidderReviewJob, listBidderReviewJobs } from "@/lib/bidder-jobs";
+import {
+  deleteBidderReviewJob,
+  listBidderReviewJobs,
+  markBidderReviewJobsPaid,
+  markBidderReviewPaidByFilter,
+} from "@/lib/bidder-jobs";
 
 async function requireAdmin() {
   const session = await getServerSession(authOptions);
@@ -16,16 +21,50 @@ async function requireAdmin() {
   return roleToIsAdmin(role);
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     if (!(await requireAdmin())) {
       return NextResponse.json({ error: "Admin only" }, { status: 403 });
     }
-    const { jobs, bidders } = await listBidderReviewJobs();
-    return NextResponse.json({ jobs, bidders });
+    const { searchParams } = new URL(request.url);
+    const page = Number(searchParams.get("page") || "1");
+    const profile = searchParams.get("profile")?.trim() || "all";
+    const bidder = searchParams.get("bidder")?.trim() || "all";
+    const status = searchParams.get("status")?.trim() || "all";
+    const result = await listBidderReviewJobs({ page, profile, bidder, status });
+    return NextResponse.json(result);
   } catch (e) {
     console.error(e);
     return NextResponse.json({ error: "Failed to load bidder jobs" }, { status: 500 });
+  }
+}
+
+export async function PATCH(request: Request) {
+  try {
+    if (!(await requireAdmin())) {
+      return NextResponse.json({ error: "Admin only" }, { status: 403 });
+    }
+    const body = await request.json().catch(() => ({}));
+    const bidderId = typeof body.bidderId === "string" ? body.bidderId.trim() : "";
+    if (bidderId) {
+      const updated = await markBidderReviewPaidByFilter({
+        bidderId,
+        profile: typeof body.profile === "string" ? body.profile : "all",
+        status: typeof body.status === "string" ? body.status : "all",
+      });
+      return NextResponse.json({ ok: true, updated });
+    }
+    const applicationIds = Array.isArray(body.applicationIds)
+      ? body.applicationIds.filter((id: unknown): id is string => typeof id === "string" && Boolean(id.trim()))
+      : [];
+    if (!applicationIds.length) {
+      return NextResponse.json({ error: "applicationIds are required" }, { status: 400 });
+    }
+    const updated = await markBidderReviewJobsPaid(applicationIds);
+    return NextResponse.json({ ok: true, updated });
+  } catch (e) {
+    console.error(e);
+    return NextResponse.json({ error: "Failed to mark bids paid" }, { status: 500 });
   }
 }
 
